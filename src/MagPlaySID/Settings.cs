@@ -108,6 +108,9 @@ internal sealed class Settings
     /// when the screen shows nothing of the window.</summary>
     public GraphicsMode Graphics { get; set; }
 
+    /// <summary>Whether a playlist's tune played to its end fades into the next - the crossfade button.</summary>
+    public bool Crossfade { get; set; }
+
     public static Settings Load()
     {
         try

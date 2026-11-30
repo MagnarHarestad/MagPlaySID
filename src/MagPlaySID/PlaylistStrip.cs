@@ -34,6 +34,7 @@ internal sealed partial class PlaylistStrip : Border
         "M8,14 C8,14 1,9.5 1,5.2 C1,3 2.7,1.5 4.6,1.5 C6,1.5 7.3,2.3 8,3.5 C8.7,2.3 10,1.5 11.4,1.5 C13.3,1.5 15,3 15,5.2 C15,9.5 8,14 8,14 Z");
     private static readonly Geometry PlusIcon = Geometry.Parse("M7,1 H9 V7 H15 V9 H9 V15 H7 V9 H1 V7 H7 Z");
     private static readonly Geometry PlayIcon = Geometry.Parse("M0,0 L10,6 L0,12 Z");
+    private static readonly Geometry PauseIcon = Geometry.Parse("M0,0 H3.5 V12 H0 Z M6.5,0 H10 V12 H6.5 Z");
     private static readonly Geometry BarsIcon = Geometry.Parse("M0,6 H3 V14 H0 Z M5,0 H8 V14 H5 Z M10,4 H13 V14 H10 Z");
     private static readonly Geometry SortIcon = Geometry.Parse("M0,0 H14 V2 H0 Z M0,5 H10 V7 H0 Z M0,10 H6 V12 H0 Z");
     private static readonly Geometry SearchIcon = Geometry.Parse(
@@ -349,16 +350,21 @@ internal sealed partial class PlaylistStrip : Border
         _count.Foreground = SidPlayerPalette.Brush(SidPlayerPalette.Subtitle);
         _count.Margin = new Thickness(0, 2, 0, 0);
 
-        // Round and lit, as a player's play button is: the whole playlist from its first tune.
-        _playAll.Content = Icon(PlayIcon, 11, 13, new Thickness(3, 0, 0, 0));
-        _playAll.Width = _playAll.Height = 40;
-        _playAll.CornerRadius = new CornerRadius(20);
+        // Round and lit, as a player's play button is: the whole playlist from its first tune - or,
+        // the playlist shown being the one playing, pause and play on as the window's own button does.
+        // Its size is set with the heading's, in ApplyScale.
         _playAll.HorizontalAlignment = HorizontalAlignment.Right;
         _playAll.VerticalAlignment = VerticalAlignment.Center;
         _playAll.HorizontalContentAlignment = HorizontalAlignment.Center;
         _playAll.VerticalContentAlignment = VerticalAlignment.Center;
+        _playAll.Padding = default;
         _playAll.Click += (_, _) =>
         {
+            if (ShownPlaying)
+            {
+                PauseToggled?.Invoke();
+                return;
+            }
             if (CollectionShown)
             {
                 if (_at?.List is { Tunes.Count: > 0 } listed)
@@ -368,8 +374,6 @@ internal sealed partial class PlaylistStrip : Border
             if (Shown is { Tunes.Count: > 0 } playlist)
                 Play?.Invoke(playlist, playlist.Tunes[0]);
         };
-        ToolTip.SetTip(_playAll, "Play the playlist");
-        AutomationProperties.SetName(_playAll, "Play the playlist");
         foreach (var (key, colour) in new (string, Color)[]
         {
             ("ButtonBackground", Accent), ("ButtonBackgroundPointerOver", Lighter(Accent)), ("ButtonBackgroundPressed", Accent),
@@ -381,7 +385,7 @@ internal sealed partial class PlaylistStrip : Border
         })
             _playAll.Resources[key] = SidPlayerPalette.Brush(colour);
 
-        var titles = new StackPanel { Margin = new Thickness(0, 0, 50, 0), Children = { _heading, _count } };
+        var titles = new StackPanel { Margin = new Thickness(0, 0, 40, 0), Children = { _heading, _count } };
         var heading = new Grid { Margin = new Thickness(18, 0, 14, 4), Children = { titles, _playAll } };
 
         var sorts = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedLeft };
@@ -459,6 +463,7 @@ internal sealed partial class PlaylistStrip : Border
         _layout.Children.Add(_line);
         _layout.Children.Add(_splitter);
         _layout.Children.Add(tunes);
+        _layout.Children.Add(BuildGhost());
         return _layout;
     }
 
@@ -822,7 +827,18 @@ internal sealed partial class PlaylistStrip : Border
                 _tuneBox.ScrollIntoView(tune);
             }
             _tuneBox.SelectedItem = tune;
+            _dragFrom = playlist.Tunes.IndexOf(tune);
         }
+
+        // Taken up above the tunes: carried out, to be dropped on another playlist.
+        if (at.Y < 0)
+        {
+            Carry(tune, playlist, e);
+            e.Handled = true;
+            return;
+        }
+        if (_carrying)
+            StopCarrying();
 
         int from = playlist.Tunes.IndexOf(tune);
         if (IndexAt(_tuneBox, at.Y) is { } to && to != from)
@@ -836,12 +852,17 @@ internal sealed partial class PlaylistStrip : Border
 
     private void DragReleased(object? sender, PointerReleasedEventArgs e)
     {
+        // Read before the pointer is let go: letting it go ends the drag.
+        var drop = _carrying ? _dropOn : null;
+        var tune = _dragTune;
         if (_dragging)
         {
             e.Pointer.Capture(null);
             e.Handled = true;
         }
         EndDrag();
+        if (drop is not null && tune is not null)
+            Add(drop, tune.Path);
     }
 
     /// <summary>The drag over: the playlist's new order kept.</summary>
@@ -849,9 +870,128 @@ internal sealed partial class PlaylistStrip : Border
     {
         if (_dragging && Shown is not null)
             Favourites.Save(_favourites);
+        StopCarrying();
         _dragTune = null;
         _dragging = false;
         _tuneBox.Cursor = null;
+    }
+
+    // ------------------------------------------------------------------ carrying a tune to another playlist
+
+    /// <summary>Where the tune held was when the drag began: put back there when it is carried out.</summary>
+    private int _dragFrom;
+
+    /// <summary>Whether the tune held is carried out of its playlist, above the tunes.</summary>
+    private bool _carrying;
+
+    /// <summary>The playlist the tune carried would be added to if dropped now, and its row, lit.</summary>
+    private Playlist? _dropOn;
+    private Control? _dropRow;
+
+    /// <summary>Over everything in the strip, the tune carried: see-through, following the pointer.</summary>
+    private readonly Canvas _ghostLayer = new() { IsHitTestVisible = false };
+    private readonly Border _ghost = new() { IsVisible = false, Opacity = 0.8 };
+    private readonly TextBlock _ghostTitle = new() { TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly TextBlock _ghostAuthor = new() { TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly TextBlock _ghostWhere = new() { TextTrimming = TextTrimming.CharacterEllipsis };
+
+    private Control BuildGhost()
+    {
+        _ghost.CornerRadius = new CornerRadius(6);
+        _ghost.Padding = new Thickness(10, 6);
+        _ghost.Background = SidPlayerPalette.Brush(SidPlayerPalette.Background);
+        _ghost.BorderBrush = SidPlayerPalette.Brush(Accent);
+        _ghost.BorderThickness = new Thickness(1);
+        _ghostTitle.Foreground = SidPlayerPalette.Brush(SidPlayerPalette.Title);
+        _ghostAuthor.Foreground = SidPlayerPalette.Brush(SidPlayerPalette.Subtitle);
+        _ghostWhere.Foreground = SidPlayerPalette.Brush(Accent);
+        _ghostWhere.Margin = new Thickness(0, 3, 0, 0);
+        _ghost.Child = new StackPanel { Children = { _ghostTitle, _ghostAuthor, _ghostWhere } };
+        _ghostLayer.Children.Add(_ghost);
+        Grid.SetRowSpan(_ghostLayer, 4);
+        return _ghostLayer;
+    }
+
+    /// <summary>The tune held, taken up above the tunes: back in its place in its playlist, its
+    /// see-through likeness following the pointer, and the playlist under it lit when it can be added there.</summary>
+    private void Carry(PlaylistTune tune, Playlist from, PointerEventArgs e)
+    {
+        if (!_carrying)
+        {
+            _carrying = true;
+            int now = from.Tunes.IndexOf(tune);
+            if (now != _dragFrom && _dragFrom >= 0 && _dragFrom < from.Tunes.Count)
+            {
+                from.Tunes.Move(now, _dragFrom);
+                _tuneBox.SelectedItem = tune;
+            }
+            _ghostTitle.FontSize = 13 * _scale;
+            _ghostAuthor.FontSize = _ghostWhere.FontSize = 11 * _scale;
+            _ghostTitle.Text = tune.Title;
+            _ghostAuthor.Text = tune.Author;
+            _ghostAuthor.IsVisible = !string.IsNullOrEmpty(tune.Author);
+            _ghost.IsVisible = true;
+            _tuneBox.Cursor = new Cursor(StandardCursorType.DragCopy);
+        }
+
+        var onList = e.GetPosition(_listBox);
+        var (target, row) = PlaylistAt(onList);
+        bool can = target is not null && target != from && !target.Contains(tune.Path);
+        _ghostWhere.Text = target is null ? "Drop on a playlist to add it"
+            : target == from ? "Already in this playlist"
+            : can ? $"Add to {target.Name}"
+            : $"Already in {target.Name}";
+        LightDrop(can ? target : null, can ? row : null);
+        if (onList.Y >= 0 && onList.Y <= _listBox.Bounds.Height)
+            ScrollNearEdge(_listBox, onList.Y);
+
+        // The likeness just right of the pointer and centred on it, inside the strip.
+        var at = e.GetPosition(_ghostLayer);
+        double width = Math.Max(120, _ghostLayer.Bounds.Width - 48);
+        _ghost.Width = width;
+        Canvas.SetLeft(_ghost, Math.Clamp(at.X - 24, 4, Math.Max(4, _ghostLayer.Bounds.Width - width - 4)));
+        Canvas.SetTop(_ghost, at.Y - _ghost.Bounds.Height / 2);
+    }
+
+    /// <summary>Back among the tunes, or the drag over: the likeness gone, no playlist lit.</summary>
+    private void StopCarrying()
+    {
+        _carrying = false;
+        _ghost.IsVisible = false;
+        LightDrop(null, null);
+        if (_dragging)
+            _tuneBox.Cursor = new Cursor(StandardCursorType.SizeNorthSouth);
+    }
+
+    private void LightDrop(Playlist? target, Control? row)
+    {
+        if (row == _dropRow)
+        {
+            _dropOn = target;
+            return;
+        }
+        _dropRow?.ClearValue(BackgroundProperty);
+        _dropRow = row;
+        _dropOn = target;
+        if (row is not null)
+            row.SetValue(BackgroundProperty, SidPlayerPalette.Brush(Color.FromArgb(0x55, Accent.R, Accent.G, Accent.B)));
+    }
+
+    /// <summary>The playlist whose row is at <paramref name="at"/> in the playlists, and the row; none
+    /// when the point is outside them.</summary>
+    private (Playlist? List, Control? Row) PlaylistAt(Point at)
+    {
+        if (at.X < 0 || at.Y < 0 || at.X > _listBox.Bounds.Width || at.Y > _listBox.Bounds.Height)
+            return (null, null);
+        foreach (var playlist in _lists)
+        {
+            if (_listBox.ContainerFromItem(playlist) is not Control row || !row.IsVisible
+                || row.TranslatePoint(default, _listBox) is not { } corner)
+                continue;
+            if (new Rect(corner, row.Bounds.Size).Contains(at))
+                return (playlist, row);
+        }
+        return (null, null);
     }
 
     /// <summary>The place in the list of the row at <paramref name="y"/> in it - the first or last
@@ -1152,6 +1292,7 @@ internal sealed partial class PlaylistStrip : Border
         _heading.Text = playlist?.Name ?? "";
         _playAll.IsEnabled = playlist is { Tunes.Count: > 0 };
         _playAll.IsVisible = playlist is not null;
+        LightPlayAll();
         _empty.Text = playlist is null
             ? "No playlists yet. Drop a folder of .sid tunes on the window, or open one from the menu, to play them all as a playlist - or start one of favourites with +."
             : "No tunes yet. Play one, then add it here with Add to playlist - or right-click a tune in another playlist.";
@@ -1331,12 +1472,54 @@ internal sealed partial class PlaylistStrip : Border
         return playlist;
     }
 
+    /// <summary>The playlist the tune playing is played in; null when a tune plays on its own.</summary>
+    private Playlist? _playingList;
+
+    /// <summary>Whether what plays is paused, as the window's play button shows it.</summary>
+    private bool _paused;
+
+    /// <summary>The play button pressed on the playlist that is playing: pause it, or play on.</summary>
+    public event Action? PauseToggled;
+
+    /// <summary>The list the play button plays: the playlist shown, or the collection's folder or
+    /// search shown; none while the playlists are searched.</summary>
+    private Playlist? ListShown => CollectionShown ? _at?.List : Searching ? null : Shown;
+
+    /// <summary>Whether the list shown is the one playing - its play button then pauses.</summary>
+    private bool ShownPlaying => ListShown is { } list && list == _playingList;
+
+    /// <summary>What plays paused, or playing: the play button shows pause while the playlist shown plays.</summary>
+    public void ShowPaused(bool paused)
+    {
+        _paused = paused;
+        LightPlayAll();
+    }
+
+    /// <summary>The play button as play or pause, sized with the heading.</summary>
+    private void LightPlayAll()
+    {
+        bool playing = ShownPlaying;
+        bool pause = playing && !_paused;
+        double side = 10 * _scale;
+        _playAll.Content = pause
+            ? Icon(PauseIcon, side * 0.8, side)
+            : Icon(PlayIcon, side * 0.85, side, new Thickness(2 * _scale, 0, 0, 0));
+        string tip = pause ? "Pause"
+            : playing ? "Play on"
+            : CollectionShown ? (Searching ? "Play the tunes found" : "Play the folder's tunes")
+            : "Play the playlist";
+        ToolTip.SetTip(_playAll, tip);
+        AutomationProperties.SetName(_playAll, tip);
+    }
+
     /// <summary>The tune playing lit, wherever it is; its playlist's tunes shown and scrolled to it.</summary>
     public void ShowPlaying(Playlist? playlist, PlaylistTune? tune)
     {
         if (_playing is not null)
             _playing.IsPlaying = false;
         _playing = tune;
+        _playingList = tune is null ? null : playlist;
+        LightPlayAll();
         if (tune is null)
             return;
 
@@ -1523,6 +1706,10 @@ internal sealed partial class PlaylistStrip : Border
     {
         _caption.FontSize = 11 * _scale;
         _heading.FontSize = 18 * _scale;
+        // The play button about the height of the playlist's name and its count beside it.
+        _playAll.Width = _playAll.Height = 30 * _scale;
+        _playAll.CornerRadius = new CornerRadius(15 * _scale);
+        LightPlayAll();
         _count.FontSize = 12 * _scale;
         _empty.FontSize = 12 * _scale;
         _sortName.FontSize = 12 * _scale;

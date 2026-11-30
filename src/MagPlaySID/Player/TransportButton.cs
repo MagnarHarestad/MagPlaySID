@@ -15,6 +15,7 @@ internal enum TransportGlyph
     FastForward,
     Next,
     Repeat,
+    Crossfade,
 }
 
 /// <summary>One transport control, drawn rather than imaged, so it is sharp at any scale.</summary>
@@ -208,6 +209,9 @@ internal sealed class TransportButton : Control, ICustomHitTest
             case TransportGlyph.Repeat:
                 Loop(context, colour, brush, box);
                 break;
+            case TransportGlyph.Crossfade:
+                Cross(context, colour, box);
+                break;
         }
 
         if (_lit && _badgeText is { } badge)
@@ -238,6 +242,29 @@ internal sealed class TransportButton : Control, ICustomHitTest
         context.DrawGeometry(null, pen, geometry);
         Triangle(context, brush, new Rect(loop.Right - head, loop.Top - (head / 2), head, head), pointingLeft: false);
         Triangle(context, brush, new Rect(loop.Left, loop.Bottom - (head / 2), head, head), pointingLeft: true);
+    }
+
+    /// <summary>One volume falling as another rises across it, over the line they stand on - as a
+    /// mixer marks a crossfade, and not the crossed arrows of shuffle.</summary>
+    private static void Cross(DrawingContext context, Color colour, Rect box)
+    {
+        var area = box.Deflate(new Thickness(0, box.Height * 0.1));
+        var pen = SidPlayerPalette.Pen(colour, Math.Max(1.6, area.Height * 0.14));
+        double floor = area.Bottom, top = area.Top;
+        var geometry = new StreamGeometry();
+        using (var path = geometry.Open())
+        {
+            path.BeginFigure(new Point(area.Left, top), false);
+            path.LineTo(new Point(area.Right, floor));
+            path.EndFigure(false);
+            path.BeginFigure(new Point(area.Left, floor), false);
+            path.LineTo(new Point(area.Right, top));
+            path.EndFigure(false);
+            path.BeginFigure(new Point(area.Left - area.Width * 0.08, floor), false);
+            path.LineTo(new Point(area.Right + area.Width * 0.08, floor));
+            path.EndFigure(false);
+        }
+        context.DrawGeometry(null, pen, geometry);
     }
 
     private static void Triangle(DrawingContext context, IBrush brush, Rect box, bool pointingLeft)

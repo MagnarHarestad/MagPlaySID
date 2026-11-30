@@ -411,7 +411,7 @@ internal sealed partial class PlaylistStrip
         browsed.List = list;
         _playAll.IsVisible = true;
         _playAll.IsEnabled = tunes.Count > 0;
-        ToolTip.SetTip(_playAll, Searching ? "Play the tunes found" : "Play the folder's tunes");
+        LightPlayAll();
         _musicBox.ItemsSource = items;
         if (_playing is not null && tunes.Contains(_playing))
         {

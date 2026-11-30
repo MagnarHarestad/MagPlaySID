@@ -67,6 +67,7 @@ internal sealed class PlayerWindow : Window
     private readonly TransportButton _fastForward = new(TransportGlyph.FastForward);
     private readonly TransportButton _next = new(TransportGlyph.Next);
     private readonly TransportButton _repeat = new(TransportGlyph.Repeat) { Quiet = true };
+    private readonly TransportButton _crossfade = new(TransportGlyph.Crossfade) { Quiet = true };
 
     /// <summary>The times the tune playing has played to its end, this time round.</summary>
     private int _played;
@@ -219,6 +220,15 @@ internal sealed class PlayerWindow : Window
         {
             _foundRun = run;
             PlayFromList(run[at].List, run[at].Tune);
+        };
+        // The playlist's play button on the playlist playing: as the window's own - or, the playlist
+        // played to its end, from its first tune again.
+        _strip.PauseToggled += () =>
+        {
+            if (_engine is not null && !_finished)
+                TogglePause();
+            else if (_queue is { Tunes.Count: > 0 } playlist)
+                PlayFromList(playlist, playlist.Tunes[0]);
         };
         _strip.Deleted += LeaveDeleted;
         _strip.RepeatChosen += path =>
@@ -490,6 +500,14 @@ internal sealed class PlayerWindow : Window
         _next.Click += NextTune;
         _repeat.Click += OpenRepeatMenu;
         ToolTip.SetTip(_repeat, "Repeat this tune - a number of times, or forever - or the whole playlist");
+        _crossfade.Lit = _settings.Crossfade;
+        _crossfade.Click += () =>
+        {
+            _settings.Crossfade = !_settings.Crossfade;
+            _crossfade.Lit = _settings.Crossfade;
+            _settings.Save();
+        };
+        ToolTip.SetTip(_crossfade, $"Crossfade: a playlist's tune fades into the next over {Crossfade.Length.TotalSeconds:0} seconds, from where it would start again");
 
         // The controls together, play in the middle as their round heart and repeat a step apart
         // to its left - a setting, not a control; under them the time, played and to come, with a
@@ -500,7 +518,7 @@ internal sealed class PlayerWindow : Window
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Center,
             Spacing = 4,
-            Children = { _repeat, _previous, _playPause, _fastForward, _next },
+            Children = { _crossfade, _repeat, _previous, _playPause, _fastForward, _next },
         };
         foreach (var child in controls.Children)
             child.VerticalAlignment = VerticalAlignment.Center;
@@ -1639,7 +1657,7 @@ internal sealed class PlayerWindow : Window
         if (_engine is { } engine)
         {
             engine.Paused = true;
-            _playPause.Glyph = TransportGlyph.Play;
+            ShowPaused(true);
         }
         if (HasTune)
             ShowEmpty();
@@ -1905,7 +1923,7 @@ internal sealed class PlayerWindow : Window
                 if (_engine is { } engine)
                 {
                     engine.Paused = true;
-                    _playPause.Glyph = TransportGlyph.Play;
+                    ShowPaused(true);
                 }
             }
             else
@@ -1982,7 +2000,17 @@ internal sealed class PlayerWindow : Window
             // A sixth of a second in hand on the device: a moment's hold-up at the app's start - a
             // recording opened with it, its notes listened for - is not a gap in the sound. The
             // clock and the meters follow what is heard, so they do not run ahead by it.
-            _output = AudioOutput.Share(_engine, latencyMs: 160);
+            // The tune before, kept playing to fade from: the two through one crossfade.
+            NAudio.Wave.IWaveProvider sound = _engine;
+            if (_fadingOut is { } before)
+            {
+                _fadingOut = null;
+                if (Crossfade.CanMix(before, _engine))
+                    sound = _mix = new Crossfade(before, _engine);
+                else
+                    (before as IDisposable)?.Dispose();
+            }
+            _output = AudioOutput.Share(sound, latencyMs: 160);
             var output = _output;
             output.Stopped += ex => Dispatcher.UIThread.Post(() =>
             {
@@ -2001,7 +2029,7 @@ internal sealed class PlayerWindow : Window
             return;
         }
 
-        _playPause.Glyph = TransportGlyph.Pause;
+        ShowPaused(false);
         _engine.Speed = FastForwardingSpeed();
         _fastForward.Lit = _fastForwarding;
         _details.Text = DescribeFile();
@@ -2021,6 +2049,15 @@ internal sealed class PlayerWindow : Window
         return AudioFile.Open(path);
     }
 
+    /// <summary>Set while the window goes on to the next tune by itself, the crossfade on.</summary>
+    private bool _crossfadeArmed;
+
+    /// <summary>The tune that played, kept sounding for the next one's <see cref="Crossfade"/>.</summary>
+    private ITunePlayback? _fadingOut;
+
+    /// <summary>The crossfade sounding, the tune before in it.</summary>
+    private Crossfade? _mix;
+
     private void StopPlayback()
     {
         // A jump on its way belongs to what played: it goes with it.
@@ -2028,10 +2065,19 @@ internal sealed class PlayerWindow : Window
         _jump = null;
         var output = _output;
         var engine = _engine;
+        var mix = _mix;
         _output = null;
         _engine = null;
+        _mix = null;
+        // Going on to the next tune with a crossfade: this one kept, to sound on as the next comes in.
+        if (_crossfadeArmed && engine is not null && engine.Failure is null && !engine.Paused)
+        {
+            _fadingOut = engine;
+            engine = null;
+        }
         output?.Stop();
         output?.Dispose();
+        mix?.Dispose();
         // A recording's reader lets go of its file.
         (engine as IDisposable)?.Dispose();
     }
@@ -2309,13 +2355,20 @@ internal sealed class PlayerWindow : Window
         _retroStatus.Text = from is null ? status : $"{status} - {from}";
     }
 
+    /// <summary>The window's play button, and the playlist's, as play while paused and as pause while playing.</summary>
+    private void ShowPaused(bool paused)
+    {
+        _playPause.Glyph = paused ? TransportGlyph.Play : TransportGlyph.Pause;
+        _strip.ShowPaused(paused);
+    }
+
     private void TogglePause()
     {
         if (_engine is null)
             return;
 
         _engine.Paused = !_engine.Paused;
-        _playPause.Glyph = _engine.Paused ? TransportGlyph.Play : TransportGlyph.Pause;
+        ShowPaused(_engine.Paused);
     }
 
     /// <summary>Back a tune in the playlist, at one press - or, with no tune before it, this one
@@ -2485,12 +2538,24 @@ internal sealed class PlayerWindow : Window
         }
         if ((_queueTune is not null || RepeatsAgain()) && !_finished && !engine.Paused && TuneEnded(engine, at))
         {
+            // On to the next song or tune: faded into, from where this one would start again, if asked.
+            _crossfadeArmed = _settings.Crossfade && engine.Failure is null;
             if (engine.Failure is null && NextEverySong() is { } nextSong)
                 PlaySong(nextSong);
             else if (RepeatsAgain() && engine.Failure is null)
+            {
+                _crossfadeArmed = false;
                 PlayAgain();
+            }
             else
                 PlayNextInList();
+            _crossfadeArmed = false;
+            // Kept for a fade that did not come - no next tune would play: let go of.
+            if (_fadingOut is { } left)
+            {
+                _fadingOut = null;
+                (left as IDisposable)?.Dispose();
+            }
             return;
         }
 
@@ -2767,7 +2832,7 @@ internal sealed class PlayerWindow : Window
         if (paused && _engine is { } now)
         {
             now.Paused = true;
-            _playPause.Glyph = TransportGlyph.Play;
+            ShowPaused(true);
         }
     }
 
