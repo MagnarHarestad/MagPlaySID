@@ -367,6 +367,8 @@ internal sealed class PlayerWindow : Window
             _transcribing?.Cancel();
             StopPlayback();
             StopPiano();
+            if (_restartAs is { } mode)
+                Graphics.Restart(mode);
         };
 
         ShowEmpty();
@@ -386,6 +388,24 @@ internal sealed class PlayerWindow : Window
         Opened += (_, _) => DispatcherTimer.RunOnce(OpenPianoSoon, TimeSpan.FromSeconds(2));
         // The thread that draws the window a step above other programs' too, as the window's own is.
         Opened += (_, _) => WindowPriority.RaiseDrawing(this);
+        // A window the screen shows nothing of - only its title bar - drawn again a plainer way.
+        Opened += (_, _) => Graphics.Watch(this, () =>
+        {
+            if (Graphics.Plainer(Graphics.Mode) is { } plainer)
+                RestartDrawing(plainer);
+        });
+    }
+
+    /// <summary>Set when MagPlaySID is to start again drawing another way, once this window has closed.</summary>
+    private GraphicsMode? _restartAs;
+
+    /// <summary>MagPlaySID closed and started again drawing as <paramref name="mode"/> - which only
+    /// takes effect as it starts - from where it was left off.</summary>
+    private void RestartDrawing(GraphicsMode mode)
+    {
+        _settings.Graphics = mode;
+        _restartAs = mode;
+        Close();
     }
 
     private Control BuildLayout()
@@ -735,6 +755,19 @@ internal sealed class PlayerWindow : Window
             chip.Items.Add(item);
         }
 
+        // How the window is drawn, for a computer where the usual way shows nothing: Windows only.
+        var graphics = new MenuItem { Header = "Graphics", IsVisible = OperatingSystem.IsWindows() };
+        foreach (var (header, mode) in new[] { ("Graphics card", GraphicsMode.Gpu), ("Graphics card, compatible", GraphicsMode.Compatible), ("Software", GraphicsMode.Software) })
+        {
+            var item = new MenuItem { Header = header, ToggleType = MenuItemToggleType.Radio, GroupName = "Graphics", IsChecked = Graphics.Mode == mode };
+            item.Click += (_, _) =>
+            {
+                if (mode != Graphics.Mode)
+                    RestartDrawing(mode);
+            };
+            graphics.Items.Add(item);
+        }
+
         var menu = new Button
         {
             Content = new PathIcon
@@ -745,7 +778,7 @@ internal sealed class PlayerWindow : Window
             },
             Padding = new Thickness(9, 7),
             VerticalAlignment = VerticalAlignment.Center,
-            Flyout = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight, Items = { openFolder, openM3u, archives, _showPlaylists, _everySong, new Separator(), _exportNotes, _exportSound, new Separator(), meter, chip, new Separator(), _checkForUpdates, new Separator(), _smallFont, _bigFont } },
+            Flyout = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight, Items = { openFolder, openM3u, archives, _showPlaylists, _everySong, new Separator(), _exportNotes, _exportSound, new Separator(), meter, chip, graphics, new Separator(), _checkForUpdates, new Separator(), _smallFont, _bigFont } },
         };
         ToolTip.SetTip(menu, "Menu");
         AutomationProperties.SetName(menu, "Menu");

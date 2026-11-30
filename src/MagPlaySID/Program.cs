@@ -19,7 +19,8 @@ internal static class Program
         // The window's thread a step above other programs', so one spinning every core does not hold it still.
         WindowPriority.Raise();
         AudioOutput.Open = PortAudioOutput.Open;
-        BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
+        args = Graphics.Choose(args);
+        Graphics.Apply(BuildAvaloniaApp()).StartWithClassicDesktopLifetime(args);
     }
 
     public static AppBuilder BuildAvaloniaApp() =>

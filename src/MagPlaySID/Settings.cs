@@ -104,6 +104,10 @@ internal sealed class Settings
     /// <summary>Whether MagPlaySID tells, as it starts, that a newer HVSC is out than the user's copy.</summary>
     public bool TellNewHvsc { get; set; } = true;
 
+    /// <summary>How the window is drawn on Windows - Menu > Graphics; stepped down by MagPlaySID itself
+    /// when the screen shows nothing of the window.</summary>
+    public GraphicsMode Graphics { get; set; }
+
     public static Settings Load()
     {
         try
