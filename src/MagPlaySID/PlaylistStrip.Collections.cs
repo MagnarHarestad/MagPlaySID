@@ -225,8 +225,93 @@ internal sealed partial class PlaylistStrip
             if (row.DataContext is MusicFolder folder)
                 OpenMusicItem(folder);
         };
+        row.ContextRequested += (_, e) =>
+        {
+            e.Handled = true;
+            if (row.DataContext is MusicFolder folder)
+            {
+                OpenMenu(row,
+                [
+                    Item("Open", () => OpenMusicItem(folder)),
+                    Item("Download as playlist", () => _ = DownloadFolderAsync(folder)),
+                ]);
+            }
+        };
         return row;
     }
+
+    /// <summary>How far each folder being downloaded as a playlist has got: tunes fetched, tunes that
+    /// could not be, and how many in all - said under the playlist's name while it runs.</summary>
+    private readonly Dictionary<Playlist, (int Done, int Failed, int Total)> _downloads = [];
+
+    /// <summary>A folder's tunes - its folders' too - made a playlist of their own, kept here: the
+    /// playlist made at once, named as the folder is and its tunes as the collection lists them, then
+    /// each fetched, a few at a time, its own name read as it comes. A folder of many tunes is asked about first.</summary>
+    private async Task DownloadFolderAsync(MusicFolder folder)
+    {
+        if (_at is not { } browsed)
+            return;
+        var source = browsed.Source;
+        var hits = new List<MusicTune>();
+        void Gather(MusicFolder at)
+        {
+            hits.AddRange(at.Tunes);
+            foreach (var inner in at.Folders)
+                Gather(inner);
+        }
+        Gather(folder);
+        if (hits.Count == 0)
+            return;
+        if (hits.Count > ManyToDownload && !await MessageWindow.AskAsync(_owner, "Download as playlist",
+                $"{folder.Title} holds {hits.Count.ToString("N0", System.Globalization.CultureInfo.CurrentCulture)} tunes. " +
+                $"Fetch them all from {source.Name} into a playlist of their own?", "Download", "Cancel"))
+            return;
+
+        var listed = new Dictionary<string, MusicTune>(StringComparer.OrdinalIgnoreCase);
+        foreach (var hit in hits)
+            listed.TryAdd(source.LocalPath(hit.Path), hit);
+        var playlist = AddFolder(folder.Title, [.. listed.Keys]);
+        foreach (var tune in playlist.Tunes)
+            if (listed.TryGetValue(tune.Path, out var hit) && source.NeedsFetch(tune.Path))
+                DescribeFromList(tune, hit);
+
+        var tunes = playlist.Tunes.ToList();
+        int done = 0, failed = 0;
+        _downloads[playlist] = (0, 0, tunes.Count);
+        Count();
+        using var gate = new SemaphoreSlim(3);
+        await Task.WhenAll(tunes.Select(async tune =>
+        {
+            await gate.WaitAsync();
+            try
+            {
+                if (source.NeedsFetch(tune.Path))
+                    await source.FetchAsync(tune.Path);
+                done++;
+                ReadHeaders([tune]);
+            }
+            catch (Exception ex) when (ex is MusicSourceException or IOException or UnauthorizedAccessException or HttpRequestException or TaskCanceledException)
+            {
+                failed++;
+            }
+            finally
+            {
+                gate.Release();
+                _downloads[playlist] = (done, failed, tunes.Count);
+                if (Shown == playlist)
+                    Count();
+            }
+        }));
+        _downloads.Remove(playlist);
+        if (Shown == playlist)
+            Count();
+        if (failed > 0)
+            await MessageWindow.ShowAsync(_owner, "Download as playlist",
+                $"{failed} of {tunes.Count} tunes of {folder.Title} could not be fetched from {source.Name}; they are fetched when played.");
+    }
+
+    /// <summary>More tunes than this in a folder, and the user is asked before they are all fetched.</summary>
+    private const int ManyToDownload = 200;
 
     /// <summary>HVSC shown in the strip, at the folder <paramref name="path"/> - the one it was at, for null.</summary>
     public void ShowHvsc(string? path = null) => ShowCollection(MusicSource.Hvsc, path);

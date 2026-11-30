@@ -8,6 +8,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using MagPlay.Amiga;
 using MagPlay.Audio;
+using MagPlaySid.Player;
 using MagSid.Playback;
 
 namespace MagPlaySid;
@@ -30,6 +31,9 @@ internal sealed class InfoSheet
     public string Subtitle { get; set; } = "";
 
     public List<InfoSection> Sections { get; } = [];
+
+    /// <summary>A few words at a glance under the title: the format, the machine, the chip, the player.</summary>
+    public List<string> Tags { get; } = [];
 
     /// <summary>Longer texts: STIL's comments, a module's sample names.</summary>
     public List<(string Heading, string Text)> Notes { get; } = [];
@@ -90,6 +94,7 @@ internal sealed class InfoSheet
         using (var decoder = AudioFile.Open(path))
         {
             Add(rows, "Format", decoder.Description);
+            Tags.Add(decoder.Description);
             string channels = decoder.Channels switch { 1 => "mono", 2 => "stereo", var n => $"{n} channels" };
             rows.Add(new InfoRow("Sound", $"{(decoder.SampleRate / 1000.0).ToString("0.###", CultureInfo.InvariantCulture)} kHz, {channels}"));
             FileLength = decoder.Duration;
@@ -149,6 +154,29 @@ internal sealed class InfoSheet
             }
         }
         Sections.Add(new InfoSection("On the C64", c64));
+
+        Tags.Add(file.IsRsid ? "RSID" : "PSID");
+        Tags.Add(((flags >> 2) & 3) == 2 ? "NTSC" : "PAL");
+        Tags.Add(file.Is8580 ? "8580" : "6581");
+        if (file.ExtraSids.Count > 0)
+            Tags.Add($"{1 + file.ExtraSids.Count} SIDs");
+        if (Songs > 1)
+            Tags.Add($"{Songs} songs");
+
+        // The music player it was made with, as SIDId finds it, and what HVSC's crew say of it.
+        var (player, variant) = SidPlayers.Identify(bytes);
+        if (player is not null)
+        {
+            Tags.Add(player.Shown);
+            var rows = new List<InfoRow> { new("Player", player.Name.Contains(player.Shown, StringComparison.OrdinalIgnoreCase) ? player.Name : $"{player.Name} ({player.Shown})") };
+            if (variant is not null)
+                rows.Add(new InfoRow("Variant", variant.Shown));
+            Add(rows, "Made by", player.Author);
+            Add(rows, "Released", player.Released);
+            Add(rows, "More", player.Reference);
+            Add(rows, "Note", player.Comment);
+            Sections.Add(new InfoSection("Music player", rows));
+        }
     }
 
     /// <summary>Where a SID is heard, for a tune whose SIDs are heard apart; nothing otherwise.</summary>
@@ -192,6 +220,8 @@ internal sealed class InfoSheet
         rows.Add(new InfoRow("Positions", module.Restart > 0 && module.Restart < module.Order.Count
             ? $"{positions}, restarting at {module.Restart}" : positions.ToString(CultureInfo.InvariantCulture)));
         Sections.Add(new InfoSection(module.Kind, rows));
+        Tags.Add(module.Format);
+        Tags.Add($"{module.Channels} channels");
         FileLength = TrackerModules.Measure(module);
 
         if (module.Message.Length > 0)
@@ -214,6 +244,7 @@ internal sealed class InfoSheet
         var info = new FileInfo(path);
         var rows = new List<InfoRow>
         {
+            new("Path", info.FullName),
             new("Name", info.Name),
             new("Folder", info.DirectoryName ?? ""),
             new("Size", $"{info.Length.ToString("N0", CultureInfo.InvariantCulture)} bytes"),
@@ -321,62 +352,194 @@ internal static class InfoWindow
         }
         AddKept(sheet, path);
 
-        var body = new StackPanel { Margin = new Thickness(20, 18, 20, 8), Spacing = 4 };
-        body.Children.Add(new SelectableTextBlock { Text = sheet.Title, FontSize = 18, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
-        if (sheet.Subtitle.Length > 0)
-            body.Children.Add(new SelectableTextBlock { Text = sheet.Subtitle, FontSize = 13, Opacity = 0.75, TextWrapping = TextWrapping.Wrap });
-
+        var body = new StackPanel { Margin = new Thickness(20, 20, 20, 12), Spacing = 12 };
+        body.Children.Add(Header(sheet));
         foreach (var section in sheet.Sections.Where(s => s.Rows.Count > 0))
-        {
-            body.Children.Add(Heading(section.Heading));
-            var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("120,*"), Margin = new Thickness(0, 0, 0, 2) };
-            for (int i = 0; i < section.Rows.Count; i++)
-            {
-                grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
-                var label = new TextBlock { Text = section.Rows[i].Label, Opacity = 0.6, FontSize = 12.5, Margin = new Thickness(0, 2, 10, 2) };
-                var value = new SelectableTextBlock { Text = section.Rows[i].Value, FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2) };
-                Grid.SetRow(label, i);
-                Grid.SetRow(value, i);
-                Grid.SetColumn(value, 1);
-                grid.Children.Add(label);
-                grid.Children.Add(value);
-            }
-            body.Children.Add(grid);
-        }
+            body.Children.Add(Card(section.Heading, Rows(section.Rows)));
         foreach (var (heading, text) in sheet.Notes)
         {
-            body.Children.Add(Heading(heading));
-            body.Children.Add(new SelectableTextBlock
+            body.Children.Add(Card(heading, new SelectableTextBlock
             {
                 Text = text,
                 FontSize = 12.5,
+                LineHeight = 19,
+                Foreground = Brush(SidPlayerPalette.Title),
                 TextWrapping = TextWrapping.Wrap,
                 FontFamily = heading == "Sample names" ? new FontFamily("Consolas, Menlo, DejaVu Sans Mono, monospace") : FontFamily.Default,
+            }));
+        }
+        if (sheet.Sections.Any(s => s.Heading == "Music player"))
+        {
+            body.Children.Add(new TextBlock
+            {
+                Text = "The music player is found by SIDId's signatures (Cadaver and contributors); what is said of it is HVSC's.",
+                FontSize = 11,
+                Foreground = Brush(SidPlayerPalette.Subtitle),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(4, 0),
             });
         }
 
         var show = new Button { Content = "Show in folder", MinWidth = 110 };
+        var copy = new Button { Content = "Copy path", MinWidth = 90 };
         var close = new Button { Content = "Close", MinWidth = 80, IsDefault = true, IsCancel = true };
+        Accent(close);
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal, Spacing = 8, HorizontalAlignment = HorizontalAlignment.Right,
-            Margin = new Thickness(20, 8, 20, 16), Children = { show, close },
+            Margin = new Thickness(20, 10, 20, 16), Children = { copy, show, close },
         };
-        DockPanel.SetDock(buttons, Dock.Bottom);
+        var bar = new Border
+        {
+            Background = Brush(SidPlayerPalette.PanelBackground),
+            BorderBrush = Brush(SidPlayerPalette.PanelBorder),
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Child = buttons,
+        };
+        DockPanel.SetDock(bar, Dock.Bottom);
 
+        var screen = owner.Screens.ScreenFromWindow(owner);
         var window = new Window
         {
-            Title = "Tune info",
-            Width = 560,
+            Title = $"{sheet.Title} - tune info",
+            Width = 600,
             SizeToContent = SizeToContent.Height,
-            MaxHeight = Math.Max(360, (owner.Screens.ScreenFromWindow(owner)?.WorkingArea.Height ?? 900) / (owner.Screens.ScreenFromWindow(owner)?.Scaling ?? 1) - 80),
-            MinWidth = 380,
+            MaxHeight = Math.Max(360, (screen?.WorkingArea.Height ?? 900) / (screen?.Scaling ?? 1) - 80),
+            MinWidth = 420,
+            Background = Brush(SidPlayerPalette.Background),
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            Content = new DockPanel { Children = { buttons, new ScrollViewer { Content = body } } },
+            Content = new DockPanel { Children = { bar, new ScrollViewer { Content = body } } },
         };
         show.Click += (_, _) => ShowInFolder(path);
+        copy.Click += async (_, _) =>
+        {
+            if (window.Clipboard is { } clipboard)
+            {
+                await clipboard.SetTextAsync(Path.GetFullPath(path));
+                copy.Content = "Copied";
+            }
+        };
         close.Click += (_, _) => window.Close();
         await window.ShowDialog(owner);
+    }
+
+    private static IBrush Brush(Color colour) => SidPlayerPalette.Brush(colour);
+
+    private static Color AccentColour => SidPlayerPalette.VoiceColour(1);
+
+    /// <summary>The title large, the composer under it in the accent, and the tags as pills.</summary>
+    private static Control Header(InfoSheet sheet)
+    {
+        var header = new StackPanel { Spacing = 4, Margin = new Thickness(4, 0, 4, 4) };
+        header.Children.Add(new SelectableTextBlock
+        {
+            Text = sheet.Title,
+            FontSize = 24,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = Brush(SidPlayerPalette.Title),
+            TextWrapping = TextWrapping.Wrap,
+        });
+        if (sheet.Subtitle.Length > 0)
+        {
+            header.Children.Add(new SelectableTextBlock
+            {
+                Text = sheet.Subtitle,
+                FontSize = 14,
+                Foreground = Brush(AccentColour),
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
+        if (sheet.Tags.Count > 0)
+        {
+            var tags = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
+            foreach (var tag in sheet.Tags.Where(t => !string.IsNullOrWhiteSpace(t)))
+            {
+                tags.Children.Add(new Border
+                {
+                    Background = Brush(SidPlayerPalette.WithAlpha(AccentColour, 0x26)),
+                    BorderBrush = Brush(SidPlayerPalette.WithAlpha(AccentColour, 0x55)),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(9, 2, 9, 3),
+                    Margin = new Thickness(0, 0, 6, 6),
+                    Child = new TextBlock { Text = tag, FontSize = 11.5, Foreground = Brush(AccentColour) },
+                });
+            }
+            header.Children.Add(tags);
+        }
+        return header;
+    }
+
+    /// <summary>A section as a card: its heading small in the accent, what it holds under it.</summary>
+    private static Border Card(string heading, Control content) => new()
+    {
+        Background = Brush(SidPlayerPalette.PanelBackground),
+        BorderBrush = Brush(SidPlayerPalette.PanelBorder),
+        BorderThickness = new Thickness(1),
+        CornerRadius = new CornerRadius(10),
+        Padding = new Thickness(16, 12, 16, 14),
+        Child = new StackPanel
+        {
+            Spacing = 8,
+            Children =
+            {
+                new TextBlock
+                {
+                    Text = heading.ToUpperInvariant(),
+                    FontSize = 11,
+                    FontWeight = FontWeight.SemiBold,
+                    LetterSpacing = 1.2,
+                    Foreground = Brush(AccentColour),
+                },
+                content,
+            },
+        },
+    };
+
+    /// <summary>A section's rows: what each is, quiet, on the left; what the tune says, on the right.</summary>
+    private static Grid Rows(List<InfoRow> rows)
+    {
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("110,*") };
+        for (int i = 0; i < rows.Count; i++)
+        {
+            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            var label = new TextBlock
+            {
+                Text = rows[i].Label,
+                FontSize = 12.5,
+                Foreground = Brush(SidPlayerPalette.Subtitle),
+                Margin = new Thickness(0, 3, 12, 3),
+            };
+            var value = new SelectableTextBlock
+            {
+                Text = rows[i].Value,
+                FontSize = 12.5,
+                Foreground = Brush(SidPlayerPalette.Title),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 3),
+            };
+            Grid.SetRow(label, i);
+            Grid.SetRow(value, i);
+            Grid.SetColumn(value, 1);
+            grid.Children.Add(label);
+            grid.Children.Add(value);
+        }
+        return grid;
+    }
+
+    /// <summary>The button that closes, in the accent as the window's main control.</summary>
+    private static void Accent(Button button)
+    {
+        foreach (var (key, colour) in new (string, Color)[]
+        {
+            ("ButtonBackground", AccentColour),
+            ("ButtonBackgroundPointerOver", SidPlayerPalette.Sample(0.6f)),
+            ("ButtonBackgroundPressed", AccentColour),
+            ("ButtonForeground", SidPlayerPalette.Background),
+            ("ButtonForegroundPointerOver", SidPlayerPalette.Background),
+            ("ButtonForegroundPressed", SidPlayerPalette.Background),
+        })
+            button.Resources[key] = Brush(colour);
     }
 
     /// <summary>What the app keeps about the tune - each song's length and where it came from, and
@@ -410,15 +573,6 @@ internal static class InfoWindow
             played.Add(new InfoRow("Last played", last.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)));
         sheet.Sections.Insert(at + 1, new InfoSection("Played", played));
     }
-
-    private static TextBlock Heading(string text) => new()
-    {
-        Text = text.ToUpperInvariant(),
-        FontSize = 11,
-        FontWeight = FontWeight.SemiBold,
-        Opacity = 0.55,
-        Margin = new Thickness(0, 14, 0, 2),
-    };
 
     /// <summary>The file shown, chosen, in the system's file browser.</summary>
     private static void ShowInFolder(string path)

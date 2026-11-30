@@ -194,3 +194,39 @@ song lengths (`Songlengths.md5`, https://www.hvsc.c64.org/), for the songs whose
 MagPlaySID cannot measure itself - music played at random, or timed by the clock - by HVSC's key
 for each tune. MagPlaySID measures every song first, and uses these only when measuring finds no
 length. Thanks to the HVSC crew for the collection and its lengths.
+
+## SIDId
+
+`src/MagPlaySID/SidPlayers.cs`, which names the music player a .sid was made with, is a C#
+translation of SIDId's signature matching (`identifybytes`, `readconfig`) by Cadaver
+(https://github.com/cadaver/sidid). `src/MagPlaySID/SidId/sidid.cfg` is SIDId's signature file, with
+signatures by Ian Coog, Ice00, Ninja, Yodelking, Wilfred/HVSC, Prof. Chaos, Toddler-Boy and others,
+and `src/MagPlaySID/SidId/sidid.nfo` is the HVSC crew's file of what each player is, who made it and
+when - both as SIDId has them.
+
+```
+SIDId - Quick & dirty HVSC playroutine identity scanner
+Copyright (C) 2006-2026 by the author & contributors. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+3. The name of the author may not be used to endorse or promote products
+   derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE AUTHOR ''AS IS'' AND ANY EXPRESS OR IMPLIED
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO
+EVENT SHALL THE AUTHOR BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS;
+OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER
+IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.
+```

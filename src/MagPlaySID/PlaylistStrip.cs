@@ -1442,6 +1442,8 @@ internal sealed partial class PlaylistStrip : Border
         }
         var playlist = Shown;
         _count.Text = playlist is null ? "" : playlist.Tunes.Count == 1 ? "1 tune" : $"{playlist.Tunes.Count} tunes";
+        if (playlist is not null && _downloads.TryGetValue(playlist, out var download))
+            _count.Text += $" - downloading {download.Done + download.Failed} of {download.Total}";
     }
 
     /// <summary>A folder's tunes as a playlist of its own, kept with the others and shown, with

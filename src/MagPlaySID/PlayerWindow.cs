@@ -1703,6 +1703,9 @@ internal sealed class PlayerWindow : Window
         _file = file;
         _module = null;
         _recording = null;
+        _player = null;
+        _speed = null;
+        IdentifyPlayer(file, bytes);
         LeaveRepeat(path);
         _path = path;
         _tuneKey = TuneHistory.KeyOf(bytes);
@@ -1896,6 +1899,10 @@ internal sealed class PlayerWindow : Window
             parts.Add("FM Sound Expander");
         if (file.UsesCiaTimer(_song))
             parts.Add("CIA timer");
+        if (_speed is { } speed)
+            parts.Add(speed);
+        if (_player is { } player)
+            parts.Add(player.Shown);
         if (file.Songs > 1)
             parts.Add($"{file.Songs} songs");
         // Where the chip is in the line, for a click on it to swap it.
@@ -2253,6 +2260,7 @@ internal sealed class PlayerWindow : Window
         _length = _measured = null;
         _lengthUnknown = _lengthsChosen = false;
         _view.SetScore(null, null);
+        _speed = null;
         _retroStatus.Text = "Transcribing...";
         var file = _file!;
 
@@ -2275,6 +2283,7 @@ internal sealed class PlayerWindow : Window
                     if (_transcription is not null)
                         return;
                     _transcription = opening;
+                    ShowSpeed(opening.Score);
                     _view.SetScore(opening.Score, opening.Timeline);
                     _view.ShowSamples(opening.Samples);
                     _retroStatus.Text = $"The first {OpeningSeconds} seconds - the whole tune is on its way";
@@ -2319,6 +2328,44 @@ internal sealed class PlayerWindow : Window
             Name = "Transcription",
         };
         thread.Start();
+    }
+
+    /// <summary>The music player the tune was made with, as SIDId finds it - looked for away from the
+    /// window's thread, and said in the line under the title once found.</summary>
+    private void IdentifyPlayer(SidFile file, byte[] bytes)
+    {
+        _ = Task.Run(() =>
+        {
+            var (player, _) = SidPlayers.Identify(bytes);
+            if (player is null)
+                return;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_file != file)
+                    return;
+                _player = player;
+                _details.Text = DescribeFile();
+            });
+        });
+    }
+
+    /// <summary>The player SIDId names for the tune playing; null while not known, or none is found.</summary>
+    private SidPlayer? _player;
+
+    /// <summary>How many times a frame the song's player is called - 1x, 2x, 4x - as its notes were
+    /// read; null until they are.</summary>
+    private string? _speed;
+
+    private void ShowSpeed(MagPlay.Score.Score score)
+    {
+        if (score.CyclesPerCall <= 0)
+            return;
+        double times = MagPlay.Score.Machines.CyclesPerFrame(score.Machine) / (double)score.CyclesPerCall;
+        // A whole number when it is near one; a CIA timer set to its own rate otherwise.
+        _speed = Math.Abs(times - Math.Round(times)) < 0.05
+            ? $"{Math.Round(times):0}x speed"
+            : $"{times.ToString("0.0#", System.Globalization.CultureInfo.InvariantCulture)}x speed";
+        _details.Text = DescribeFile();
     }
 
     /// <summary>The song's length: the user's own, then the one measured, then a v5 file's own, then HVSC's for a song the
