@@ -678,7 +678,7 @@ public static class Music
     /// <summary>
     /// The rows of a note held on, after its own, that slide its pitch - GoatTracker's 1xx and 2xx:
     /// the row's first call leaves the pitch where it was, and each call after it moves the pitch by
-    /// the same amount, up or down, to the row's end, gate on. Each comes as a held row with the
+    /// the same amount, up or down, to the row's end - the gate on or let go: a note released while it slides slides on. Each comes as a held row with the
     /// slide on it, from <paramref name="from"/> up to <paramref name="to"/>. The note's own program
     /// goes on playing its pitches, so the row says what is heard without playing it twice.
     /// </summary>
@@ -698,7 +698,7 @@ public static class Music
                 int speed = frames[c + 1].Frequency - frames[c].Frequency;
                 bool slides = speed != 0;
                 for (int k = c + 1; k < end && slides; k++)
-                    slides = frames[k].Frequency - frames[k - 1].Frequency == speed && frames[k].Gate && frames[k].Tonal;
+                    slides = frames[k].Frequency - frames[k - 1].Frequency == speed && frames[k].Tonal;
                 if (slides)
                     rows.Add((c, Row.Hold with { Effects = [new Portamento(speed)] }));
             }
