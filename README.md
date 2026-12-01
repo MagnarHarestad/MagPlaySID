@@ -1,9 +1,10 @@
 # MagPlaySID
 
-Plays Commodore 64 `.sid` tunes with the MagSID player's visualisation - a spectrum and a scope per
-voice - and shows each tune as a tracker would: its notes, instruments and effects in rows that
-scroll with the music. Drop a `.sid` on the window, or open one, and it plays. Read-only: a way to
-see how a tune is built. Windows, macOS and Linux.
+A player for Commodore 64 music that shows how a tune is built. A `.sid` plays on an emulated C64,
+and you see it as a tracker would - its notes, instruments and effects in rows that scroll with the
+music, a scope per voice and a piano lighting each key. Amiga and PC tracker modules play too, each
+shown as its tracker shows it, and so do recordings, their notes heard as they play. Windows, macOS
+and Linux.
 
 By Magnar Harestad of Censor Design. Built on the engine of the
 [MagSID editor](https://github.com/MagnarHarestad/MagSID).
@@ -16,6 +17,39 @@ page, built by `.github/workflows/magplaysid-release.yml` from a tag `v0.1` and 
 dotnet run --project src/MagPlaySID -c Release -- tune.sid
 ```
 
+## What it plays
+
+- **C64 tunes:** `.sid` - PSID and RSID, PAL and NTSC, tunes in BASIC, 2SID and 3SID, the file format's
+  version 5 with up to 15 SIDs in stereo, the SFX Sound Expander's FM chip and its digis, and digis
+  streamed from an NMI. Compute!'s Sidplayer music too: `.mus`, with the `.str` beside it for stereo.
+  The tune's own code runs on a C64 emulated cycle by cycle; 6581 or 8580, switched as it plays.
+- **Tracker modules:** Amiga `.mod` as an Amiga 500 plays it, and `.s3m`, `.xm`, `.it` and `.mptm`.
+- **Recordings:** WAV, FLAC, MP3, OGG and AAC (`.m4a`), their notes heard and shown as a piano roll.
+
+## What it does
+
+- **Reads the tune back:** a `.sid` is transcribed into a score - notes, instruments, filter,
+  patterns - shown as scrolling rows; click a voice for its instrument's envelope, hard restart and
+  wave, pulse and filter programs. The music player a tune was made with is named (by SIDId's
+  signatures), with how many times a frame it plays.
+- **Playlists:** drop a folder for a playlist, keep your own with **♥ Add to playlist**, drag tunes
+  into order or onto another playlist, sort them, search every playlist, open and save M3U. Each
+  playlist's play button plays and pauses it.
+- **Play controls:** shuffle - this playlist or all of them - crossfade into the next tune where the
+  one playing would start again, repeat a tune or the playlist, hold fast-forward, click the time bar
+  to jump, and every song of a tune as a round button.
+- **DJ voice:** an offline voice that introduces the tunes - when the playlist goes on by itself, and
+  when you pick one or press next or previous. LJ Speech, or one of sixteen of Kokoro's American and
+  British voices, calm or as at a party. Downloaded only when asked for; nothing is sent anywhere.
+  Its button beside repeat switches it on and chooses its voice and style.
+- **HVSC and Modland online:** browse and search all of the High Voltage SID Collection and Modland's
+  modules, fetched as they play; download a folder as a playlist; keep a copy of HVSC on your computer
+  and update it with HVSC's own small updates (**Music archives** in the menu).
+- **Export:** a tune's notes as sheet music (PDF), text or MIDI, and its sound as WAV, FLAC or MP3.
+- **To look at:** six meters, a scope per voice or channel, and a piano; every format played at about
+  the same loudness. **Menu > Graphics** draws the window another way where the graphics card will
+  not.
+
 Where it is going - a song format with every effect C64 players use, played in C# and checked
 against the original frame by frame - is in [docs/PLAN.md](docs/PLAN.md).
 
@@ -24,13 +58,15 @@ against the original frame by frame - is in [docs/PLAN.md](docs/PLAN.md).
 ```
 MagPlaySID.sln
 src/
-  MagPlaySID/              the app: the player window, the tracker rows, the piano
-  MagPlay.C64/             a C64 for SID tunes - CIA timers, interrupts, the raster, banked memory
+  MagPlaySID/              the app: the player window, the tracker rows, the piano, playlists, the DJ voice
+  MagPlay.C64/             a C64 for SID tunes - CIA timers, interrupts, the raster, banked memory, the FM chip
   MagPlay.Score/           the score format tunes are transcribed into, and its C# player
   MagPlay.Transcribe/      any .sid into a score
+  MagPlay.Amiga/           tracker modules - MOD, S3M, XM and IT - played and read as patterns
+  MagPlay.Audio/           recordings decoded, and their notes heard
   MagSid.Core/             from the MagSID editor: the song model and the grid finding transcription uses
   MagSid.Sid/              from the MagSID editor: a reSID port - the chip itself
-  MagSid.Playback/         from the MagSID editor: the 6502, the .sid loader and the audio output
+  MagSid.Playback/         from the MagSID editor: the 6502, the .sid and Sidplayer loaders, the audio output
   MagSid.Audio.PortAudio/  sound through PortAudio on Windows, macOS and Linux
 packaging/magplaysid/      the release packages
 docs/                      the website
@@ -53,5 +89,5 @@ WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FI
 PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text.
 
 Its SID emulation is a C# translation of reSID by Dag Lem, which is licensed under the GPL, version 2
-or later - so MagPlaySID is too. The third-party software it includes is credited in
-[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+or later - so MagPlaySID is too. The third-party software it includes, and what it downloads only when
+asked - the DJ voice's engine and voices - is credited in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

@@ -232,13 +232,15 @@ internal sealed class PlayerWindow : Window
         _strip.Play += (playlist, tune) =>
         {
             _foundRun = null;
-            // A tune chosen by hand: the shuffle starts again from it.
+            // A tune chosen by hand: the shuffle starts again from it - and the DJ says what it is.
             _shuffled = _nextRound = null;
+            GreetPicked(tune);
             PlayFromList(playlist, tune);
         };
         _strip.PlayFound += (run, at) =>
         {
             _foundRun = run;
+            GreetPicked(run[at].Tune);
             PlayFromList(run[at].List, run[at].Tune);
         };
         // The playlist's play button on the playlist playing: as the window's own - or, the playlist
@@ -538,8 +540,8 @@ internal sealed class PlayerWindow : Window
         // first if it is not yet. Not shown where the voice cannot run.
         _dj.IsVisible = VoiceFiles.Available;
         _dj.Lit = _settings.DjVoice && VoiceFiles.Installed;
-        _dj.Click += () => _ = SwitchVoiceAsync(!_dj.Lit);
-        ToolTip.SetTip(_dj, "DJ: a voice introduces the playlist's tunes - how often and how loud in Menu > DJ voice");
+        _dj.Click += OpenDjMenu;
+        ToolTip.SetTip(_dj, "DJ: a voice that introduces the tunes - switch it on, choose its voice and style");
 
         // The controls together, play in the middle as their round heart, and the settings - shuffle,
         // crossfade, repeat, the DJ - a step apart to their right; under them the time, played and to
@@ -945,10 +947,47 @@ internal sealed class PlayerWindow : Window
 
     /// <summary><paramref name="text"/> said by <paramref name="voice"/>, as at a party or not, and
     /// levelled to be played: off the window's thread, so what it needs is given, not read here.</summary>
-    private static async Task<VoiceClip> SpeakAsync(string text, DjVoice voice, bool party, Random random, CancellationToken cancel = default)
+    private static async Task<VoiceClip> SpeakAsync(string text, DjVoice voice, bool party, CancellationToken cancel = default)
     {
         var clip = await VoiceEngine.Shared.SayAsync(text, cancel, voice, party ? PartySound.Speed : 1);
-        return (party ? PartySound.Styled(clip, random) : clip).Leveled();
+        return (party ? PartySound.Styled(clip) : clip).Leveled();
+    }
+
+    /// <summary>The DJ's line about a tune picked by hand, being said - let go of when another is picked.</summary>
+    private CancellationTokenSource? _greeting;
+
+    /// <summary>
+    /// A tune picked by hand from a playlist - or gone to with next or previous - with the DJ on: a line about it said over its start, as
+    /// Say something now says it - asked for before the tune loads, so it is the voice's next line,
+    /// ahead of the one for the tune after. Not said if another tune plays by the time it is ready;
+    /// whatever goes wrong, the tune plays on without it.
+    /// </summary>
+    private async void GreetPicked(PlaylistTune tune)
+    {
+        _greeting?.Cancel();
+        _greeting = null;
+        if (!_settings.DjVoice || !VoiceFiles.Installed)
+            return;
+        using var cancel = _greeting = new CancellationTokenSource();
+        bool party = _settings.DjParty;
+        try
+        {
+            string line = IntroText.Now(FactsOf(tune), _random, party);
+            var clip = await SpeakAsync(line, DjVoices.Chosen(_settings.DjVoiceName), party, cancel.Token);
+            if (_closed || cancel.IsCancellationRequested || _queueTune != tune || _finished)
+                return;
+            _saying?.Dispose();
+            _saying = AudioOutput.SayOver(rate => clip.Play(rate, VoiceGain), duck: DuckUnderVoice);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Cancelled, or the voice could not speak: the tune plays on.
+        }
+        finally
+        {
+            if (_greeting == cancel)
+                _greeting = null;
+        }
     }
 
     /// <summary>What is known of the tune playing, to say it by.</summary>
@@ -967,7 +1006,7 @@ internal sealed class PlayerWindow : Window
         string line = text ?? IntroText.Now(PlayingFacts(), _random, party);
         try
         {
-            var clip = await SpeakAsync(line, DjVoices.Chosen(_settings.DjVoiceName), party, new Random(_random.Next()));
+            var clip = await SpeakAsync(line, DjVoices.Chosen(_settings.DjVoiceName), party);
             if (_closed)
                 return;
             _saying?.Dispose();
@@ -1051,7 +1090,7 @@ internal sealed class PlayerWindow : Window
                 var text = IntroText.Next(FactsOf(nextTune), random, party);
                 if (text is null)
                     return null;
-                return await SpeakAsync(text, voice, party, random, cancel.Token);
+                return await SpeakAsync(text, voice, party, cancel.Token);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -2839,7 +2878,11 @@ internal sealed class PlayerWindow : Window
     private void PreviousTune()
     {
         if (_queue is { } playlist && _queueTune is { } tune && Before(playlist, tune) is { } before)
+        {
+            // Gone to by hand: the DJ says what it is.
+            GreetPicked(before.Tune);
             PlayFromList(before.List, before.Tune);
+        }
         else
             Restart();
     }
@@ -2854,7 +2897,10 @@ internal sealed class PlayerWindow : Window
     private void NextTune()
     {
         if (_queue is { } playlist && _queueTune is { } tune && !_finished && After(playlist, tune) is { } next)
+        {
+            GreetPicked(next.Tune);
             PlayFromList(next.List, next.Tune);
+        }
     }
 
     /// <summary>The tune's song <paramref name="song"/>, from its start: nothing when it has no such song.</summary>
@@ -3180,6 +3226,53 @@ internal sealed class PlayerWindow : Window
             Favourites.Forever => "∞",
             { } n => $"{Math.Min(_played + 1, n)}/{n}",
         };
+    }
+
+    /// <summary>
+    /// The DJ button's menu, as repeat's: the DJ on or off, its voice - Kokoro's downloaded when one is
+    /// first chosen - and its style, each ticked as it is; and a line about the tune playing, now. The
+    /// same choices as Menu > DJ voice, which keeps how often and how loud.
+    /// </summary>
+    private void OpenDjMenu()
+    {
+        var menu = new ContextMenu { Placement = PlacementMode.TopEdgeAlignedRight, PlacementTarget = _dj };
+        var on = new MenuItem
+        {
+            Header = "Introduce the tunes",
+            ToggleType = MenuItemToggleType.CheckBox,
+            IsChecked = _settings.DjVoice && VoiceFiles.Installed,
+        };
+        bool wasOn = on.IsChecked;
+        on.Click += (_, _) => _ = SwitchVoiceAsync(!wasOn);
+        menu.Items.Add(on);
+        menu.Items.Add(new Separator());
+
+        var chosen = DjVoices.Chosen(_settings.DjVoiceName);
+        var voices = new MenuItem { Header = $"Voice: {chosen.Name}" };
+        foreach (var voice in DjVoices.All)
+        {
+            var item = new MenuItem { Header = voice.Shown, ToggleType = MenuItemToggleType.Radio, GroupName = "DjButtonVoice", IsChecked = voice == chosen };
+            item.Click += (_, _) => _ = ChooseVoiceAsync(voice);
+            voices.Items.Add(item);
+            if (voice == DjVoices.LjSpeech)
+            {
+                voices.Items.Add(new Separator());
+                if (!VoiceFiles.KokoroInstalled)
+                    voices.Items.Add(new MenuItem { Header = "Kokoro's voices are downloaded when one is chosen", IsEnabled = false });
+            }
+        }
+        menu.Items.Add(voices);
+        foreach (var (party, name) in new[] { (false, "Calm"), (true, "Party") })
+        {
+            var item = new MenuItem { Header = name, ToggleType = MenuItemToggleType.Radio, GroupName = "DjButtonStyle", IsChecked = _settings.DjParty == party };
+            item.Click += (_, _) => _ = ChooseStyleAsync(party);
+            menu.Items.Add(item);
+        }
+        menu.Items.Add(new Separator());
+        var say = new MenuItem { Header = "Say something now" };
+        say.Click += (_, _) => _ = SaySomethingAsync();
+        menu.Items.Add(say);
+        menu.Open(_dj);
     }
 
     /// <summary>The shuffle button lit while shuffling, "All" on it when across every playlist.</summary>

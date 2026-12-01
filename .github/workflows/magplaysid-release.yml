@@ -158,7 +158,7 @@ jobs:
           - If macOS says MagPlaySID *is damaged and can'"'"'t be opened*, remove the mark macOS puts on downloads, in Terminal: `xattr -dr com.apple.quarantine /Applications/MagPlaySID.app` - only for software you trust.'
           fi
           cat > notes.md <<NOTES
-          MagPlaySID $VERSION - plays any C64 \`.sid\` on an emulated C64 and shows it as tracker rows. More on [the website](https://magnarharestad.github.io/MagPlaySID/).
+          MagPlaySID $VERSION - plays C64 \`.sid\` tunes on an emulated C64 and shows them as tracker rows - and tracker modules, recordings, playlists, HVSC and Modland online, and a DJ voice that introduces the tunes. More on [the website](https://magnarharestad.github.io/MagPlaySID/).
 
           | Download | For |
           |---|---|

@@ -41,7 +41,7 @@ case "$rid" in
 [Desktop Entry]
 Type=Application
 Name=MagPlaySID
-Comment=Plays C64 .sid tunes and shows them as tracker rows
+Comment=Plays C64 .sid tunes, tracker modules and recordings, and shows how they are built
 Exec=MagPlaySID %f
 Icon=magplaysid
 Categories=AudioVideo;Audio;Player;
@@ -50,8 +50,10 @@ DESKTOP
     cat > "$dir/README.txt" <<README
 MagPlaySID $version for Linux (${rid#linux-})
 
-Run ./MagPlaySID, or ./MagPlaySID tune.sid to play one - or drop a .sid on the window.
+Run ./MagPlaySID, or ./MagPlaySID tune.sid to play one - or drop a .sid, a .mus, a tracker
+module, a recording, an M3U playlist or a whole folder on the window.
 Sound goes through PortAudio (ALSA, or PulseAudio/PipeWire through ALSA).
+The DJ voice (Menu > DJ voice) is downloaded only when it is switched on.
 
 To have it in the desktop menu:
   install -Dm755 MagPlaySID ~/.local/bin/MagPlaySID
