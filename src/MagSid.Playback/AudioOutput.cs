@@ -75,8 +75,39 @@ public static class AudioOutput
         }
     }
 
+    /// <summary>The rate the shared stream is opened at for a voice said before any tune has played.</summary>
+    private const int UsualRate = 44100;
+
+    /// <summary>
+    /// A voice said over whatever plays on the shared stream - or over silence - the music turned down
+    /// to <paramref name="duck"/> under it and back up after: <paramref name="clipAt"/> gives the voice
+    /// as 16-bit stereo at the rate it is given, the stream's. Over when the voice is, or when what is
+    /// handed back is disposed; a new one takes the place of one still sounding. Null when there is no
+    /// stream to say it on.
+    /// </summary>
+    public static IDisposable? SayOver(Func<int, IWaveProvider> clipAt, float duck)
+    {
+        lock (DeckLock)
+        {
+            if (_deck is null || _deck.Failed)
+            {
+                if (Open is null)
+                    return null;
+                _deck?.Close();
+                var deck = new Deck(UsualRate);
+                deck.OpenSoon(160);
+                _deck = deck;
+            }
+            var clip = clipAt(_deck.WaveFormat.SampleRate);
+            var format = clip.WaveFormat;
+            if (format.Encoding != WaveFormatEncoding.Pcm || format.BitsPerSample != 16 || format.Channels != 2 || format.SampleRate != _deck.WaveFormat.SampleRate)
+                throw new ArgumentException("a voice is said on the stream as 16-bit stereo at its rate", nameof(clipAt));
+            return _deck.Say(clip, duck);
+        }
+    }
+
     /// <summary>One stereo stream played without a stop: the source taking its turn read into it -
-    /// a mono one to both sides - and silence between turns.</summary>
+    /// a mono one to both sides - and silence between turns; a voice said over it, if there is one.</summary>
     private sealed class Deck(int sampleRate) : IWaveProvider
     {
         private readonly object _lock = new();
@@ -84,6 +115,9 @@ public static class AudioOutput
         private Turn? _current;
         private long _delivered;
         private byte[] _mono = [];
+        private IWaveProvider? _voice;
+        private byte[] _voiceBytes = [];
+        private float _duckTo = 1, _duck = 1;
 
         public WaveFormat WaveFormat { get; } = new(sampleRate, 16, 2);
 
@@ -205,9 +239,78 @@ public static class AudioOutput
                 }
                 if (read < count)
                     Array.Clear(buffer, offset + read, count - read);
+                if (_voice is not null || _duck < 1)
+                    SayOver(buffer, offset, frames);
                 _delivered += frames;
             }
             return count;
+        }
+
+        /// <summary>The voice said from now, over what plays.</summary>
+        public IDisposable Say(IWaveProvider voice, float duck)
+        {
+            lock (_lock)
+            {
+                _voice = voice;
+                _duckTo = Math.Clamp(duck, 0, 1);
+            }
+            return new Spoken(this, voice);
+        }
+
+        private void Hush(IWaveProvider voice)
+        {
+            lock (_lock)
+            {
+                if (_voice == voice)
+                    _voice = null;
+            }
+        }
+
+        private sealed class Spoken(Deck deck, IWaveProvider voice) : IDisposable
+        {
+            public void Dispose() => deck.Hush(voice);
+        }
+
+        /// <summary>Down in a twelfth of a second under the voice; back up in half a second after it.</summary>
+        private const float DuckSeconds = 0.08f, RiseSeconds = 0.5f;
+
+        /// <summary>The voice added to <paramref name="frames"/> frames of what plays, that turned down
+        /// under it. Called under the lock.</summary>
+        private void SayOver(byte[] buffer, int offset, int frames)
+        {
+            int spoken = 0;
+            if (_voice is { } voice)
+            {
+                if (_voiceBytes.Length < frames * 4)
+                    _voiceBytes = new byte[frames * 4];
+                try
+                {
+                    spoken = ReadStereo(voice, _voiceBytes, 0, frames * 4) / 4;
+                }
+                catch (Exception)
+                {
+                    // A voice that fails is let go of; the music is not.
+                    spoken = 0;
+                }
+                if (spoken < frames)
+                    _voice = null;
+            }
+            var mix = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(buffer.AsSpan(offset, frames * 4));
+            var said = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(_voiceBytes.AsSpan(0, spoken * 4));
+            float down = 1f / (DuckSeconds * WaveFormat.SampleRate), up = 1f / (RiseSeconds * WaveFormat.SampleRate);
+            float duck = _duck;
+            for (int f = 0; f < frames; f++)
+            {
+                float aim = f < spoken ? _duckTo : 1;
+                duck = duck > aim ? Math.Max(aim, duck - down) : Math.Min(aim, duck + up);
+                for (int side = 0; side < 2; side++)
+                {
+                    int k = (2 * f) + side;
+                    float v = (mix[k] * duck) + (f < spoken ? said[k] : 0);
+                    mix[k] = (short)Math.Clamp(MathF.Round(v), short.MinValue, short.MaxValue);
+                }
+            }
+            _duck = duck;
         }
 
         private static int ReadStereo(IWaveProvider source, byte[] buffer, int offset, int count)

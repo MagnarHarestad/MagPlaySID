@@ -108,8 +108,24 @@ internal sealed class Settings
     /// when the screen shows nothing of the window.</summary>
     public GraphicsMode Graphics { get; set; }
 
-    /// <summary>Whether a playlist's tune played to its end fades into the next - the crossfade button.</summary>
-    public bool Crossfade { get; set; }
+    /// <summary>Whether a playlist's tune played to its end fades into the next - the crossfade button;
+    /// on unless turned off. Kept under a name of its own since 1.79: 1.77 and 1.78 kept it off by
+    /// default, and the "Crossfade" they wrote is not read, so everyone starts with it on once.</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("CrossfadeOn")]
+    public bool Crossfade { get; set; } = true;
+
+    /// <summary>Whether a playlist plays in a random order, each tune once before any again - the shuffle button.</summary>
+    public bool Shuffle { get; set; }
+
+    /// <summary>Whether the DJ voice introduces a playlist's tunes as it goes on to them - Menu > DJ voice.</summary>
+    public bool DjVoice { get; set; }
+
+    /// <summary>Which of a playlist's tunes the DJ introduces: every one (1), every other (2), every
+    /// third (3); 0 now and then, at random.</summary>
+    public int DjEvery { get; set; } = 1;
+
+    /// <summary>How loud the DJ speaks, beside the music.</summary>
+    public Dj.VoiceLevel DjLevel { get; set; }
 
     public static Settings Load()
     {

@@ -372,7 +372,7 @@ internal sealed partial class PlaylistStrip : Border
                 return;
             }
             if (Shown is { Tunes.Count: > 0 } playlist)
-                Play?.Invoke(playlist, playlist.Tunes[0]);
+                Play?.Invoke(playlist, Shuffle ? playlist.Tunes[Random.Shared.Next(playlist.Tunes.Count)] : playlist.Tunes[0]);
         };
         foreach (var (key, colour) in new (string, Color)[]
         {
@@ -1473,6 +1473,9 @@ internal sealed partial class PlaylistStrip : Border
         ReadHeaders(playlist.Tunes);
         return playlist;
     }
+
+    /// <summary>Whether playlists play shuffled: the play button then starts on a tune at random.</summary>
+    public bool Shuffle { get; set; }
 
     /// <summary>The playlist the tune playing is played in; null when a tune plays on its own.</summary>
     private Playlist? _playingList;

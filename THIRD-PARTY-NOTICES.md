@@ -230,3 +230,26 @@ IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
 ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 ```
+
+## Downloaded only for the DJ voice
+
+None of the following comes with MagPlaySID. They are downloaded when the user switches the DJ voice
+on (Menu > DJ voice), each checked against a SHA-256 checksum kept in `src/MagPlaySID/Dj/VoiceFiles.cs`,
+into the folder `Voice` beside MagPlaySID's settings, together with their licence texts
+(`src/MagPlaySID/Dj/Licences`) and the voice's model card. They run in a process of their own -
+MagPlaySID started again with `--voice` - and are loaded by MagPlaySID's own declarations of their C
+functions; no code of theirs is built into MagPlaySID.
+
+- **sherpa-onnx 2.0.3** (https://github.com/k2-fsa/sherpa-onnx), the speech synthesis library, by
+  Xiaomi Corporation and the Next-gen Kaldi team - Apache License 2.0. From the NuGet package
+  `org.k2fsa.sherpa.onnx.runtime.<platform>`.
+- **ONNX Runtime 1.28** (https://github.com/microsoft/onnxruntime), by Microsoft Corporation - MIT
+  License. In the same package.
+- **piper-phonemize 1.6.1** (https://github.com/csukuangfj/piper-phonemize), with **espeak-ng**
+  (https://github.com/espeak-ng/espeak-ng) built in, which turn English text into phonemes - GNU
+  General Public License, version 3 or later. From the NuGet package
+  `com.github.csukuangfj.piper.phonemize.runtime.<platform>`.
+- **Piper's en_US-ljspeech-medium voice** (https://huggingface.co/rhasspy/piper-voices), trained by
+  Bryce Beattie for Piper (https://github.com/rhasspy/piper, MIT License) from the LJ Speech dataset
+  (https://keithito.com/LJ-Speech-Dataset/), which is in the public domain; as packed by sherpa-onnx
+  (`vits-piper-en_US-ljspeech-medium.tar.bz2`, with espeak-ng's data, GPL version 3 or later).

@@ -16,6 +16,7 @@ internal enum TransportGlyph
     Next,
     Repeat,
     Crossfade,
+    Shuffle,
 }
 
 /// <summary>One transport control, drawn rather than imaged, so it is sharp at any scale.</summary>
@@ -212,6 +213,9 @@ internal sealed class TransportButton : Control, ICustomHitTest
             case TransportGlyph.Crossfade:
                 Cross(context, colour, box);
                 break;
+            case TransportGlyph.Shuffle:
+                Shuffled(context, colour, brush, box);
+                break;
         }
 
         if (_lit && _badgeText is { } badge)
@@ -265,6 +269,29 @@ internal sealed class TransportButton : Control, ICustomHitTest
             path.EndFigure(false);
         }
         context.DrawGeometry(null, pen, geometry);
+    }
+
+    /// <summary>Two arrows crossing on their way to the right, as a player marks shuffle.</summary>
+    private static void Shuffled(DrawingContext context, Color colour, IBrush brush, Rect box)
+    {
+        var area = box.Deflate(new Thickness(0, box.Height * 0.14));
+        double head = area.Height * 0.36;
+        double end = area.Right - head * 0.9;
+        var pen = SidPlayerPalette.Pen(colour, Math.Max(1.6, area.Height * 0.14));
+        var geometry = new StreamGeometry();
+        using (var path = geometry.Open())
+        {
+            double middle = area.Left + (end - area.Left) * 0.5;
+            path.BeginFigure(new Point(area.Left, area.Top), false);
+            path.CubicBezierTo(new Point(middle, area.Top), new Point(middle, area.Bottom), new Point(end, area.Bottom));
+            path.EndFigure(false);
+            path.BeginFigure(new Point(area.Left, area.Bottom), false);
+            path.CubicBezierTo(new Point(middle, area.Bottom), new Point(middle, area.Top), new Point(end, area.Top));
+            path.EndFigure(false);
+        }
+        context.DrawGeometry(null, pen, geometry);
+        Triangle(context, brush, new Rect(area.Right - head, area.Top - (head / 2), head, head), pointingLeft: false);
+        Triangle(context, brush, new Rect(area.Right - head, area.Bottom - (head / 2), head, head), pointingLeft: false);
     }
 
     private static void Triangle(DrawingContext context, IBrush brush, Rect box, bool pointingLeft)

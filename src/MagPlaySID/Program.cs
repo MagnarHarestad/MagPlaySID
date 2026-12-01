@@ -13,6 +13,12 @@ internal static class Program
     [STAThread]
     public static void Main(string[] args)
     {
+        // Started again as the DJ voice's own process: no window, only the voice.
+        if (args.Length == 3 && args[0] == Dj.VoiceServer.Argument)
+        {
+            Environment.Exit(Dj.VoiceServer.Run(args));
+            return;
+        }
         // No full collection that stops every thread while the music plays, when one can be done
         // alongside: a stop of the sound's thread is a gap in the sound.
         System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency;
