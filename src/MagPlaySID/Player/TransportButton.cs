@@ -109,26 +109,67 @@ internal sealed class TransportButton : Control, ICustomHitTest
     /// <summary>How far the glow under the pointer has come, 0-1: eased in and out over about 150 ms.</summary>
     private double _glow;
 
-    private Avalonia.Threading.DispatcherTimer? _glowTimer;
+    private Avalonia.Threading.DispatcherTimer? _timer;
 
-    private void GlowTowards()
+    /// <summary>When the pointer last did anything over the button, in <see cref="Environment.TickCount64"/> ms.</summary>
+    private long _stirred;
+
+    /// <summary>When the raster-bar demo began, in ms; 0 while there is none.</summary>
+    private long _demoFrom;
+
+    /// <summary>How long the pointer holds still over the round button before the demo, and how long it plays.</summary>
+    private const long IdleMs = 10_000, DemoMs = 10_000;
+
+    private void Animate()
     {
-        if (!Quiet)
-            return;
-        _glowTimer ??= new Avalonia.Threading.DispatcherTimer(TimeSpan.FromMilliseconds(16), Avalonia.Threading.DispatcherPriority.Render, (_, _) =>
+        _timer ??= new Avalonia.Threading.DispatcherTimer(TimeSpan.FromMilliseconds(16), Avalonia.Threading.DispatcherPriority.Render, (_, _) =>
         {
+            double was = _glow;
             _glow = _hovered ? Math.Min(1, _glow + 0.12) : Math.Max(0, _glow - 0.12);
-            InvalidateVisual();
-            if (_glow is 0 or 1)
-                _glowTimer!.Stop();
+            long now = Environment.TickCount64;
+            if (Round && _hovered && IsEnabled)
+            {
+                if (_demoFrom == 0 && now - _stirred >= IdleMs)
+                    _demoFrom = now;
+                else if (_demoFrom != 0 && now - _demoFrom >= DemoMs)
+                {
+                    // Played through: back to normal until the pointer stirs and rests again.
+                    _demoFrom = 0;
+                    _stirred = now;
+                    InvalidateVisual();
+                }
+            }
+            if (_glow != was || _demoFrom != 0)
+                InvalidateVisual();
+            if (!_hovered && _glow == 0 && _demoFrom == 0)
+                _timer!.Stop();
         });
-        _glowTimer.Start();
+        if (!_timer.IsEnabled)
+            _timer.Start();
+    }
+
+    /// <summary>The pointer did something over the button: the idle time starts again, and a demo ends.</summary>
+    private void Stir()
+    {
+        _stirred = Environment.TickCount64;
+        if (_demoFrom != 0)
+        {
+            _demoFrom = 0;
+            InvalidateVisual();
+        }
+    }
+
+    protected override void OnPointerMoved(PointerEventArgs e)
+    {
+        base.OnPointerMoved(e);
+        Stir();
     }
 
     protected override void OnPointerEntered(PointerEventArgs e)
     {
         _hovered = true;
-        GlowTowards();
+        Stir();
+        Animate();
         InvalidateVisual();
         base.OnPointerEntered(e);
     }
@@ -136,7 +177,8 @@ internal sealed class TransportButton : Control, ICustomHitTest
     protected override void OnPointerExited(PointerEventArgs e)
     {
         _hovered = _pressed = false;
-        GlowTowards();
+        _demoFrom = 0;
+        Animate();
         InvalidateVisual();
         base.OnPointerExited(e);
     }
@@ -144,6 +186,7 @@ internal sealed class TransportButton : Control, ICustomHitTest
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         _pressed = true;
+        Stir();
         InvalidateVisual();
         base.OnPointerPressed(e);
         if (IsEnabled && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
@@ -207,8 +250,19 @@ internal sealed class TransportButton : Control, ICustomHitTest
             var disc = !IsEnabled ? SidPlayerPalette.ControlDisabled
                 : _hovered ? Color.FromRgb((byte)Math.Min(255, accent.R + 24), (byte)Math.Min(255, accent.G + 24), (byte)Math.Min(255, accent.B + 24)) : accent;
             double radius = (Math.Min(w, h) / 2) - 1 - inset;
+            if (_glow > 0 && IsEnabled)
+                Halo(context, new Point(w / 2, h / 2), radius, 10, 1);
             context.DrawEllipse(SidPlayerPalette.Brush(disc), null, new Point(w / 2, h / 2), radius, radius);
             colour = SidPlayerPalette.Background;
+            if (_demoFrom != 0 && IsEnabled)
+            {
+                Rasterbars(context, new Point(w / 2, h / 2), radius);
+                colour = Colors.White;
+            }
+        }
+        else if (!Quiet && _glow > 0 && IsEnabled)
+        {
+            Halo(context, new Point(w / 2, h / 2), 14 * (_glyph == TransportGlyph.FastForward ? 1.15 : 1), 9, 0.8);
         }
         var brush = SidPlayerPalette.Brush(colour);
         // Under the pointer a setting glows: a soft wash of the accent spreading from its middle.
@@ -287,6 +341,54 @@ internal sealed class TransportButton : Control, ICustomHitTest
 
         if (_lit && _badgeText is { } badge)
             badge.Draw(context, new Point(w - badge.Width - 1, h - badge.Height + 1));
+    }
+
+    /// <summary>A cyan-blue glow outside <paramref name="radius"/>, fading out over <paramref name="reach"/> more:
+    /// as strong as the hover has come.</summary>
+    private void Halo(DrawingContext context, Point centre, double radius, double reach, double strength)
+    {
+        double outer = radius + reach;
+        var cyan = Color.FromRgb(0x3F, 0xC8, 0xFF);
+        var glow = new RadialGradientBrush
+        {
+            Center = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
+            GradientOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
+            RadiusX = RelativeScalar.Parse("50%"),
+            RadiusY = RelativeScalar.Parse("50%"),
+            GradientStops =
+            [
+                new GradientStop(Color.FromArgb(0, cyan.R, cyan.G, cyan.B), 0),
+                new GradientStop(Color.FromArgb(0, cyan.R, cyan.G, cyan.B), (radius - 2) / outer),
+                new GradientStop(Color.FromArgb((byte)(170 * _glow * strength), cyan.R, cyan.G, cyan.B), (radius + 1) / outer),
+                new GradientStop(Color.FromArgb(0, cyan.R, cyan.G, cyan.B), 1),
+            ],
+        };
+        context.DrawEllipse(glow, null, centre, outer, outer);
+    }
+
+    /// <summary>The classic C64 raster-bar demo inside the round button: copper bars - each a run of
+    /// lines shading from dark to bright to dark - weaving up and down on sines over a dark blue
+    /// screen, in the C64's colours.</summary>
+    private void Rasterbars(DrawingContext context, Point centre, double radius)
+    {
+        double t = (Environment.TickCount64 - _demoFrom) / 1000.0;
+        // The last second fades the demo out.
+        double fade = Math.Clamp((DemoMs / 1000.0) - t, 0, 1);
+        using var clip = context.PushGeometryClip(new EllipseGeometry(new Rect(centre.X - radius, centre.Y - radius, radius * 2, radius * 2)));
+        context.FillRectangle(new SolidColorBrush(Color.FromRgb(0x10, 0x10, 0x40)), new Rect(centre.X - radius, centre.Y - radius, radius * 2, radius * 2));
+        (byte R, byte G, byte B)[] palette = [(0xFF, 0x40, 0x40), (0xFF, 0xA0, 0x30), (0xFF, 0xF0, 0x50), (0x60, 0xE0, 0x60), (0x50, 0xD8, 0xFF), (0x60, 0x70, 0xFF), (0xC0, 0x60, 0xFF)];
+        int lines = 9;
+        for (int i = 0; i < palette.Length; i++)
+        {
+            double y = centre.Y + (radius * 0.55 * Math.Sin((t * 2.2) + (i * 0.8))) + (radius * 0.12 * Math.Sin((t * 5.1) + i));
+            var (r, g, b) = palette[i];
+            for (int l = 0; l < lines; l++)
+            {
+                double shade = 1 - (Math.Abs(l - ((lines - 1) / 2.0)) / (lines / 2.0) * 0.85);
+                var c = Color.FromRgb((byte)((r * shade * fade) + (0x10 * (1 - fade))), (byte)((g * shade * fade) + (0x10 * (1 - fade))), (byte)((b * shade * fade) + (0x40 * (1 - fade))));
+                context.FillRectangle(new SolidColorBrush(c), new Rect(centre.X - radius, y + l - (lines / 2.0), radius * 2, 1));
+            }
+        }
     }
 
     /// <summary>Two arrows round a loop, as a player marks repeat: along the top to the right, and
