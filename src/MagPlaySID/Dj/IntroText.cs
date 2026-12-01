@@ -9,23 +9,53 @@ namespace MagPlaySid.Dj;
 internal sealed record TuneFacts(string? Title, string? Composer, string? Released = null, string? Player = null);
 
 /// <summary>
-/// The DJ's lines: a tune introduced by its title and composer - and now and then the year it came out
-/// and the player it was made with - worded a few ways, so a playlist is not introduced the same way
-/// every time. What the fields hold is cleaned to be read aloud: HVSC's unknowns left out, a handle's
-/// real name in brackets dropped, underscores and signs that would be spelled out taken away.
+/// The DJ's lines: a tune introduced by its title alone most of the time, with who made it a quarter of
+/// the time, with the year it came out too now and then, or with the editor it was made in - worded a
+/// few ways, calm or as at a party, so a playlist is not introduced the same way every time. What the
+/// fields hold is cleaned to be read aloud: HVSC's unknowns left out, a handle's real name in brackets
+/// dropped, underscores and signs that would be spelled out taken away.
 /// </summary>
 internal static partial class IntroText
 {
+    /// <summary>How often a line says the title alone; with the composer; with the composer and the
+    /// year; the rest, with the composer and the editor it was made in.</summary>
+    public const double TitleAlone = 0.60, WithComposer = 0.25, WithYear = 0.08;
+
+    /// <summary>What a line says of a tune, chosen - with the year or the editor, the composer half
+    /// the time. What is missing falls away: no title, the composer alone; no composer, the title (and
+    /// the year or editor, if one was chosen); no year or editor - or the editor the composer's own -
+    /// the title and composer.</summary>
+    public static (string? Title, string? Composer, string? Year, string? Editor) Says(TuneFacts facts, Random random)
+    {
+        string? title = Title(facts.Title), composer = Name(facts.Composer);
+        if (title is null)
+            return (null, composer, null, null);
+        double roll = random.NextDouble();
+        if (roll < TitleAlone)
+            return (title, null, null, null);
+        if (roll < TitleAlone + WithComposer)
+            return (title, composer, null, null);
+        // With the year or the editor, the composer is said half the time.
+        string? by = random.Next(2) == 0 ? composer : null;
+        string? year = null, editor = null;
+        if (roll < TitleAlone + WithComposer + WithYear)
+            year = Year(facts.Released);
+        else
+            editor = PlayerName(facts.Player, composer);
+        // Neither known: the title and composer, as the line would be without them.
+        return year is null && editor is null ? (title, composer, null, null) : (title, by, year, editor);
+    }
+
     /// <summary>The line before a tune; null when there is nothing to say of it - no title, no composer.</summary>
     /// <param name="party">Said as at a party: hyped, with a shout before or after.</param>
     public static string? Next(TuneFacts facts, Random random, bool party = false)
     {
-        string? title = Title(facts.Title), composer = Name(facts.Composer);
+        var (title, composer, year, editor) = Says(facts, random);
         if (title is null && composer is null)
             return null;
         if (party)
         {
-            string shouted = PartyNext(title, composer, random) + Extra(facts, composer, random);
+            string shouted = PartyNext(title, composer, random) + YearSaid(year, random, party) + EditorSaid(editor, random, party);
             // Now and then a shout after it - not the one it started with.
             string after = Pick(random, "", "", " Turn it up!", " Let's go!");
             return after.Length > 0 && shouted.Contains(after.Trim(' ', '!'), StringComparison.Ordinal) ? shouted : shouted + after;
@@ -36,7 +66,7 @@ internal static partial class IntroText
             ({ } t, null) => Pick(random, $"Coming up next, {t}!", $"Next up: {t}.", $"And now, {t}."),
             _ => Pick(random, $"Coming up next, a tune by {composer}!", $"Next up, something by {composer}."),
         };
-        return line + Extra(facts, composer, random);
+        return line + YearSaid(year, random, party) + EditorSaid(editor, random, party);
     }
 
     private static string PartyNext(string? title, string? composer, Random random) => (title, composer) switch
@@ -52,42 +82,42 @@ internal static partial class IntroText
         _ => Pick(random, $"Make some noise for {composer}!", $"Hands in the air for {composer}!"),
     };
 
-    /// <summary>The line about the tune playing - the menu's Say something now.</summary>
+    /// <summary>The line about the tune playing - the menu's Say something now, and a tune picked by hand.</summary>
     /// <param name="party">Said as at a party.</param>
     public static string Now(TuneFacts? facts, Random random, bool party = false)
     {
-        string? title = Title(facts?.Title), composer = Name(facts?.Composer);
+        var (title, composer, year, editor) = facts is null ? (null, null, null, null) : Says(facts, random);
         if (party)
         {
+            // "Yeah! This is ..." ends on its shout, after the year or editor.
+            bool yeah = random.Next(2) == 1;
             string shout = (title, composer) switch
             {
-                ({ } t, { } c) => Pick(random, $"Party people! You're listening to {t}, by {c}!", $"Yeah! This is {t}, by {c}! Turn it up!"),
-                ({ } t, null) => $"Party people! You're listening to {t}!",
+                ({ } t, { } c) => yeah ? $"Yeah! This is {t}, by {c}!" : $"Party people! You're listening to {t}, by {c}!",
+                ({ } t, null) => yeah ? $"Yeah! This is {t}!" : $"Party people! You're listening to {t}!",
                 (null, { } c) => $"Party people! This one's by {c}!",
                 _ => "Make some noise! This is the DJ of Mag Play SID!",
             };
-            return facts is null ? shout : shout + Extra(facts, composer, random);
+            string tail = title is not null && yeah ? " Turn it up!" : "";
+            return shout + YearSaid(year, random, party) + EditorSaid(editor, random, party) + tail;
         }
         string line = (title, composer) switch
         {
             ({ } t, { } c) => Pick(random, $"You're listening to {t}, by {c}.", $"This is {t}, by {c}."),
-            ({ } t, null) => $"You're listening to {t}.",
+            ({ } t, null) => Pick(random, $"You're listening to {t}.", $"This is {t}."),
             (null, { } c) => $"You're listening to a tune by {c}.",
             _ => "Hello! This is the DJ voice of Mag Play SID.",
         };
-        return facts is null ? line : line + Extra(facts, composer, random);
+        return line + YearSaid(year, random, party) + EditorSaid(editor, random, party);
     }
 
-    /// <summary>Now and then, the year it came out, or the player it was made with.</summary>
-    private static string Extra(TuneFacts facts, string? composer, Random random)
-    {
-        var said = new StringBuilder();
-        if (Year(facts.Released) is { } year && random.NextDouble() < 0.5)
-            said.Append(Pick(random, $" It's from {year}.", $" Released in {year}."));
-        if (PlayerName(facts.Player, composer) is { } player && random.NextDouble() < 0.35)
-            said.Append($" Made with {player}.");
-        return said.ToString();
-    }
+    /// <summary>The year it came out, when it is said.</summary>
+    private static string YearSaid(string? year, Random random, bool party) =>
+        year is null ? "" : party ? Pick(random, $" Straight from {year}!", $" It's from {year}!") : Pick(random, $" It's from {year}.", $" Released in {year}.");
+
+    /// <summary>The editor it was made in, when it is said.</summary>
+    private static string EditorSaid(string? editor, Random random, bool party) =>
+        editor is null ? "" : party ? Pick(random, $" Made with {editor}!", $" Cooked up in {editor}!") : Pick(random, $" Made with {editor}.", $" Made in {editor}.");
 
     private static string Pick(Random random, params string[] lines) => lines[random.Next(lines.Length)];
 
