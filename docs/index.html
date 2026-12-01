@@ -3,10 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MagPlaySID - plays C64 .sid tunes, Amiga modules and recordings, and shows how they are built</title>
-<meta name="description" content="MagPlaySID - plays any Commodore 64 .sid tune on an emulated C64, and shows it as tracker rows - notes, instruments and effects - scrolling with the music. Drop a folder to play it as a playlist, keep your favourites, browse and play all of the High Voltage SID Collection and Modland's modules online, open and save M3U playlists, and save a tune's notes as text, sheet music or MIDI, or its sound as WAV, FLAC or MP3. Plays Amiga ProTracker modules and S3M, XM and IT modules too, and WAV, FLAC, MP3, OGG and AAC recordings with their notes heard as they play.">
+<title>MagPlaySID - plays C64 .sid tunes, Amiga modules and recordings, shows how they are built, and a DJ introduces them</title>
+<meta name="description" content="MagPlaySID - plays any Commodore 64 .sid tune on an emulated C64, and shows it as tracker rows - notes, instruments and effects - scrolling with the music. Drop a folder to play it as a playlist, keep your favourites, browse and play all of the High Voltage SID Collection and Modland's modules online, open and save M3U playlists, and save a tune's notes as text, sheet music or MIDI, or its sound as WAV, FLAC or MP3. Plays Amiga ProTracker modules and S3M, XM and IT modules too, and WAV, FLAC, MP3, OGG and AAC recordings with their notes heard as they play. Shuffle one playlist or all of them, crossfade from tune to tune, and let an offline DJ voice introduce each tune - calm or as at a party.">
 <link rel="icon" href="favicon.png">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <header><div class="wrap"><img src="favicon.png" alt=""><a class="brand" href="./">MagPlaySID</a>
@@ -15,19 +15,19 @@
 <main class="wrap">
   <section class="hero">
     <img src="logo.png" alt="MagPlaySID logo">
-    <h1>MagPlaySID <span id="version">v1.80</span></h1>
+    <h1>MagPlaySID <span id="version">v1.81</span></h1>
     <p class="released">Release date: <time id="released" datetime="2026-11-10">2026-11-10</time></p>
     <p>A player for Commodore 64 music that shows how a tune is built. Drop any <code>.sid</code> on it:
       it plays on an emulated C64, and you see it as a tracker would - its notes, instruments and effects
       in rows that scroll with the music. Drop a whole folder and it becomes a playlist; keep the tunes
-      you love in playlists of your own, or browse all of HVSC's tunes and Modland's modules. Amiga ProTracker modules play too, and Scream Tracker, FastTracker and Impulse Tracker modules, each shown as its tracker shows it - and so do WAV, FLAC, MP3, OGG and AAC recordings, their notes heard and shown as they play.</p>
+      you love in playlists of your own, or browse all of HVSC's tunes and Modland's modules. Amiga ProTracker modules play too, and Scream Tracker, FastTracker and Impulse Tracker modules, each shown as its tracker shows it - and so do WAV, FLAC, MP3, OGG and AAC recordings, their notes heard and shown as they play. Shuffle, crossfade from tune to tune, and let a DJ introduce each one - a voice made on your own computer, calm or as at a party.</p>
     <div class="download">
       <a class="button" id="windows" href="https://github.com/MagnarHarestad/MagPlaySID/releases/latest">Download for Windows</a>
       <small>Free and open source · Windows 10/11, 64-bit · nothing to install, .NET is inside</small>
       <p class="also">Also for
-        <a id="macos-arm64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v1.80/MagPlaySID-1.80-macos-arm64.zip">macOS · Apple Silicon</a>
-        <a id="macos-x64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v1.80/MagPlaySID-1.80-macos-x64.zip">macOS · Intel</a>
-        <a id="linux-x64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v1.80/MagPlaySID-1.80-linux-x64.tar.gz">Linux · x64</a>
+        <a id="macos-arm64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v1.81/MagPlaySID-1.81-macos-arm64.zip">macOS · Apple Silicon</a>
+        <a id="macos-x64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v1.81/MagPlaySID-1.81-macos-x64.zip">macOS · Intel</a>
+        <a id="linux-x64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v1.81/MagPlaySID-1.81-linux-x64.tar.gz">Linux · x64</a>
         <a class="plain" id="notes" href="https://github.com/MagnarHarestad/MagPlaySID/releases/latest">release notes</a>
         <a class="plain" href="#mac">opening it on a Mac</a></p>
     </div>
@@ -40,7 +40,7 @@
 
   <section class="highlights" aria-labelledby="highlights">
   <h2 id="highlights">Highlights</h2>
-  <p class="lead">Ten reasons to keep it open while the music plays.</p>
+  <p class="lead">Eleven reasons to keep it open while the music plays.</p>
   <div class="bento">
 
     <article class="hl wide">
@@ -164,33 +164,47 @@
       </div>
     </article>
 
+    <article class="hl full">
+      <div class="media platforms dj" aria-hidden="true">
+        <span>"Make some noise for Commando, by Rob Hubbard!"</span><span>LJ</span><span>Heart</span><span>Puck</span><span>George</span><span>Calm · Party</span>
+      </div>
+      <div class="body">
+        <span class="tag">DJ voice</span>
+        <h3>A DJ who knows the tunes</h3>
+        <p>A voice introduces each tune by title, composer, year and the player it was made with - as the playlist goes on, and when you pick one. Seventeen voices, calm or party, spoken on your computer.</p>
+      </div>
+    </article>
+
   </div>
   </section>
 
   <h2 id="features">What it does</h2>
   <p class="lead">Any tune, played as the C64 plays it, and read back as a score.</p>
   <div class="grid">
-    <div class="card"><div class="i">💾</div><h3>Any .sid</h3><p>PSID and RSID, PAL and NTSC, on the raster or a CIA timer - even tunes written in BASIC - up to the new format version 5: up to 15 SIDs, heard left, right and in the middle as the tune asks, the SFX Sound Expander's FM chip for the tunes made for it - with the digis some of them play through it - and the song lengths a file carries. The tune's own 6502 code runs on an emulated C64, and every write reaches the SID on the cycle it was made.</p></div>
+    <div class="card"><div class="i">💾</div><h3>Any .sid</h3><p>PSID and RSID, PAL and NTSC, on the raster or a CIA timer - even tunes written in BASIC - up to the new format version 5: up to 15 SIDs, heard left, right and in the middle as the tune asks, the SFX Sound Expander's FM chip for the tunes made for it - with the digis some of them play through it - and the song lengths a file carries. Compute!'s Sidplayer music plays too: a <code>.mus</code>, and the <code>.str</code> beside it for stereo. The tune's own 6502 code runs on an emulated C64, and every write reaches the SID on the cycle it was made.</p></div>
     <div class="card"><div class="i">🔊</div><h3>Digis</h3><p>Samples streamed from an NMI play as they are written, thousands of times a second - the drums and voices a player that calls a tune once a frame never hears. A digi gets a scope of its own.</p></div>
     <div class="card"><div class="i">🎼</div><h3>Transcribed as you listen</h3><p>The tune becomes a score - notes, instruments, filter, patterns and order lists - ready in a moment. Its length is measured on the C64 and agrees with HVSC's for more than four songs in five.</p></div>
     <div class="card"><div class="i">🕹️</div><h3>Tracker modules</h3><p>Amiga <code>.mod</code> files play as an Amiga 500 plays them, and <code>.s3m</code>, <code>.xm</code> and <code>.it</code> as their trackers do, each shown as its tracker shows it, its samples beside the rows by their whole names, the ones sounding lit. A slider, kept for each kind, brings the stereo in toward mono.</p></div>
     <div class="card"><div class="i">🎧</div><h3>Recordings and notes</h3><p>WAV, FLAC, MP3, OGG and AAC files play too, and their notes are heard as they play - chords as well as melodies - shown as a piano roll with the chord's name. It hears most on a single instrument.</p></div>
+    <div class="card"><div class="i">🏷️</div><h3>Its music player</h3><p>Beside the timer a tune runs on: the editor or player it was made with - GoatTracker, SID Duzz It, CheeseCutter, SID Factory and hundreds more, named by SIDId's signatures - and how many times a frame it plays, 1x, 2x or 8x. Its ⓘ shows the player's author and story, and the file's whole path, to copy or open.</p></div>
     <div class="card"><div class="i">📜</div><h3>Rows that scroll</h3><p>Each voice's rows - note, instrument, effects - go past as they sound. Click a voice to see its instrument: envelope, hard restart, and the wave, pulse and filter programs.</p></div>
     <div class="card"><div class="i">🎹</div><h3>A piano</h3><p>Eight octaves along the bottom, each voice's key lit in its colour as loud as its envelope - an arpeggio, a slide or a drum shows as it plays. For a recording, every note heard is lit.</p></div>
     <div class="card"><div class="i">🎛️</div><h3>2SID and 3SID</h3><p>Tunes for two or three SID chips play on all of them, each the model its header names, with a scope and score columns for every voice - six or nine voices side by side.</p></div>
     <div class="card"><div class="i">📝</div><h3>Sheet music, text, MIDI</h3><p><b>Export notes</b> saves the song as the rows read it: as <b>sheet music</b>, a PDF with a staff for each voice, as <b>text</b>, or as <b>MIDI</b>, a track for each voice - for modules too.</p></div>
     <div class="card"><div class="i">💿</div><h3>Save the sound</h3><p><b>Export sound</b> saves the song as <b>WAV</b>, <b>FLAC</b> or <b>MP3</b>, made many times faster than it plays, as long as you choose, fading out over the seconds you choose and leaving out muted voices. Modules are saved in stereo.</p></div>
     <div class="card"><div class="i">📂</div><h3>Drop and play</h3><p>Drag a <code>.sid</code>, a module or a recording onto the window, open one, or name it on the command line. MagPlaySID opens where you left it; Space pauses, and the arrow keys change tune.</p></div>
-    <div class="card"><div class="i">🎶</div><h3>Playlists</h3><p>Drop a folder on the window and it becomes a playlist. Make your own with <b>♥ Add to playlist</b>, drag tunes to reorder them, search them all from the box at the top, and click a tune's ⓘ for all about it. With the mouse over a list, type a name to jump to it.</p></div>
-    <div class="card"><div class="i">🌐</div><h3>HVSC online</h3><p>Click <b>HVSC</b> above the playlists to browse all 61,000 tunes of the High Voltage SID Collection by folder and composer, or search them. A tune is fetched as it starts - the next one while it plays - and kept, with its STIL notes. With HVSC on your computer, it plays from your copy and asks nothing online.</p></div>
-    <div class="card"><div class="i">🛰️</div><h3>Modland's modules</h3><p>Click <b>Modland</b> above the playlists for its 166,000 Protracker, Soundtracker, FastTracker, Scream Tracker, Impulse Tracker and OpenMPT modules, by format and composer, or search them. Each is fetched as it starts and kept, so it plays again with no connection.</p></div>
+    <div class="card"><div class="i">🎶</div><h3>Playlists</h3><p>Drop a folder on the window and it becomes a playlist. Make your own with <b>♥ Add to playlist</b>, drag tunes to reorder them - or up out of the list and onto another playlist - search them all from the box at the top, and click a tune's ⓘ for all about it. A playlist's own play button plays it, and pauses it. With the mouse over a list, type a name to jump to it.</p></div>
+    <div class="card"><div class="i">🎙️</div><h3>DJ voice</h3><p>Click the DJ's face beside repeat: a voice introduces the tunes - the title, the composer, now and then the year and the player it was made with - over the end of the one before, and says what a tune is when you pick it or press next. Choose LJ or one of sixteen of Kokoro's American and British voices, <b>Calm</b> or <b>Party</b> - hyped, faster, with an echo - how often it speaks and how loud. Downloaded only when you switch it on, and spoken on your computer: nothing is sent anywhere.</p></div>
+    <div class="card"><div class="i">🔀</div><h3>Shuffle and crossfade</h3><p>Shuffle this playlist, or all of them: every tune once a round, in a new order each time, and previous goes back the way it came. Crossfade, on from the start, fades a tune into the next over four seconds, from where it would start again.</p></div>
+    <div class="card"><div class="i">🌐</div><h3>HVSC online</h3><p>Click <b>HVSC</b> above the playlists to browse all 61,000 tunes of the High Voltage SID Collection by folder and composer, or search them. A tune is fetched as it starts - the next one while it plays - and kept, with its STIL notes. Right-click a folder to download it as a playlist of your own. With HVSC on your computer, it plays from your copy and asks nothing online.</p></div>
+    <div class="card"><div class="i">🛰️</div><h3>Modland's modules</h3><p>Click <b>Modland</b> above the playlists for its 166,000 Protracker, Soundtracker, FastTracker, Scream Tracker, Impulse Tracker and OpenMPT modules, by format and composer, or search them. Each is fetched as it starts and kept, so it plays again with no connection - and a folder can be downloaded as a playlist too.</p></div>
     <div class="card"><div class="i">🗄️</div><h3>Music archives</h3><p><b>Music archives</b> in the menu downloads HVSC to your computer - or uses a copy you have, or installs one from its <code>.7z</code> - and tells you when a newer HVSC is out. Your copy is brought up to date with HVSC's own small update - 3 MB, not the whole 81 - every tune checked against HVSC's list after, and put back as it was if anything goes wrong. Fetch Modland's list again, clear the modules kept, and hide HVSC or Modland if you never play them.</p></div>
     <div class="card"><div class="i">📋</div><h3>M3U playlists</h3><p>Open <code>.m3u</code> and <code>.m3u8</code> playlists from Winamp, VLC, foobar2000 and others - from the menu, by dropping them, or on the command line - and save any playlist as one. A line naming an HVSC tune or a Modland module from someone else's folders is played from HVSC or Modland.</p></div>
     <div class="card"><div class="i">↕️</div><h3>Sort a playlist</h3><p>Sort by year, title, composer, group, file date, songs, length, recently or most played - or shuffle. Your own order is always there to go back to, and nothing needs measuring first.</p></div>
     <div class="card"><div class="i">🌄</div><h3>Six meters</h3><p>Spectrum bars, a wireframe landscape, neon waves, <b>Last Ninja</b> fighting on a hilltop, <b>Dire Guys</b> dancing on a mirror ball, or <b>Outrun</b> - a red convertible down a coast road, by the sea before sunset, past other cars, from a sunny day to a neon night as the song passes its half - every move on the music. Click the meter for the next.</p></div>
     <div class="card"><div class="i">🔢</div><h3>Every song</h3><p>A tune's songs are round buttons: click one or press 1-9. Choose which song plays first, repeat a tune up to ten times or forever, or play every song of it before the next tune - and play a playlist round again from the top.</p></div>
     <div class="card"><div class="i">⏩</div><h3>Wind on, or jump</h3><p>Hold fast-forward - or the F key - and the tune runs four times as fast, then faster. Or click the time bar to jump there: a recording or a module at once, a .sid once it is read.</p></div>
-    <div class="card"><div class="i">⚙️</div><h3>Yours to set</h3><p>The knob at the top right sets the volume: drag or scroll it, click to mute. Choose the SID chip, 6581 or 8580, for every tune - or click the chip under the title to swap it as it plays. <b>Big font</b> makes the text a quarter larger, and MagPlaySID can look for a newer version each time it opens.</p></div>
+    <div class="card"><div class="i">⚙️</div><h3>Yours to set</h3><p>The knob at the top right sets the volume: drag or scroll it, click to mute. Choose the SID chip, 6581 or 8580, for every tune - or click the chip under the title to swap it as it plays. <b>Big font</b> makes the text a quarter larger, and MagPlaySID can look for a newer version each time it opens. If the window stays see-through on a computer, <b>Menu > Graphics</b> draws it another way - and it steps down by itself if it must.</p></div>
   </div>
 
   <figure class="shot">
@@ -214,7 +228,7 @@
     <li>Download the package for your system from the <a href="https://github.com/MagnarHarestad/MagPlaySID/releases/latest">latest release</a>. .NET is inside - there is nothing else to install.</li>
     <li><b>Windows:</b> unzip it anywhere and run <code>MagPlaySID.exe</code>. <b>Linux:</b> unpack it and run <code>./MagPlaySID</code>. <b>Mac:</b> unzip it and move MagPlaySID to Applications.</li>
     <li>Drop a <code>.sid</code>, a tracker module or a recording on the window, or choose <b>Open tune...</b> - or drop a whole folder to play it as a playlist, or choose <b>Open folder as playlist</b> in the menu. Or click <b>HVSC</b> above the playlists to play from the <a href="https://www.hvsc.c64.org">High Voltage SID Collection</a>'s 61,000 <code>.sid</code> tunes, or <b>Modland</b> for <a href="https://modland.com">Modland</a>'s 166,000 modules; <b>Music archives</b> in the menu puts HVSC on your computer.</li>
-    <li>Click a scope to mute its voice; click a voice's rows to see its instrument; click the meter to change it; click a tune's ⓘ in a playlist to read all about it.</li>
+    <li>Click a scope to mute its voice; click a voice's rows to see its instrument; click the meter to change it; click a tune's ⓘ in a playlist to read all about it. Beside the play controls: shuffle, crossfade, repeat - and the DJ's face, to have a voice introduce the tunes.</li>
     <li>Keep the tunes you like: <b>♥ Add to playlist</b> while one plays - and their notes: <b>Export notes</b> in the menu, as sheet music or text - or their sound: <b>Export sound</b>, as WAV, FLAC or MP3. Keys: Space pauses, ← and → change tune in a playlist, 1-9, + and - pick a song, and F held fast-forwards. Change your speakers while it plays and the sound follows them.</li>
   </ol>
   <div class="note">The Windows exe is not code-signed, so Windows SmartScreen may say it comes from an unknown publisher. Choose <b>More info → Run anyway</b>.</div>
@@ -271,7 +285,7 @@
 
 <footer><div class="wrap"><span>© 2026 Magnar Harestad · Censor Design</span><a href="https://github.com/MagnarHarestad/MagPlaySID">Source on GitHub</a><a href="https://github.com/MagnarHarestad/MagPlaySID/releases">Releases</a><a href="https://github.com/MagnarHarestad/MagPlaySID/issues">Report a problem</a><a href="https://magnarharestad.github.io/MagSID/">MagSID Editor</a></div></footer>
 <script>
-// The version, the release date and the downloads follow the latest release; v1.80 stands until
+// The version, the release date and the downloads follow the latest release; v1.81 stands until
 // GitHub answers, or if it does not.
 fetch('https://api.github.com/repos/MagnarHarestad/MagPlaySID/releases/latest')
   .then(response => response.ok ? response.json() : null)

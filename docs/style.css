@@ -141,5 +141,6 @@ footer a { color:var(--dim); }
 .chart .legend .m::before { background:var(--gold); }
 .platforms { flex-wrap:wrap; align-content:center; gap:10px; padding:20px; }
 .platforms span { font-size:13.5px; font-weight:600; color:var(--text); background:var(--raised); border:1px solid var(--border); border-radius:10px; padding:10px 14px; }
+.platforms.dj span:first-child { flex-basis:100%; text-align:center; font-size:15px; font-style:italic; color:var(--accent); background:none; border:none; padding:0 2px 4px; }
 @media (max-width:880px) { .bento { grid-template-columns:repeat(2, minmax(0, 1fr)); } .hl.tall { grid-row:auto; } .hl.tall .media { min-height:0; height:260px; flex:none; } }
 @media (max-width:600px) { .bento { grid-template-columns:1fr; } .hl.wide { grid-column:auto; } .hl .media.split { grid-template-columns:1fr; } .hl .media.split img { height:160px; } .hl .media.split { height:auto; } }
