@@ -260,10 +260,7 @@ internal sealed class TransportButton : Control, ICustomHitTest
                 colour = Colors.White;
             }
         }
-        else if (!Quiet && _glow > 0 && IsEnabled)
-        {
-            Halo(context, new Point(w / 2, h / 2), 14 * (_glyph == TransportGlyph.FastForward ? 1.15 : 1), 9, 0.8);
-        }
+
         var brush = SidPlayerPalette.Brush(colour);
         // Under the pointer a setting glows: a soft wash of the accent spreading from its middle.
         if (Quiet && _glow > 0 && IsEnabled)
@@ -301,24 +298,25 @@ internal sealed class TransportButton : Control, ICustomHitTest
         if (Round && _glyph == TransportGlyph.Play)
             box = box.Translate(new Vector(w * 0.04, 0));
 
+        // Under the pointer the controls glow cyan-blue round their own shape: its outline stroked in
+        // layers, wide and faint to narrow and strong, the glyph itself drawn over them.
+        if (!Quiet && !Round && _glow > 0 && IsEnabled && _glyph is TransportGlyph.Previous or TransportGlyph.Next or TransportGlyph.FastForward)
+        {
+            var cyan = Color.FromRgb(0x3F, 0xC8, 0xFF);
+            foreach (var (width, alpha) in new[] { (9.0, 34), (6.0, 58), (3.5, 96), (1.8, 150) })
+            {
+                var pen = new Pen(new SolidColorBrush(Color.FromArgb((byte)(alpha * _glow), cyan.R, cyan.G, cyan.B)), width, lineJoin: PenLineJoin.Round);
+                Shape(context, null, pen, box);
+            }
+        }
+
+        if (_glyph is TransportGlyph.Previous or TransportGlyph.Next or TransportGlyph.FastForward)
+            Shape(context, brush, null, box);
+
         switch (_glyph)
         {
-            case TransportGlyph.Previous:
-                Triangle(context, brush, box, pointingLeft: true);
-                context.FillRectangle(brush, new Rect(box.Left - (box.Width * 0.22), box.Top, box.Width * 0.16, box.Height));
-                break;
-            case TransportGlyph.Next:
-                Triangle(context, brush, box, pointingLeft: false);
-                context.FillRectangle(brush, new Rect(box.Right + (box.Width * 0.06), box.Top, box.Width * 0.16, box.Height));
-                break;
             case TransportGlyph.Play:
                 Triangle(context, brush, box, pointingLeft: false);
-                break;
-            case TransportGlyph.FastForward:
-                // Two triangles nose to tail, as a tape deck marks it.
-                var half = new Rect(box.Left - (box.Width * 0.1), box.Top + (box.Height * 0.12), box.Width * 0.6, box.Height * 0.76);
-                Triangle(context, brush, half, pointingLeft: false);
-                Triangle(context, brush, half.Translate(new Vector(box.Width * 0.6, 0)), pointingLeft: false);
                 break;
             case TransportGlyph.Pause:
                 double bar = box.Width * 0.3;
@@ -341,6 +339,29 @@ internal sealed class TransportButton : Control, ICustomHitTest
 
         if (_lit && _badgeText is { } badge)
             badge.Draw(context, new Point(w - badge.Width - 1, h - badge.Height + 1));
+    }
+
+    /// <summary>The shapes of previous, next and fast-forward, filled with <paramref name="brush"/> or
+    /// outlined by <paramref name="pen"/> - the outline is what their glow is made of.</summary>
+    private void Shape(DrawingContext context, IBrush? brush, IPen? pen, Rect box)
+    {
+        switch (_glyph)
+        {
+            case TransportGlyph.Previous:
+                Triangle(context, brush, box, pointingLeft: true, pen);
+                context.DrawRectangle(brush, pen, new Rect(box.Left - (box.Width * 0.22), box.Top, box.Width * 0.16, box.Height));
+                break;
+            case TransportGlyph.Next:
+                Triangle(context, brush, box, pointingLeft: false, pen);
+                context.DrawRectangle(brush, pen, new Rect(box.Right + (box.Width * 0.06), box.Top, box.Width * 0.16, box.Height));
+                break;
+            case TransportGlyph.FastForward:
+                // Two triangles nose to tail, as a tape deck marks it.
+                var half = new Rect(box.Left - (box.Width * 0.1), box.Top + (box.Height * 0.12), box.Width * 0.6, box.Height * 0.76);
+                Triangle(context, brush, half, pointingLeft: false, pen);
+                Triangle(context, brush, half.Translate(new Vector(box.Width * 0.6, 0)), pointingLeft: false, pen);
+                break;
+        }
     }
 
     /// <summary>A cyan-blue glow outside <paramref name="radius"/>, fading out over <paramref name="reach"/> more:
@@ -501,7 +522,7 @@ internal sealed class TransportButton : Control, ICustomHitTest
         context.DrawRectangle(brush, null, new Rect(centre.X + reach - (cupW / 2), centre.Y - (cupH * 0.35), cupW, cupH), cupR, cupR);
     }
 
-    private static void Triangle(DrawingContext context, IBrush brush, Rect box, bool pointingLeft)
+    private static void Triangle(DrawingContext context, IBrush? brush, Rect box, bool pointingLeft, IPen? pen = null)
     {
         var geometry = new StreamGeometry();
         using (var path = geometry.Open())
@@ -522,6 +543,6 @@ internal sealed class TransportButton : Control, ICustomHitTest
             path.EndFigure(true);
         }
 
-        context.DrawGeometry(brush, null, geometry);
+        context.DrawGeometry(brush, pen, geometry);
     }
 }
