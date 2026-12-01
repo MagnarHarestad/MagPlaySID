@@ -590,6 +590,11 @@ public static class Music
     /// <summary>Calls a pitch has to stay on a note of the table to have got there.</summary>
     private const int SettledCalls = 2;
 
+    /// <summary>Calls at a note's start that its instrument may spend dropping in pitch - a wave
+    /// table's first steps, a kick's fall - before the note the tune plays settles: what is looked for
+    /// in the note, ties and glides, starts with that note (Magnar's Datastorm - Jump).</summary>
+    private const int LeadCalls = 4;
+
     /// <summary>Calls into its row a tie may start: a player's notes can run a call late.</summary>
     private const int TieOffRow = 1;
 
@@ -607,6 +612,9 @@ public static class Music
         int rowCalls = Math.Min(grid.A, grid.B);
         int tie = Math.Max(3, rowCalls), stayed = Math.Max(SettledCalls, rowCalls / 2);
         int note = -1, noteFrom = -1, last = -1;
+        // A note whose instrument drops in pitch as it starts: its ties are looked for, its slides are
+        // left to the rows that slide it exactly - a drop is not a pitch glide on the way to a note.
+        bool dropped = false;
         for (int c = from; c < to;)
         {
             var frame = frames[c];
@@ -621,7 +629,7 @@ public static class Music
                 if (note >= 0 && heard != note)
                 {
                     int between = c - last - 1;
-                    bool slide = between > 0 && Slides(frames, last, c);
+                    bool slide = !dropped && between > 0 && Slides(frames, last, c);
                     bool tied = !slide && (between == 0 || Jumps(frames, last, c)) && Ties(c, run, c - noteFrom);
                     if (!slide && !tied)
                         return;
@@ -635,7 +643,9 @@ public static class Music
             }
             else if (note < 0 && frame.Tonal)
             {
-                return;
+                if (c - from >= LeadCalls || c + 1 >= to || frame.Frequency <= frames[c + 1].Frequency)
+                    return;
+                dropped = true;
             }
             c += run;
         }

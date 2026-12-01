@@ -64,8 +64,20 @@ internal sealed class TransportButton : Control, ICustomHitTest
     /// player's play button is - not a glyph alone.</summary>
     public bool Round { get; init; }
 
-    /// <summary>Grey until it is lit: a setting beside the controls, not one of them - repeat.</summary>
-    public bool Quiet { get; init; }
+    /// <summary>A setting beside the controls, not one of them - shuffle, crossfade, repeat, the DJ:
+    /// small, grey and without a background until it is on, then the accent on a dark accent disc.</summary>
+    public bool Quiet
+    {
+        get => _quiet;
+        init
+        {
+            _quiet = value;
+            if (value)
+                Width = Height = 30;
+        }
+    }
+
+    private readonly bool _quiet;
 
     /// <summary>Drawn in the accent while what it stands for is on - fast-forward, say.</summary>
     public bool Lit
@@ -94,9 +106,29 @@ internal sealed class TransportButton : Control, ICustomHitTest
         }
     }
 
+    /// <summary>How far the glow under the pointer has come, 0-1: eased in and out over about 150 ms.</summary>
+    private double _glow;
+
+    private Avalonia.Threading.DispatcherTimer? _glowTimer;
+
+    private void GlowTowards()
+    {
+        if (!Quiet)
+            return;
+        _glowTimer ??= new Avalonia.Threading.DispatcherTimer(TimeSpan.FromMilliseconds(16), Avalonia.Threading.DispatcherPriority.Render, (_, _) =>
+        {
+            _glow = _hovered ? Math.Min(1, _glow + 0.12) : Math.Max(0, _glow - 0.12);
+            InvalidateVisual();
+            if (_glow is 0 or 1)
+                _glowTimer!.Stop();
+        });
+        _glowTimer.Start();
+    }
+
     protected override void OnPointerEntered(PointerEventArgs e)
     {
         _hovered = true;
+        GlowTowards();
         InvalidateVisual();
         base.OnPointerEntered(e);
     }
@@ -104,6 +136,7 @@ internal sealed class TransportButton : Control, ICustomHitTest
     protected override void OnPointerExited(PointerEventArgs e)
     {
         _hovered = _pressed = false;
+        GlowTowards();
         InvalidateVisual();
         base.OnPointerExited(e);
     }
@@ -178,7 +211,37 @@ internal sealed class TransportButton : Control, ICustomHitTest
             colour = SidPlayerPalette.Background;
         }
         var brush = SidPlayerPalette.Brush(colour);
-        double glyph = Round ? 0.4 : 0.56;
+        // Under the pointer a setting glows: a soft wash of the accent spreading from its middle.
+        if (Quiet && _glow > 0 && IsEnabled)
+        {
+            var accent = SidPlayerPalette.VoiceColour(1);
+            var glow = new RadialGradientBrush
+            {
+                Center = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
+                GradientOrigin = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
+                RadiusX = RelativeScalar.Parse("50%"),
+                RadiusY = RelativeScalar.Parse("50%"),
+                GradientStops =
+                [
+                    new GradientStop(Color.FromArgb((byte)((_lit ? 120 : 90) * _glow), accent.R, accent.G, accent.B), 0.35),
+                    new GradientStop(Color.FromArgb(0, accent.R, accent.G, accent.B), 1),
+                ],
+            };
+            context.DrawEllipse(glow, null, new Point(w / 2, h / 2), w / 2, h / 2);
+            // The glyph takes the accent as the glow comes.
+            colour = Color.FromRgb((byte)(colour.R + (accent.R - colour.R) * _glow), (byte)(colour.G + (accent.G - colour.G) * _glow), (byte)(colour.B + (accent.B - colour.B) * _glow));
+            brush = SidPlayerPalette.Brush(colour);
+        }
+        // A setting that is on sits on a disc of its own: the accent, mostly the window's own colour.
+        if (Quiet && _lit && IsEnabled)
+        {
+            var accent = SidPlayerPalette.VoiceColour(1);
+            var bg = SidPlayerPalette.Background;
+            var disc = Color.FromRgb((byte)(bg.R + (accent.R - bg.R) * 0.2), (byte)(bg.G + (accent.G - bg.G) * 0.2), (byte)(bg.B + (accent.B - bg.B) * 0.2));
+            double r = (Math.Min(w, h) / 2) - 1 - inset;
+            context.DrawEllipse(SidPlayerPalette.Brush(_hovered ? Color.FromRgb((byte)(disc.R + 10), (byte)(disc.G + 10), (byte)(disc.B + 10)) : disc), null, new Point(w / 2, h / 2), r, r);
+        }
+        double glyph = Round ? 0.4 : Quiet ? 0.55 : 0.56;
         var box = new Rect((w * (1 - glyph) / 2) + inset, (h * (1 - glyph) / 2) + inset, (w * glyph) - (inset * 2), (h * glyph) - (inset * 2));
         // A play triangle sits a little right of the middle, to look centred.
         if (Round && _glyph == TransportGlyph.Play)

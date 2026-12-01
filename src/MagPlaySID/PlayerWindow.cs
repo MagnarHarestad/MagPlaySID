@@ -550,13 +550,28 @@ internal sealed class PlayerWindow : Window
         // The controls together, play in the middle as their round heart, and the settings - shuffle,
         // crossfade, repeat, the DJ - a step apart to their right; under them the time, played and to
         // come, with a line between filled as far as the song has got.
-        _shuffle.Margin = new Thickness(14, 0, 0, 0);
+        // The settings in a pill of their own, set off from the controls by a thin line.
+        var settings = new Border
+        {
+            Background = SidPlayerPalette.Brush(SidPlayerPalette.PanelBackground),
+            BorderBrush = SidPlayerPalette.Brush(SidPlayerPalette.PanelBorder),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(20),
+            Padding = new Thickness(3),
+            Margin = new Thickness(6, 0, 0, 0),
+            Child = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, Children = { _shuffle, _crossfade, _repeat, _dj } },
+        };
+        var divider = new Border
+        {
+            Width = 1, Height = 26, Margin = new Thickness(12, 0, 0, 0),
+            Background = SidPlayerPalette.Brush(SidPlayerPalette.PanelBorder),
+        };
         var controls = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Center,
             Spacing = 4,
-            Children = { _previous, _playPause, _fastForward, _next, _shuffle, _crossfade, _repeat, _dj },
+            Children = { _previous, _playPause, _fastForward, _next, divider, settings },
         };
         foreach (var child in controls.Children)
             child.VerticalAlignment = VerticalAlignment.Center;
