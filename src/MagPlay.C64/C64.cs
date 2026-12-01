@@ -524,7 +524,20 @@ public sealed class C64 : IMemoryBus
 
         _ram[address] = (byte)value;
         _writtenPages[address >> 8] = true;
+        if ((address == WatchA || address == WatchB) && Watched is { } told)
+            told(address, value);
     }
+
+    /// <summary>Two addresses whose writes are told to <see cref="Watched"/> - Sidplayer's flag, which
+    /// its FLG command sets to time a song's words; -1 for none.</summary>
+    public int WatchA { get; set; } = -1;
+
+    /// <inheritdoc cref="WatchA"/>
+    public int WatchB { get; set; } = -1;
+
+    /// <summary>A write to <see cref="WatchA"/> or <see cref="WatchB"/>: the address and the value,
+    /// at <see cref="Cycle"/>.</summary>
+    public Action<int, int>? Watched { get; set; }
 
     /// <summary>Where the instruction being run started, for the cycle its I/O lands on.</summary>
     private long _instructionStart = -1;

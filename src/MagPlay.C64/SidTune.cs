@@ -205,6 +205,15 @@ public sealed class SidTune
         // sei / lda #bank / sta $01
         Emit(0x78, 0xA9, bank, 0x85, 0x01);
 
+        // Sidplayer music with the screen on, as a C64 shows its words while it plays - and as
+        // VICE's driver leaves it: the VIC takes its cycles on bad lines, which a long call - a
+        // stereo tune's two players setting up every voice - can take past the next beat.
+        // Then CIA 1's timer started 475 cycles later - 7 lines and 20 cycles, found against VICE's
+        // write times - so that its beats meet the bad lines where VICE's do: nop / nop / ldx #94 /
+        // dex / bne, 4 + 2 + 5 * 94 - 1 cycles, all before the first bad line.
+        if (file.IsSidplayer)
+            Emit(0xA9, 0x1B, 0x8D, 0x11, 0xD0, 0xEA, 0xEA, 0xA2, 94, 0xCA, 0xD0, 0xFD);
+
         // CIA 1's timer A as the KERNAL sets it: its latch, interrupts on, started continuous.
         Emit(0xA9, timer & 0xFF, 0x8D, 0x04, 0xDC, 0xA9, timer >> 8, 0x8D, 0x05, 0xDC);
         Emit(0xA9, 0x81, 0x8D, 0x0D, 0xDC, 0xA9, 0x11, 0x8D, 0x0E, 0xDC);

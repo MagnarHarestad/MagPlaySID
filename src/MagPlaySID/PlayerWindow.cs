@@ -72,6 +72,10 @@ internal sealed class PlayerWindow : Window
     private readonly TransportButton _shuffle = new(TransportGlyph.Shuffle) { Quiet = true };
     private readonly TransportButton _dj = new(TransportGlyph.Dj) { Quiet = true };
 
+    /// <summary>A Singalong song's words over the meter, and the words themselves - the .wds beside a .mus.</summary>
+    private readonly WordsView _wordsView = new();
+    private SidplayerWords? _words;
+
     /// <summary>The times the tune playing has played to its end, this time round.</summary>
     private int _played;
     private readonly TextBlock _title = new();
@@ -580,6 +584,7 @@ internal sealed class PlayerWindow : Window
         spectrumHost.Children.Add(_spectrum);
         spectrumHost.Children.Add(_landscape);
         spectrumHost.Children.Add(_empty);
+        spectrumHost.Children.Add(_wordsView);
         _spectrumHost = spectrumHost;
         spectrumHost.PointerPressed += (_, e) =>
         {
@@ -1236,6 +1241,7 @@ internal sealed class PlayerWindow : Window
         _moduleView.TextScale = scale;
         _audioView.TextScale = scale;
         _piano.TextScale = scale;
+        _wordsView.Scale = scale;
         foreach (var scope in _scopes)
         {
             scope.TextScale = scale;
@@ -2140,6 +2146,8 @@ internal sealed class PlayerWindow : Window
         _file = file;
         _module = null;
         _recording = null;
+        _words = file.IsSidplayer ? SidplayerWords.ReadBeside(path) : null;
+        _wordsView.Show(_words);
         _player = null;
         _speed = null;
         IdentifyPlayer(file, bytes);
@@ -2207,6 +2215,8 @@ internal sealed class PlayerWindow : Window
         _file = null;
         _module = null;
         _recording = path;
+        _words = null;
+        _wordsView.Show(null);
         _recordingTags = tags;
         _recordingKind = kind;
         _recordingLength = length;
@@ -2255,6 +2265,8 @@ internal sealed class PlayerWindow : Window
         _file = null;
         _module = module;
         _recording = null;
+        _words = null;
+        _wordsView.Show(null);
         LeaveRepeat(path);
         _path = path;
         _tuneKey = TuneHistory.KeyOf(bytes);
@@ -3037,6 +3049,9 @@ internal sealed class PlayerWindow : Window
             return;
 
         long at = engine.TuneSampleAt(output.SamplesPlayed);
+        // The words of a Singalong song, moved on by its FLGs as they are heard.
+        if (_words is not null && engine is C64Tune sung)
+            _wordsView.ShowLine(sung.Engine.FlagsBy(at));
         ShowNextTune();
         if (engine.PlaysDigi)
             BuildScopes(engine.Voices, digi: true);

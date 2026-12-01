@@ -21,7 +21,8 @@ dotnet run --project src/MagPlaySID -c Release -- tune.sid
 
 - **C64 tunes:** `.sid` - PSID and RSID, PAL and NTSC, tunes in BASIC, 2SID and 3SID, the file format's
   version 5 with up to 15 SIDs in stereo, the SFX Sound Expander's FM chip and its digis, and digis
-  streamed from an NMI. Compute!'s Sidplayer music too: `.mus`, with the `.str` beside it for stereo.
+  streamed from an NMI. Compute!'s Sidplayer music too: `.mus`, with the `.str` beside it for stereo and the `.wds` words of a
+  Singalong song shown line by line as the music flags them.
   The tune's own code runs on a C64 emulated cycle by cycle; 6581 or 8580, switched as it plays.
 - **Tracker modules:** Amiga `.mod` as an Amiga 500 plays it, and `.s3m`, `.xm`, `.it` and `.mptm`.
 - **Recordings:** WAV, FLAC, MP3, OGG and AAC (`.m4a`), their notes heard and shown as a piano roll.

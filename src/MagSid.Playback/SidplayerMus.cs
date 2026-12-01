@@ -39,6 +39,11 @@ public static class SidplayerMus
 
     private static int PlayerAddress(byte[] player) => player[0] | (player[1] << 8);
 
+    /// <summary>Where the players keep the value of the music's last FLG command - the byte after
+    /// each one's start, as the Enhanced Sidplayer's FL - which times a song's words (.wds): the
+    /// first player's and the second's, for a stereo tune.</summary>
+    public static (int First, int Second) FlagAddresses => (PlayerAddress(Player1) + 1, PlayerAddress(Player2) + 1);
+
     /// <summary>A Sidplayer tune ready to play: memory from <see cref="DataAddress"/> on, the players
     /// in it; the words of the .mus, then of its .str.</summary>
     public sealed record Tune(byte[] Image, int InitAddress, int PlayAddress, bool Stereo, IReadOnlyList<string> Words);

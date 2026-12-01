@@ -146,6 +146,8 @@ public sealed class C64PlaybackEngine : IWaveProvider, IScopeSource, ISidPort
             _fm = new FmSound(SampleRate);
         _tune = SidTune.Load(file, Math.Clamp(song, 1, Math.Max(1, file.Songs)), this, record: false);
         _tune.Computer.KeepsCalls = false;
+        if (file.IsSidplayer)
+            WatchFlags();
         File = file;
         Song = _tune.Song;
         ClockHz = Machines.ClockHz(_tune.Computer.Machine);
@@ -284,6 +286,47 @@ public sealed class C64PlaybackEngine : IWaveProvider, IScopeSource, ISidPort
         }
         lock (_scopeLock)
             _scopeWritten = target;
+    }
+
+    /// <summary>The cycles Sidplayer music's FLG commands were played on - each a song's next line of
+    /// words - in order; a stereo tune's two players flagging together counted once.</summary>
+    private readonly List<long> _flags = [];
+    private int _flaggedBy = -1;
+    private long _flaggedAt = long.MinValue / 2;
+
+    /// <summary>Sidplayer's flag watched, as the Enhanced Sidplayer's Singalong screen watches it.</summary>
+    private void WatchFlags()
+    {
+        var computer = _tune.Computer;
+        (computer.WatchA, computer.WatchB) = SidplayerMus.FlagAddresses;
+        long twins = (long)(Machines.ClockHz(computer.Machine) / 10);
+        computer.Watched = (address, value) =>
+        {
+            // Every FLG moves the words on: the book's songs flag 1 each line, others count up -
+            // 1, 2, 3 - and over CGSC that fits the lines best. 0 is the player's own clearing.
+            if (value == 0)
+                return;
+            long now = computer.Cycle;
+            bool twin = address != _flaggedBy && now - _flaggedAt < twins;
+            (_flaggedBy, _flaggedAt) = (address, now);
+            if (!twin)
+                lock (_flags)
+                    _flags.Add(now);
+        };
+    }
+
+    /// <summary>How many FLGs Sidplayer music had played by the tune's sample <paramref name="sample"/>:
+    /// the line of its words being sung there, counting from 1; 0 before the first.</summary>
+    public int FlagsBy(long sample)
+    {
+        long cycle = CycleAt(sample);
+        lock (_flags)
+        {
+            int count = 0;
+            while (count < _flags.Count && _flags[count] <= cycle)
+                count++;
+            return count;
+        }
     }
 
     /// <summary>The C64's cycle at sample <paramref name="sample"/>.</summary>
