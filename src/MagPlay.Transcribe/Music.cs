@@ -521,6 +521,7 @@ public static class Music
                          && frames[start].Frequency == frames[start - 1].Frequency && frames[start].Pulse == frames[start - 1].Pulse;
             int first = glides.Count;
             Glides(score.NoteTable, frames, start, end - tail, grid, glides);
+            VibratoTies(score.NoteTable, frames, start, end - tail, grid, glides, first);
             spans[i] = new NoteSpan(start, end, tail, keeps, 0, null, glides.Count > first ? glides[first].Start : null);
             if (glides.Count == first)
                 RowSlides(frames, start, end - tail, grid, glides);
@@ -656,6 +657,80 @@ public static class Music
         // pitch comes soon after its note starts.
         bool Ties(int call, int run, int held) =>
             run >= tie && (grid.Into(call) <= TieOffRow || (run >= 2 * rowCalls && held >= 2 * rowCalls));
+    }
+
+    /// <summary>How far a vibrato may swing, as a share of the pitch: the whole of its range, high to low.</summary>
+    private const double VibratoRange = 0.05;
+
+    /// <summary>
+    /// The ties of a note that vibrates: its pitch never stays on a note of the table - it swings about
+    /// it - so <see cref="Glides"/> finds nothing. The note is cut into stretches whose pitch stays
+    /// within a vibrato's range, each taken to be the note in the middle of that range; a stretch of a
+    /// row or more that is another note than the stretch before it, with nothing between, is a tie
+    /// where it starts - on a row's start, as a tie always is - unless the glides already found have a
+    /// row there.
+    /// </summary>
+    private static void VibratoTies(int[] table, Frame[] frames, int from, int to, Grid grid, List<(int Start, Row Row)> glides, int first)
+    {
+        int rowCalls = Math.Min(grid.A, grid.B), tie = Math.Max(3, rowCalls);
+        int c = from;
+        while (c < to && !frames[c].Tonal)
+            c++;
+        int previous = -1, previousEnd = -1;
+        bool previousSwings = false;
+        while (c < to && frames[c].Gate && frames[c].Tonal)
+        {
+            int low = frames[c].Frequency, high = low, end = c;
+            while (end + 1 < to && frames[end + 1].Gate && frames[end + 1].Tonal
+                   && Math.Max(high, frames[end + 1].Frequency) - Math.Min(low, frames[end + 1].Frequency) <= Math.Max(low, frames[end + 1].Frequency) * VibratoRange)
+            {
+                end++;
+                low = Math.Min(low, frames[end].Frequency);
+                high = Math.Max(high, frames[end].Frequency);
+            }
+
+            int length = end - c + 1;
+            if (length >= tie)
+            {
+                int middle = (low + high) / 2;
+                int note = Array.BinarySearch(table, middle);
+                if (note < 0)
+                {
+                    // Within a step of a note of the table: a vibrato's middle is not always exact.
+                    int near = ~note;
+                    note = near < table.Length && Math.Abs(table[near] - middle) <= 2 ? near
+                         : near > 0 && Math.Abs(table[near - 1] - middle) <= 2 ? near - 1 : -1;
+                }
+                // Only a vibrato is looked for: a pitch that swings, up and down, twice at least.
+                int turns = 0;
+                for (int k = c + 2; k <= end; k++)
+                {
+                    int was = Math.Sign(frames[k - 1].Frequency - frames[k - 2].Frequency), now = Math.Sign(frames[k].Frequency - frames[k - 1].Frequency);
+                    if (was != 0 && now != 0 && was != now)
+                        turns++;
+                }
+                bool swings = turns >= 2;
+                if (note >= 0 && swings)
+                {
+                    // Not where the glides found already have a row.
+                    if (previous >= 0 && previousSwings && previous != note && c == previousEnd + 1 && grid.Into(c) <= TieOffRow
+                        && !glides.Skip(first).Any(g => Math.Abs(g.Start - c) < rowCalls))
+                        glides.Add((c, Row.Of(note, 0, new TonePortamento(0))));
+                    previous = note;
+                    previousEnd = end;
+                    previousSwings = true;
+                }
+                else
+                {
+                    previous = -1;
+                }
+            }
+            else
+            {
+                previous = -1;
+            }
+            c = end + 1;
+        }
     }
 
     /// <summary>The pitch leaps into the note at <paramref name="to"/> from a vibrato on the note
