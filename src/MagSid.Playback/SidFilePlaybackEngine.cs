@@ -152,7 +152,7 @@ public sealed class SidFilePlaybackEngine : IWaveProvider, IScopeSource
         byte[] bytes;
         try
         {
-            bytes = System.IO.File.ReadAllBytes(path);
+            bytes = SidFile.ReadFile(path);
         }
         catch (IOException ex)
         {

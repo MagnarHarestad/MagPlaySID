@@ -17,16 +17,27 @@ internal sealed class VoiceDownloadWindow : Window
     private readonly Button _cancel = new() { Content = "Cancel", MinWidth = 80, IsCancel = true };
     private CancellationTokenSource? _work;
     private bool _done;
+    private readonly bool _kokoro;
 
-    private VoiceDownloadWindow()
+    private VoiceDownloadWindow(bool kokoro)
     {
+        _kokoro = kokoro;
         Title = "DJ voice";
         Width = 520;
         SizeToContent = SizeToContent.Height;
         CanResize = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
-        double megabytes = VoiceFiles.DownloadSize / 1e6;
+        double megabytes = VoiceFiles.DownloadSize(kokoro) / 1e6;
+        var what = new List<string>();
+        if (!VoiceFiles.Installed)
+        {
+            what.Add("·  sherpa-onnx and ONNX Runtime (Apache 2.0, MIT), from NuGet");
+            what.Add("·  piper-phonemize with espeak-ng (GPL 3), from NuGet");
+            what.Add("·  Piper's LJ Speech voice (public domain), from sherpa-onnx's releases on GitHub");
+        }
+        if (kokoro)
+            what.Add("·  Kokoro's voices - Kokoro-82M (Apache 2.0) - from sherpa-onnx's releases on GitHub");
         Content = new StackPanel
         {
             Margin = new Thickness(18),
@@ -36,20 +47,20 @@ internal sealed class VoiceDownloadWindow : Window
                 new TextBlock
                 {
                     Text = "The DJ voice introduces the tunes of a playlist, spoken on this computer - nothing is sent anywhere. "
-                         + $"It needs a speech engine and a voice, {megabytes:0} MB, downloaded once:",
+                         + (VoiceFiles.Installed ? $"Kokoro's voices are {megabytes:0} MB more, downloaded once:"
+                            : kokoro ? $"It needs a speech engine and the voices, {megabytes:0} MB, downloaded once:"
+                            : $"It needs a speech engine and a voice, {megabytes:0} MB, downloaded once:"),
                     TextWrapping = TextWrapping.Wrap,
                 },
                 new TextBlock
                 {
-                    Text = "·  sherpa-onnx and ONNX Runtime (Apache 2.0, MIT), from NuGet\n"
-                         + "·  piper-phonemize with espeak-ng (GPL 3), from NuGet\n"
-                         + "·  Piper's LJ Speech voice (public domain), from sherpa-onnx's releases on GitHub",
+                    Text = string.Join("\n", what),
                     TextWrapping = TextWrapping.Wrap,
                     Opacity = 0.8,
                 },
                 new TextBlock
                 {
-                    Text = $"They are kept in {VoiceFiles.Folder}, with their licences, and can be removed from the menu.",
+                    Text = $"They are kept in {(kokoro && VoiceFiles.Installed ? VoiceFiles.KokoroFolder : VoiceFiles.Folder)}, with their licences, and can be removed from the menu.",
                     TextWrapping = TextWrapping.Wrap,
                     Opacity = 0.8,
                 },
@@ -74,9 +85,10 @@ internal sealed class VoiceDownloadWindow : Window
     }
 
     /// <summary>The window shown till the voice is downloaded or the user gives up: true when it is in place.</summary>
-    public static async Task<bool> ShowAsync(Window owner)
+    /// <param name="kokoro">Kokoro's voices too - the engine first, if it is not yet downloaded.</param>
+    public static async Task<bool> ShowAsync(Window owner, bool kokoro = false)
     {
-        var window = new VoiceDownloadWindow();
+        var window = new VoiceDownloadWindow(kokoro);
         await window.ShowDialog(owner);
         return window._done;
     }
@@ -94,7 +106,7 @@ internal sealed class VoiceDownloadWindow : Window
         });
         try
         {
-            await VoiceFiles.InstallAsync(progress, work.Token);
+            await VoiceFiles.InstallAsync(progress, work.Token, _kokoro);
             _done = true;
             _work = null;
             Close();

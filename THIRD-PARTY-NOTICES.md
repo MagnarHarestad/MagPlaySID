@@ -187,6 +187,35 @@ MIT License
     SOFTWARE
 ```
 
+## Compute!'s Sidplayer, as libsidplayfp carries it
+
+`src/MagSid.Playback/Sidplayer/player1.bin` and `player2.bin`, which play Compute!'s Sidplayer
+music (`.mus` files, and a `.str` beside one for a stereo tune), are the assembled code of
+libsidplayfp's `src/sidtune/sidplayer1.a65` and `sidplayer2.a65` (https://github.com/libsidplayfp/libsidplayfp),
+taken from libsidplayfp's own build: Sidplayer's player, by Craig Chamberlain, published by COMPUTE!
+in "All About the Commodore 64, Volume Two", for one SID and for a second at $D500. MagPlaySID puts
+them in where libsidplayfp does and points them at the music as it does (`SidplayerMus.cs`).
+
+```
+This file is part of libsidplayfp, a SID player engine.
+
+Copyright 2011-2022 Leandro Nini <drfiemost@users.sourceforge.net>
+Copyright 2007-2010 Antti Lankila
+Copyright 2000-2001 Simon White
+
+This program is free software; you can redistribute it and/or modify
+it under the terms of the GNU General Public License as published by
+the Free Software Foundation; either version 2 of the License, or
+(at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+GNU General Public License for more details.
+```
+
+The GNU General Public License, version 2, is in [LICENSE](LICENSE).
+
 ## High Voltage SID Collection song lengths
 
 `src/MagPlaySID/HvscLengths.json` holds lengths from the High Voltage SID Collection's own list of
@@ -253,3 +282,8 @@ functions; no code of theirs is built into MagPlaySID.
   Bryce Beattie for Piper (https://github.com/rhasspy/piper, MIT License) from the LJ Speech dataset
   (https://keithito.com/LJ-Speech-Dataset/), which is in the public domain; as packed by sherpa-onnx
   (`vits-piper-en_US-ljspeech-medium.tar.bz2`, with espeak-ng's data, GPL version 3 or later).
+- **Kokoro-82M v1.0** (https://huggingface.co/hexgrad/Kokoro-82M), by hexgrad - Apache License 2.0 -
+  whose English speakers are the DJ's other voices (Menu > DJ voice > Voice). Downloaded only when one
+  of them is first chosen, as packed by sherpa-onnx (`kokoro-int8-multi-lang-v1_0.tar.bz2`: the model
+  in 8 bits, with espeak-ng's data, GPL version 3 or later), into the folder `VoiceKokoro` with its
+  licence; its Chinese files are not kept.

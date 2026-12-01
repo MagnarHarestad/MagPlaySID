@@ -26,31 +26,49 @@ internal sealed class VoiceEngine
 
     private static readonly TimeSpan NextLine = TimeSpan.FromSeconds(20);
 
+    /// <summary>Kokoro's, longer: it loads for longer, and on an older processor speaks a line in about
+    /// two and a half times as long as the line is - 10 s for 4 s on an i7-7700.</summary>
+    private static readonly TimeSpan KokoroFirstLine = TimeSpan.FromSeconds(120);
+
+    private static readonly TimeSpan KokoroNextLine = TimeSpan.FromSeconds(60);
+
     private readonly SemaphoreSlim _one = new(1, 1);
     private readonly object _lock = new();
     private Process? _process;
     private bool _answered;
+
+    /// <summary>Whether the process running was given Kokoro's voices; and whether it has loaded them.</summary>
+    private bool _withKokoro, _kokoroLoaded;
     private readonly StringBuilder _errors = new();
 
-    /// <summary><paramref name="text"/> spoken. Throws <see cref="VoiceException"/> saying why when it
+    /// <summary><paramref name="text"/> spoken by <paramref name="voice"/> - LJ Speech when none is given -
+    /// at <paramref name="speed"/>, 1 its own. Throws <see cref="VoiceException"/> saying why when it
     /// cannot be; cancelled, the line being said is let go of and the voice's process ended.</summary>
-    public async Task<VoiceClip> SayAsync(string text, CancellationToken cancel = default)
+    public async Task<VoiceClip> SayAsync(string text, CancellationToken cancel = default, DjVoice? voice = null, float speed = 1)
     {
-        text = text.Replace('\r', ' ').Replace('\n', ' ').Trim();
+        text = text.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').Trim();
+        voice ??= DjVoices.LjSpeech;
         await _one.WaitAsync(cancel);
         try
         {
             if (!VoiceFiles.Installed)
                 throw new VoiceException("the voice is not downloaded");
+            if (voice.Kokoro && !VoiceFiles.KokoroInstalled)
+                throw new VoiceException("Kokoro's voices are not downloaded");
+            // Kokoro's downloaded since the voice started: started again, with them.
+            if (voice.Kokoro && !_withKokoro)
+                Stop();
             var process = Running();
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel);
-            timeout.CancelAfter(_answered ? NextLine : FirstLine);
+            timeout.CancelAfter(voice.Kokoro ? (_kokoroLoaded ? KokoroNextLine : KokoroFirstLine) : _answered ? NextLine : FirstLine);
             try
             {
-                await process.StandardInput.WriteLineAsync(text.AsMemory(), timeout.Token);
+                string request = new VoiceServer.Request(voice.Kokoro, voice.Speaker, speed, voice.Accent, text).Line();
+                await process.StandardInput.WriteLineAsync(request.AsMemory(), timeout.Token);
                 await process.StandardInput.FlushAsync(timeout.Token);
                 var clip = await ReadAnswerAsync(process.StandardOutput.BaseStream, timeout.Token);
                 _answered = true;
+                _kokoroLoaded |= voice.Kokoro;
                 return clip;
             }
             catch (OperationCanceledException) when (!cancel.IsCancellationRequested)
@@ -84,7 +102,7 @@ internal sealed class VoiceEngine
         {
             process = _process;
             _process = null;
-            _answered = false;
+            _answered = _kokoroLoaded = _withKokoro = false;
         }
         if (process is null)
             return;
@@ -108,7 +126,7 @@ internal sealed class VoiceEngine
                 return running;
             _process?.Dispose();
             _process = null;
-            _answered = false;
+            _answered = _kokoroLoaded = false;
             lock (_errors)
                 _errors.Clear();
 
@@ -127,6 +145,8 @@ internal sealed class VoiceEngine
             start.ArgumentList.Add(VoiceServer.Argument);
             start.ArgumentList.Add(VoiceFiles.EngineFolder);
             start.ArgumentList.Add(VoiceFiles.VoiceFolder);
+            _withKokoro = VoiceFiles.KokoroInstalled;
+            start.ArgumentList.Add(_withKokoro ? VoiceFiles.KokoroFolder : "");
             Process process;
             try
             {

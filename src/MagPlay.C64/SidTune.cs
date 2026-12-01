@@ -250,11 +250,19 @@ public sealed class SidTune
             Emit(0x48, 0x8A, 0x48, 0x98, 0x48);
 
             // From $0314: acknowledge the VIC and CIA 1, call play with the tune's banking, restore.
+            // Sidplayer music is acknowledged after play instead, as the KERNAL's $EA31 does after
+            // Sidplayer's own handler on a C64 - and VICE's driver: a timer run out while a long
+            // call plays - a stereo tune's two players setting up every voice - is a beat lost.
             int irqAt = Here();
-            Emit(0xA9, 0xFF, 0x8D, 0x19, 0xD0, 0xAD, 0x0D, 0xDC);
+            int[] acknowledge = [0xA9, 0xFF, 0x8D, 0x19, 0xD0, 0xAD, 0x0D, 0xDC];
+            if (!file.IsSidplayer)
+                Emit(acknowledge);
             Emit(0xA5, 0x01, 0x48, 0xA9, Banking(file, file.PlayAddress), 0x85, 0x01);
             Emit(0x20, file.PlayAddress & 0xFF, file.PlayAddress >> 8);
-            Emit(0x68, 0x85, 0x01, 0x68, 0xA8, 0x68, 0xAA, 0x68, 0x40);
+            Emit(0x68, 0x85, 0x01);
+            if (file.IsSidplayer)
+                Emit(acknowledge);
+            Emit(0x68, 0xA8, 0x68, 0xAA, 0x68, 0x40);
 
             code[vectorPatch + 1] = (byte)irqAt;
             code[vectorPatch + 6] = (byte)(irqAt >> 8);

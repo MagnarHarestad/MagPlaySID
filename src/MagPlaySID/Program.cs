@@ -14,7 +14,7 @@ internal static class Program
     public static void Main(string[] args)
     {
         // Started again as the DJ voice's own process: no window, only the voice.
-        if (args.Length == 3 && args[0] == Dj.VoiceServer.Argument)
+        if (args.Length is 3 or 4 && args[0] == Dj.VoiceServer.Argument)
         {
             Environment.Exit(Dj.VoiceServer.Run(args));
             return;

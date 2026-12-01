@@ -15,4 +15,10 @@
     <Nullable>enable</Nullable>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- Compute!'s Sidplayer as libsidplayfp carries it (sidplayer1.a65, sidplayer2.a65): see SidplayerMus.cs. -->
+    <EmbeddedResource Include="Sidplayer\player1.bin" LogicalName="MagSid.Playback.Sidplayer.player1.bin" />
+    <EmbeddedResource Include="Sidplayer\player2.bin" LogicalName="MagSid.Playback.Sidplayer.player2.bin" />
+  </ItemGroup>
+
 </Project>

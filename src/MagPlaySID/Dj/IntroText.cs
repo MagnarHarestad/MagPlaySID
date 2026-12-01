@@ -17,11 +17,19 @@ internal sealed record TuneFacts(string? Title, string? Composer, string? Releas
 internal static partial class IntroText
 {
     /// <summary>The line before a tune; null when there is nothing to say of it - no title, no composer.</summary>
-    public static string? Next(TuneFacts facts, Random random)
+    /// <param name="party">Said as at a party: hyped, with a shout before or after.</param>
+    public static string? Next(TuneFacts facts, Random random, bool party = false)
     {
         string? title = Title(facts.Title), composer = Name(facts.Composer);
         if (title is null && composer is null)
             return null;
+        if (party)
+        {
+            string shouted = PartyNext(title, composer, random) + Extra(facts, composer, random);
+            // Now and then a shout after it - not the one it started with.
+            string after = Pick(random, "", "", " Turn it up!", " Let's go!");
+            return after.Length > 0 && shouted.Contains(after.Trim(' ', '!'), StringComparison.Ordinal) ? shouted : shouted + after;
+        }
         string line = (title, composer) switch
         {
             ({ } t, { } c) => Pick(random, $"Coming up next, {t}, by {c}!", $"Next up: {t}, by {c}.", $"Here's {c}, with {t}.", $"And now, {t}, by {c}."),
@@ -31,10 +39,35 @@ internal static partial class IntroText
         return line + Extra(facts, composer, random);
     }
 
+    private static string PartyNext(string? title, string? composer, Random random) => (title, composer) switch
+    {
+        ({ } t, { } c) => Pick(random,
+            $"Make some noise for {t}, by {c}!",
+            $"Hands in the air! Here's {c}, with {t}!",
+            $"Turn it up! It's {t}, by the one and only {c}!",
+            $"Get on the dance floor! {t}, by {c}!",
+            $"Party people, are you ready? {t}, by {c}!",
+            $"Yeah! Coming at you, {t}, by {c}!"),
+        ({ } t, null) => Pick(random, $"Make some noise for {t}!", $"Turn it up! It's {t}!", $"Get on the dance floor! {t}!"),
+        _ => Pick(random, $"Make some noise for {composer}!", $"Hands in the air for {composer}!"),
+    };
+
     /// <summary>The line about the tune playing - the menu's Say something now.</summary>
-    public static string Now(TuneFacts? facts, Random random)
+    /// <param name="party">Said as at a party.</param>
+    public static string Now(TuneFacts? facts, Random random, bool party = false)
     {
         string? title = Title(facts?.Title), composer = Name(facts?.Composer);
+        if (party)
+        {
+            string shout = (title, composer) switch
+            {
+                ({ } t, { } c) => Pick(random, $"Party people! You're listening to {t}, by {c}!", $"Yeah! This is {t}, by {c}! Turn it up!"),
+                ({ } t, null) => $"Party people! You're listening to {t}!",
+                (null, { } c) => $"Party people! This one's by {c}!",
+                _ => "Make some noise! This is the DJ of Mag Play SID!",
+            };
+            return facts is null ? shout : shout + Extra(facts, composer, random);
+        }
         string line = (title, composer) switch
         {
             ({ } t, { } c) => Pick(random, $"You're listening to {t}, by {c}.", $"This is {t}, by {c}."),

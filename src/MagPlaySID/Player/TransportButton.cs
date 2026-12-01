@@ -17,6 +17,7 @@ internal enum TransportGlyph
     Repeat,
     Crossfade,
     Shuffle,
+    Dj,
 }
 
 /// <summary>One transport control, drawn rather than imaged, so it is sharp at any scale.</summary>
@@ -216,6 +217,9 @@ internal sealed class TransportButton : Control, ICustomHitTest
             case TransportGlyph.Shuffle:
                 Shuffled(context, colour, brush, box);
                 break;
+            case TransportGlyph.Dj:
+                Face(context, colour, brush, box);
+                break;
         }
 
         if (_lit && _badgeText is { } badge)
@@ -292,6 +296,44 @@ internal sealed class TransportButton : Control, ICustomHitTest
         context.DrawGeometry(null, pen, geometry);
         Triangle(context, brush, new Rect(area.Right - head, area.Top - (head / 2), head, head), pointingLeft: false);
         Triangle(context, brush, new Rect(area.Right - head, area.Bottom - (head / 2), head, head), pointingLeft: false);
+    }
+
+    /// <summary>A smiling face - the DJ who introduces the tunes: its round outline, two eyes and the
+    /// smile, under a pair of headphones.</summary>
+    private static void Face(DrawingContext context, Color colour, IBrush brush, Rect box)
+    {
+        double w = box.Width, h = box.Height;
+        var centre = new Point(box.Center.X, box.Center.Y + (h * 0.06));
+        double radius = w * 0.4;
+        double line = Math.Max(1.4, h * 0.1);
+        var pen = SidPlayerPalette.Pen(colour, line);
+        context.DrawEllipse(null, pen, centre, radius, radius);
+
+        // The eyes, and the smile below them.
+        double eye = Math.Max(1.1, w * 0.065);
+        context.DrawEllipse(brush, null, new Point(centre.X - (radius * 0.38), centre.Y - (radius * 0.2)), eye, eye);
+        context.DrawEllipse(brush, null, new Point(centre.X + (radius * 0.38), centre.Y - (radius * 0.2)), eye, eye);
+        double smile = radius * 0.5;
+        var geometry = new StreamGeometry();
+        using (var path = geometry.Open())
+        {
+            path.BeginFigure(new Point(centre.X - smile, centre.Y + (radius * 0.18)), false);
+            path.ArcTo(new Point(centre.X + smile, centre.Y + (radius * 0.18)), new Size(smile, smile), 0, false, SweepDirection.CounterClockwise);
+            path.EndFigure(false);
+
+            // The headphones' band, over the top of the head from ear to ear.
+            double band = radius * 1.22;
+            path.BeginFigure(new Point(centre.X - band, centre.Y), false);
+            path.ArcTo(new Point(centre.X + band, centre.Y), new Size(band, band), 0, false, SweepDirection.Clockwise);
+            path.EndFigure(false);
+        }
+        context.DrawGeometry(null, SidPlayerPalette.Pen(colour, line * 0.85), geometry);
+
+        // Its cups over the ears.
+        double cupW = w * 0.2, cupH = h * 0.42, cupR = cupW * 0.45;
+        double reach = radius * 1.22;
+        context.DrawRectangle(brush, null, new Rect(centre.X - reach - (cupW / 2), centre.Y - (cupH * 0.35), cupW, cupH), cupR, cupR);
+        context.DrawRectangle(brush, null, new Rect(centre.X + reach - (cupW / 2), centre.Y - (cupH * 0.35), cupW, cupH), cupR, cupR);
     }
 
     private static void Triangle(DrawingContext context, IBrush brush, Rect box, bool pointingLeft)

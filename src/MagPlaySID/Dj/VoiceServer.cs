@@ -17,8 +17,12 @@ internal static class VoiceServer
 
     public const string Argument = "--voice";
 
-    /// <summary>Runs the voice with the engine in <paramref name="engine"/> and the voice in
-    /// <paramref name="voice"/> - <c>--voice engine voice</c> - till its input ends.</summary>
+    /// <summary>
+    /// Runs the voice with the engine in <paramref name="engine"/> and LJ Speech in <paramref name="voice"/>
+    /// - and Kokoro's voices in a third folder, when they are downloaded: <c>--voice engine voice [kokoro]</c>
+    /// - till its input ends. Each line in is a request: Kokoro or not (1 or 0), the speaker, the speed,
+    /// the espeak-ng voice and the text, between tabs.
+    /// </summary>
     public static int Run(string[] args)
     {
         var output = Console.OpenStandardOutput();
@@ -27,7 +31,7 @@ internal static class VoiceServer
         string? failed = null;
         try
         {
-            speaker = new Speaker(args[1], args[2]);
+            speaker = new Speaker(args[1], args[2], args.Length > 3 && args[3].Length > 0 ? args[3] : null);
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException
                                        or IOException or InvalidOperationException or IndexOutOfRangeException or JsonException)
@@ -38,21 +42,44 @@ internal static class VoiceServer
         for (string? line; (line = input.ReadLine()) is not null;)
         {
             float[]? samples = null;
+            int rate = 0;
             string? why = failed;
             if (speaker is not null)
             {
                 try
                 {
-                    samples = speaker.Say(line);
+                    (samples, rate) = speaker.Say(Request.Parse(line));
                 }
-                catch (InvalidOperationException ex)
+                catch (Exception ex) when (ex is InvalidOperationException or DllNotFoundException or EntryPointNotFoundException or IOException)
                 {
                     why = ex.Message;
                 }
             }
-            Answer(output, samples, speaker?.SampleRate ?? 0, why);
+            Answer(output, samples, rate, why);
         }
         return 0;
+    }
+
+    /// <summary>One line to say, and how.</summary>
+    /// <param name="Kokoro">Said by one of Kokoro's speakers - <paramref name="Speaker"/> - not LJ Speech.</param>
+    /// <param name="Speed">1 as the voice speaks; more is faster.</param>
+    /// <param name="Accent">The espeak-ng voice the phonemes are made with.</param>
+    public sealed record Request(bool Kokoro, int Speaker, float Speed, string Accent, string Text)
+    {
+        /// <summary>The request as a line: its fields between tabs, the text last.</summary>
+        public string Line() => string.Join('\t', Kokoro ? "1" : "0", Speaker.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            Speed.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture), Accent, Text.Replace('\t', ' '));
+
+        /// <summary>A line read back - or, one without the fields, its text said by LJ Speech.</summary>
+        public static Request Parse(string line)
+        {
+            var parts = line.Split('\t', 5);
+            var invariant = System.Globalization.CultureInfo.InvariantCulture;
+            if (parts.Length == 5 && int.TryParse(parts[1], invariant, out int speaker)
+                && float.TryParse(parts[2], System.Globalization.NumberStyles.Float, invariant, out float speed))
+                return new Request(parts[0] == "1", speaker, Math.Clamp(speed, 0.5f, 2f), parts[3], parts[4]);
+            return new Request(false, 0, 1, "en-us", line);
+        }
     }
 
     /// <summary>The answer: the magic number, the number of samples - -1 for none - and the rate, then
@@ -79,17 +106,21 @@ internal static class VoiceServer
         output.Flush();
     }
 
-    /// <summary>The engine and the voice, loaded: text in, samples out.</summary>
+    /// <summary>The engine and the voices, loaded: text in, samples out. LJ Speech is loaded at once;
+    /// Kokoro - larger - when a line first asks for it, and kept.</summary>
     private sealed class Speaker
     {
         private readonly IntPtr _tts;
         private readonly Native _native;
-        private readonly string _espeakVoice;
+        private readonly string? _kokoroFolder;
+        private IntPtr _kokoro;
+        private int _kokoroRate;
 
         public int SampleRate { get; }
 
-        public Speaker(string engine, string voice)
+        public Speaker(string engine, string voice, string? kokoro)
         {
+            _kokoroFolder = kokoro;
             _native = new Native(engine);
             if (_native.PhonemizeInitialize(Utf8(Path.Combine(voice, "espeak-ng-data"))) < 0)
                 throw new InvalidOperationException("espeak-ng's data could not be read");
@@ -99,7 +130,6 @@ internal static class VoiceServer
             var inference = json.RootElement.TryGetProperty("inference", out var i) ? i : default;
             float Setting(string name, float usual) =>
                 inference.ValueKind == JsonValueKind.Object && inference.TryGetProperty(name, out var v) && v.TryGetSingle(out var f) ? f : usual;
-            _espeakVoice = "en-us";
 
             var strings = new List<IntPtr>();
             IntPtr Keep(string text)
@@ -133,10 +163,54 @@ internal static class VoiceServer
             SampleRate = _native.OfflineTtsSampleRate(_tts);
         }
 
-        public float[] Say(string text)
+        /// <summary>Kokoro's model, loaded the first time: its speakers all in one.</summary>
+        private (IntPtr Tts, int Rate) Kokoro()
         {
-            // The text as phonemes, sentence by sentence - espeak-ng's, as Piper's voices were trained on.
-            var result = _native.PhonemizeText(Utf8(text), Utf8(_espeakVoice));
+            if (_kokoro != IntPtr.Zero)
+                return (_kokoro, _kokoroRate);
+            if (_kokoroFolder is not { } folder)
+                throw new InvalidOperationException("Kokoro's voices are not downloaded");
+            var strings = new List<IntPtr>();
+            IntPtr Keep(string text)
+            {
+                var p = Marshal.StringToCoTaskMemUTF8(text);
+                strings.Add(p);
+                return p;
+            }
+            try
+            {
+                var config = new OfflineTtsConfig();
+                config.Model.Kokoro.Model = Keep(Path.Combine(folder, "model.int8.onnx"));
+                config.Model.Kokoro.Voices = Keep(Path.Combine(folder, "voices.bin"));
+                config.Model.Kokoro.Tokens = Keep(Path.Combine(folder, "tokens.txt"));
+                config.Model.Kokoro.DataDir = Keep(Path.Combine(folder, "espeak-ng-data"));
+                config.Model.Kokoro.Lexicon = Keep(Path.Combine(folder, "lexicon-us-en.txt"));
+                config.Model.Kokoro.Lang = Keep("en-us");
+                config.Model.Kokoro.LengthScale = 1;
+                // One thread, as LJ Speech: two were no faster on a four-core i7-7700.
+                config.Model.NumThreads = 1;
+                config.Model.Provider = Keep("cpu");
+                config.MaxNumSentences = 1;
+                config.SilenceScale = 0.2f;
+                _kokoro = _native.CreateOfflineTts(ref config);
+            }
+            finally
+            {
+                foreach (var p in strings)
+                    Marshal.FreeCoTaskMem(p);
+            }
+            if (_kokoro == IntPtr.Zero)
+                throw new InvalidOperationException("Kokoro's voices could not be loaded");
+            _kokoroRate = _native.OfflineTtsSampleRate(_kokoro);
+            return (_kokoro, _kokoroRate);
+        }
+
+        public (float[] Samples, int Rate) Say(Request request)
+        {
+            var (tts, rate) = request.Kokoro ? Kokoro() : (_tts, SampleRate);
+            // The text as phonemes, sentence by sentence - espeak-ng's, as Piper's voices were trained on,
+            // and Kokoro's tokens are.
+            var result = _native.PhonemizeText(Utf8(request.Text), Utf8(request.Accent));
             if (result == IntPtr.Zero)
                 throw new InvalidOperationException("the text could not be turned into phonemes");
             var codepoints = new List<int>();
@@ -161,7 +235,7 @@ internal static class VoiceServer
                 _native.PhonemizeDestroyResult(result);
             }
             if (lengths.Count == 0)
-                return [];
+                return ([], rate);
 
             var points = GCHandle.Alloc(codepoints.ToArray(), GCHandleType.Pinned);
             var lens = GCHandle.Alloc(lengths.ToArray(), GCHandleType.Pinned);
@@ -171,12 +245,13 @@ internal static class VoiceServer
                 var config = new GenerationConfig
                 {
                     SilenceScale = 0.2f,
-                    Speed = 1,
+                    Speed = request.Speed,
+                    Sid = request.Speaker,
                     PhonemeCodepoints = points.AddrOfPinnedObject(),
                     PhonemeCodepointsLens = lens.AddrOfPinnedObject(),
                     PhonemeCodepointsNumSentences = lengths.Count,
                 };
-                var audio = _native.OfflineTtsGenerateWithConfig(_tts, empty, ref config, IntPtr.Zero, IntPtr.Zero);
+                var audio = _native.OfflineTtsGenerateWithConfig(tts, empty, ref config, IntPtr.Zero, IntPtr.Zero);
                 if (audio == IntPtr.Zero)
                     throw new InvalidOperationException("the voice could not say it");
                 try
@@ -185,7 +260,7 @@ internal static class VoiceServer
                     var samples = new float[Math.Max(0, generated.N)];
                     if (samples.Length > 0)
                         Marshal.Copy(generated.Samples, samples, 0, samples.Length);
-                    return samples;
+                    return (samples, generated.SampleRate > 0 ? generated.SampleRate : rate);
                 }
                 finally
                 {
@@ -267,8 +342,8 @@ internal static class VoiceServer
         }
     }
 
-    // sherpa-onnx 2.0.3's c-api.h, field for field. Only the VITS model's are filled in; the others
-    // are left zero, as the header asks.
+    // sherpa-onnx 2.0.3's c-api.h, field for field. Only the VITS model's - or Kokoro's - are filled
+    // in; the others are left zero, as the header asks.
 
     [StructLayout(LayoutKind.Sequential)]
     private struct VitsConfig

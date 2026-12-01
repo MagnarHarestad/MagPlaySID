@@ -112,8 +112,8 @@ internal sealed class PlaylistTune : Observable
                 return new TuneHeader(tags.Title ?? System.IO.Path.GetFileNameWithoutExtension(Path), tags.Artist ?? "", 1, tags.Year ?? "",
                                       TuneHistory.KeyOf(Playlist.RecordingKey(Path)), File.GetLastWriteTimeUtc(Path));
             }
-            byte[] bytes = File.ReadAllBytes(Path);
-            if (!(bytes.Length >= 4 && bytes[1] == 'S' && bytes[2] == 'I' && bytes[3] == 'D') && MagPlay.Amiga.TrackerModules.Looks(bytes))
+            byte[] bytes = SidFile.ReadFile(Path);
+            if (!SidFile.Looks(bytes) && MagPlay.Amiga.TrackerModules.Looks(bytes))
             {
                 var module = MagPlay.Amiga.TrackerModules.Parse(bytes);
                 string name = string.IsNullOrWhiteSpace(module.Title) ? System.IO.Path.GetFileNameWithoutExtension(Path) : module.Title.Trim();
@@ -296,13 +296,16 @@ internal sealed class Playlist : Observable
             Tunes[i].Number = i + 1;
     }
 
-    /// <summary>Whether a file is a tune by its name: a .sid, an Amiga module - name.mod, or
-    /// mod.name as the Amiga named them - or a recording: .wav, .flac, .mp3, .ogg, .m4a or .aac.</summary>
+    /// <summary>Whether a file is a tune by its name: a .sid, Compute!'s Sidplayer music - a .mus, or
+    /// a .str with no .mus beside it to play with - an Amiga module - name.mod, or mod.name as the
+    /// Amiga named them - or a recording: .wav, .flac, .mp3, .ogg, .m4a or .aac.</summary>
     public static bool IsTuneName(string path)
     {
         string name = Path.GetFileName(path);
-        return name.EndsWith(".sid", StringComparison.OrdinalIgnoreCase) || MagPlay.Amiga.TrackerModules.IsModuleName(path)
-            || MagPlay.Audio.AudioFile.IsAudioName(path);
+        if (name.EndsWith(".str", StringComparison.OrdinalIgnoreCase))
+            return SidplayerMus.Partner(path, ".mus") is null;
+        return name.EndsWith(".sid", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".mus", StringComparison.OrdinalIgnoreCase)
+            || MagPlay.Amiga.TrackerModules.IsModuleName(path) || MagPlay.Audio.AudioFile.IsAudioName(path);
     }
 
     /// <summary>What a recording is known by: its first megabyte and its length in bytes - the same

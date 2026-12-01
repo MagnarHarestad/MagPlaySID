@@ -32,18 +32,28 @@ internal static class VoiceFiles
     private const string Edition = "sherpa-onnx 2.0.3, piper-phonemize 1.6.1, en_US-ljspeech-medium";
 
     /// <summary>Whether the voice is downloaded, whole and of this edition.</summary>
-    public static bool Installed
+    public static bool Installed => IsReady(Ready, Edition);
+
+    /// <summary>Kokoro's voices: a folder of their own beside the engine's, downloaded when one of them
+    /// is first chosen - the engine and LJ Speech with them, if they are not yet.</summary>
+    public static string KokoroFolder => Path.Combine(Settings.Folder, "VoiceKokoro");
+
+    private static string KokoroReady => Path.Combine(KokoroFolder, "ready.txt");
+
+    private const string KokoroEdition = "kokoro-int8-multi-lang-v1_0";
+
+    /// <summary>Whether Kokoro's voices are downloaded, whole - and the engine they need.</summary>
+    public static bool KokoroInstalled => Installed && IsReady(KokoroReady, KokoroEdition);
+
+    private static bool IsReady(string ready, string edition)
     {
-        get
+        try
         {
-            try
-            {
-                return File.Exists(Ready) && File.ReadAllText(Ready).Trim() == Edition;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                return false;
-            }
+            return File.Exists(ready) && File.ReadAllText(ready).Trim() == edition;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
         }
     }
 
@@ -80,6 +90,17 @@ internal static class VoiceFiles
         "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-en_US-ljspeech-medium.tar.bz2",
         67169893, "3dfb4b759d8be032a4903a9538d128b0fda2a06ab1de6cbc2d93a97e2dd83dba", true);
 
+    /// <summary>Kokoro-82M v1.0, its weights in 8 bits, with all its speakers - sherpa-onnx's packing.</summary>
+    private static readonly Part KokoroPart = new("Kokoro's voices",
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/kokoro-int8-multi-lang-v1_0.tar.bz2",
+        132353410, "72c347230107ef8a31098ec4d468a605244beef5f1ed00db97efa13518800653", true);
+
+    /// <summary>What of Kokoro's archive is kept: the model, its speakers and tokens, the English
+    /// lexicons and espeak-ng's data sherpa-onnx asks for, the licence - not its Chinese.</summary>
+    private static bool KokoroKeeps(string file) =>
+        file is "model.int8.onnx" or "voices.bin" or "tokens.txt" or "lexicon-us-en.txt" or "lexicon-gb-en.txt" or "LICENSE" or "README.md"
+        || file.StartsWith("espeak-ng-data/", StringComparison.Ordinal);
+
     /// <summary>This computer's system and processor as NuGet names them; null for one there is no engine for.</summary>
     public static string? Platform
     {
@@ -99,8 +120,19 @@ internal static class VoiceFiles
     /// <summary>Whether there is an engine for this computer to download.</summary>
     public static bool Available => Platform is { } rid && Engines.ContainsKey(rid);
 
-    /// <summary>How much is downloaded, in bytes.</summary>
-    public static long DownloadSize => Platform is { } rid && Engines.TryGetValue(rid, out var parts) ? parts.Sum(p => p.Size) + VoicePart.Size : 0;
+    /// <summary>How much is to be downloaded, in bytes: the engine and LJ Speech if they are not yet,
+    /// and - <paramref name="kokoro"/> - Kokoro's voices.</summary>
+    public static long DownloadSize(bool kokoro = false) => ToDownload(kokoro).Sum(p => p.Size);
+
+    private static List<Part> ToDownload(bool kokoro)
+    {
+        var parts = new List<Part>();
+        if (!Installed && Platform is { } rid && Engines.TryGetValue(rid, out var engine))
+            parts.AddRange([.. engine, VoicePart]);
+        if (kokoro && !IsReady(KokoroReady, KokoroEdition))
+            parts.Add(KokoroPart);
+        return parts;
+    }
 
     /// <summary>The engine's libraries by the names they are loaded by: ONNX Runtime first, which
     /// sherpa-onnx needs.</summary>
@@ -115,26 +147,29 @@ internal static class VoiceFiles
     }
 
     /// <summary>
-    /// The engine and the voice downloaded, checked, unpacked and moved into place, what is being done
-    /// told as it goes with how far, 0-1, through all of it. Throws <see cref="MusicSourceException"/>
-    /// saying why when a file cannot be had or is not what it should be; nothing is left behind then,
-    /// or when it is cancelled.
+    /// The engine and the voice downloaded, if they are not yet - and <paramref name="kokoro"/>, Kokoro's
+    /// voices - checked, unpacked and moved into place, what is being done told as it goes with how
+    /// far, 0-1, through all of it. Throws <see cref="MusicSourceException"/> saying why when a file
+    /// cannot be had or is not what it should be; nothing is left behind then, or when it is cancelled.
     /// </summary>
-    public static async Task InstallAsync(IProgress<(string Step, double Part)> progress, CancellationToken cancel)
+    public static async Task InstallAsync(IProgress<(string Step, double Part)> progress, CancellationToken cancel, bool kokoro = false)
     {
-        if (Platform is not { } rid || !Engines.TryGetValue(rid, out var engine))
+        if (Platform is not { } rid || !Engines.ContainsKey(rid))
             throw new MusicSourceException("there is no speech engine for this computer's system and processor");
-        Part[] parts = [.. engine, VoicePart];
-        // Unpacking the voice - bzip2 - takes about as long as downloading it on a fast line: it has its share of the bar.
-        long unpacking = VoicePart.Size / 2;
-        long total = parts.Sum(p => p.Size) + unpacking, before = 0;
+        var parts = ToDownload(kokoro);
+        // Unpacking a voice - bzip2 - takes about as long as downloading it on a fast line: it has its share of the bar.
+        static long Unpacking(Part part) => part.Voice ? part.Size / 2 : 0;
+        long total = Math.Max(1, parts.Sum(p => p.Size + Unpacking(p))), before = 0;
+        bool engine = parts.Contains(VoicePart), voices = parts.Contains(KokoroPart);
 
-        string building = Folder + ".part";
+        string building = Folder + ".part", kokoroBuilding = KokoroFolder + ".part";
         string downloads = Path.Combine(Settings.Folder, "Voice.download");
         try
         {
             DeleteFolder(building);
-            Directory.CreateDirectory(Path.Combine(building, "engine"));
+            DeleteFolder(kokoroBuilding);
+            if (engine)
+                Directory.CreateDirectory(Path.Combine(building, "engine"));
             Directory.CreateDirectory(downloads);
             foreach (var part in parts)
             {
@@ -153,24 +188,41 @@ internal static class VoiceFiles
                 before += part.Size;
                 string step = $"Unpacking {part.Name}...";
                 progress.Report((step, (double)before / total));
-                long unpacked = before;
+                long unpacked = before, unpacking = Unpacking(part);
+                void Unpacked(double p) => progress.Report((step, (unpacked + p * unpacking) / total));
                 await Task.Run(() =>
                 {
-                    if (part.Voice)
-                        UnpackVoice(file, Path.Combine(building, "voice"), p => progress.Report((step, (unpacked + p * unpacking) / total)), cancel);
+                    if (part == KokoroPart)
+                        UnpackVoice(file, kokoroBuilding, KokoroKeeps, ["model.int8.onnx", "voices.bin", "tokens.txt", "lexicon-us-en.txt"], Unpacked, cancel);
+                    else if (part.Voice)
+                        UnpackVoice(file, Path.Combine(building, "voice"), _ => true, ["en_US-ljspeech-medium.onnx", "tokens.txt"], Unpacked, cancel);
                     else
                         UnpackLibraries(file, rid, Path.Combine(building, "engine"));
                 }, cancel);
+                before += unpacking;
             }
 
-            foreach (var name in LicenceFiles)
-                await File.WriteAllBytesAsync(Path.Combine(building, name), Resource(name), cancel);
-            await File.WriteAllTextAsync(Path.Combine(building, "ready.txt"), Edition, cancel);
+            if (engine)
+            {
+                foreach (var name in LicenceFiles)
+                    await File.WriteAllBytesAsync(Path.Combine(building, name), Resource(name), cancel);
+                await File.WriteAllTextAsync(Path.Combine(building, "ready.txt"), Edition, cancel);
+            }
+            if (voices)
+                await File.WriteAllTextAsync(Path.Combine(kokoroBuilding, "ready.txt"), KokoroEdition, cancel);
 
-            // The voice in use is let go of before its files are taken away.
+            // The voice in use is let go of before its files are taken away - and started again with Kokoro's.
             VoiceEngine.Shared.Stop();
-            DeleteFolder(Folder);
-            Directory.Move(building, Folder);
+            if (engine)
+            {
+                DeleteFolder(Folder);
+                Directory.Move(building, Folder);
+            }
+            if (voices)
+            {
+                DeleteFolder(KokoroFolder);
+                Directory.Move(kokoroBuilding, KokoroFolder);
+            }
             DeleteFolder(downloads);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException
@@ -181,15 +233,18 @@ internal static class VoiceFiles
         finally
         {
             DeleteFolder(building);
+            DeleteFolder(kokoroBuilding);
         }
     }
 
-    /// <summary>The voice taken off the computer; why not, when its files cannot be deleted.</summary>
+    /// <summary>The voices and the engine taken off the computer; why not, when their files cannot be deleted.</summary>
     public static string? Remove()
     {
         VoiceEngine.Shared.Stop();
         try
         {
+            if (Directory.Exists(KokoroFolder))
+                Directory.Delete(KokoroFolder, recursive: true);
             if (Directory.Exists(Folder))
                 Directory.Delete(Folder, recursive: true);
             DeleteFolder(Path.Combine(Settings.Folder, "Voice.download"));
@@ -227,9 +282,10 @@ internal static class VoiceFiles
         }
     }
 
-    /// <summary>The voice's archive unpacked - its one folder's files straight into <paramref name="into"/>,
-    /// none outside it - how far through it, 0-1, told as it goes.</summary>
-    private static void UnpackVoice(string archive, string into, Action<double> told, CancellationToken cancel)
+    /// <summary>A voice's archive unpacked - its one folder's files that <paramref name="keeps"/> wants
+    /// straight into <paramref name="into"/>, none outside it - how far through it, 0-1, told as it
+    /// goes; an archive without each of <paramref name="needed"/> is not the voice's.</summary>
+    private static void UnpackVoice(string archive, string into, Func<string, bool> keeps, string[] needed, Action<double> told, CancellationToken cancel)
     {
         string root = Path.GetFullPath(into) + Path.DirectorySeparatorChar;
         using var stream = new Told(File.OpenRead(archive), told);
@@ -242,7 +298,7 @@ internal static class VoiceFiles
                 continue;
             // vits-piper-en_US-ljspeech-medium/espeak-ng-data/en_dict -> espeak-ng-data/en_dict
             int slash = key.IndexOf('/');
-            if (slash < 0)
+            if (slash < 0 || !keeps(key[(slash + 1)..]))
                 continue;
             string to = Path.GetFullPath(Path.Combine(into, key[(slash + 1)..]));
             if (!to.StartsWith(root, StringComparison.Ordinal))
@@ -251,7 +307,7 @@ internal static class VoiceFiles
             using var file = File.Create(to);
             reader.WriteEntryTo(file);
         }
-        if (!File.Exists(Path.Combine(into, "en_US-ljspeech-medium.onnx")) || !File.Exists(Path.Combine(into, "tokens.txt")))
+        if (!needed.All(file => File.Exists(Path.Combine(into, file))))
             throw new InvalidDataException("the voice's archive does not hold the voice");
     }
 
@@ -272,13 +328,15 @@ internal static class VoiceFiles
             return read;
         }
 
+        // Seekable: SharpCompress reads ahead to tell the archive's kind, and goes back after - further
+        // into Kokoro's archive than its own buffer holds.
         public override bool CanRead => true;
-        public override bool CanSeek => false;
+        public override bool CanSeek => true;
         public override bool CanWrite => false;
         public override long Length => file.Length;
-        public override long Position { get => file.Position; set => throw new NotSupportedException(); }
+        public override long Position { get => file.Position; set => file.Position = value; }
         public override void Flush() { }
-        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => file.Seek(offset, origin);
         public override void SetLength(long value) => throw new NotSupportedException();
         public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 

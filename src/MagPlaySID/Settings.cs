@@ -117,6 +117,9 @@ internal sealed class Settings
     /// <summary>Whether a playlist plays in a random order, each tune once before any again - the shuffle button.</summary>
     public bool Shuffle { get; set; }
 
+    /// <summary>Whether the shuffle goes across every playlist, not only the one playing - the shuffle button's menu.</summary>
+    public bool ShuffleAll { get; set; }
+
     /// <summary>Whether the DJ voice introduces a playlist's tunes as it goes on to them - Menu > DJ voice.</summary>
     public bool DjVoice { get; set; }
 
@@ -126,6 +129,12 @@ internal sealed class Settings
 
     /// <summary>How loud the DJ speaks, beside the music.</summary>
     public Dj.VoiceLevel DjLevel { get; set; }
+
+    /// <summary>The voice the DJ speaks with, by its id in <see cref="Dj.DjVoices"/> - LJ Speech if none.</summary>
+    public string? DjVoiceName { get; set; }
+
+    /// <summary>Whether the DJ speaks as at a party: hyped lines, faster, a jingle and an echo.</summary>
+    public bool DjParty { get; set; }
 
     public static Settings Load()
     {

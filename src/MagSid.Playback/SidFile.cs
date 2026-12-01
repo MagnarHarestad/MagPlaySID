@@ -89,8 +89,30 @@ public sealed class SidFile
     /// <summary>A v5 tune that also plays an FM OPL chip - an SFX Sound Expander or FM-YAM - at $DF00.</summary>
     public bool RequiresFmOpl { get; private init; }
 
+    /// <summary>Compute!'s Sidplayer music - a .mus, with its .str for a stereo tune - played by
+    /// Sidplayer's own player, put in with it (see <see cref="SidplayerMus"/>).</summary>
+    public bool IsSidplayer { get; private init; }
+
+    /// <summary>The lines of words Sidplayer music carries - its title, who wrote and arranged it,
+    /// and the like; empty for a .sid.</summary>
+    public IReadOnlyList<string> Words { get; private init; } = [];
+
+    /// <summary>Whether <paramref name="bytes"/> are a tune this reads: a PSID or RSID, or Sidplayer music.</summary>
+    public static bool Looks(byte[] bytes) =>
+        bytes.Length >= 4 && bytes[1] == 'S' && bytes[2] == 'I' && bytes[3] == 'D' || SidplayerMus.Looks(bytes);
+
+    /// <summary>The tune at <paramref name="path"/> as <see cref="Parse"/> takes it: a .mus with its
+    /// .str beside it - or a .str with its .mus - as one.</summary>
+    public static byte[] ReadFile(string path) => SidplayerMus.ReadFile(path);
+
     public static SidFile Parse(byte[] bytes)
     {
+        // Sidplayer music, played as NTSC - as VICE plays it: Compute!'s Gazette was an American
+        // magazine. No name or author: its words are whatever its arranger wrote - a title, a date,
+        // a frame - in any order, so it is known by its file's name, which the collections keep as
+        // its title, and its words are told as they are.
+        if (SidplayerMus.Looks(bytes))
+            return Sidplayer(SidplayerMus.Build(bytes), "", "", "", flags: 2 << 2);
         if (bytes.Length < 0x76 + 2)
             throw new SidPlaybackException("Too short to be a .sid file - the header alone is 118 bytes.");
 
@@ -122,6 +144,14 @@ public sealed class SidFile
         }
 
         var data = bytes[dataOffset..dataEnd];
+
+        // Flag bit 0 of a PSID: its data is Sidplayer music, for the player to be put in with -
+        // load address first, from the header when it does not defer it to the data.
+        if (magic == "PSID" && version >= 2 && (flags & 1) != 0)
+        {
+            byte[] music = loadAddress == 0 ? data : [(byte)loadAddress, (byte)(loadAddress >> 8), .. data];
+            return Sidplayer(SidplayerMus.Build(music), TextField(bytes, 0x16), TextField(bytes, 0x36), TextField(bytes, 0x56), flags);
+        }
 
         // A load address of 0 means the real one is the first two bytes of the data, little-endian,
         // exactly as a .prg carries it.
@@ -175,6 +205,31 @@ public sealed class SidFile
             RequiresFmOpl = fmOpl,
         };
     }
+
+    /// <summary>Sidplayer music as a PSID of one song, played on CIA 1's timer - the model and
+    /// machine from <paramref name="flags"/>, a PSID's that carries it; a stereo tune's second SID
+    /// heard to the right.</summary>
+    private static SidFile Sidplayer(SidplayerMus.Tune tune, string name, string author, string released, int flags) => new()
+    {
+        Version = 2,
+        Name = name,
+        Author = author,
+        Released = released,
+        LoadAddress = SidplayerMus.DataAddress,
+        InitAddress = tune.InitAddress,
+        PlayAddress = tune.PlayAddress,
+        Songs = 1,
+        StartSong = 1,
+        Speed = 1,
+        Data = tune.Image,
+        Is8580 = ((flags >> 4) & 0b11) == 0b10,
+        VideoStandard = (flags >> 2) & 0b11,
+        ExtraSids = tune.Stereo ? [SidplayerMus.SecondSid] : [],
+        ExtraSids8580 = tune.Stereo ? [((flags >> 4) & 0b11) == 0b10] : [],
+        Panning = tune.Stereo ? [SidPan.Left, SidPan.Right] : [SidPan.Center],
+        IsSidplayer = true,
+        Words = tune.Words,
+    };
 
     /// <summary>
     /// A v5 header's name, author and released: three strings, each ended by a null, in the 96 bytes

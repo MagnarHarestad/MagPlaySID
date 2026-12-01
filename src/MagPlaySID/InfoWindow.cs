@@ -63,14 +63,16 @@ internal sealed class InfoSheet
             sheet.ReadRecording(path);
         else
         {
-            byte[] bytes = File.ReadAllBytes(path);
+            // Sidplayer music with its .str, as it is played and its length and history kept.
+            byte[] bytes = SidFile.ReadFile(path);
             sheet.LengthKey = SongLengths.KeyOf(bytes);
             sheet.HistoryKey = TuneHistory.KeyOf(bytes);
-            if (bytes.Length >= 4 && bytes[1] == 'S' && bytes[2] == 'I' && bytes[3] == 'D')
+            if (SidFile.Looks(bytes))
                 sheet.ReadSid(bytes);
             else if (TrackerModules.Looks(bytes))
                 sheet.ReadModule(TrackerModules.Parse(bytes));
-            sheet.Sections.Add(new InfoSection("File", FileRows(path, Convert.ToHexString(System.Security.Cryptography.MD5.HashData(bytes)))));
+            byte[] own = bytes.Length == new FileInfo(path).Length ? bytes : File.ReadAllBytes(path);
+            sheet.Sections.Add(new InfoSection("File", FileRows(path, Convert.ToHexString(System.Security.Cryptography.MD5.HashData(own)))));
         }
         sheet.ReadHvscNotes(path);
         return sheet;
@@ -106,6 +108,11 @@ internal sealed class InfoSheet
     private void ReadSid(byte[] bytes)
     {
         var file = SidFile.Parse(bytes);
+        if (file.IsSidplayer && SidplayerMus.Looks(bytes))
+        {
+            ReadSidplayer(file);
+            return;
+        }
         Title = string.IsNullOrWhiteSpace(file.Name) ? Title : file.Name.Trim();
         Subtitle = file.Author?.Trim() ?? "";
         Songs = Math.Max(1, file.Songs);
@@ -177,6 +184,33 @@ internal sealed class InfoSheet
             Add(rows, "Note", player.Comment);
             Sections.Add(new InfoSection("Music player", rows));
         }
+    }
+
+    /// <summary>Compute!'s Sidplayer music: its words, and how it is played.</summary>
+    private void ReadSidplayer(SidFile file)
+    {
+        bool stereo = file.ExtraSids.Count > 0;
+        Tags.Add(stereo ? "Sidplayer MUS + STR" : "Sidplayer MUS");
+        Tags.Add("NTSC");
+        if (stereo)
+            Tags.Add("2 SIDs");
+        Title = string.IsNullOrWhiteSpace(file.Name) ? Title : file.Name;
+        Subtitle = file.Author;
+        if (file.Words.Count > 0)
+            Notes.Add(("Words in the music", string.Join(Environment.NewLine, file.Words)));
+        var c64 = new List<InfoRow>
+        {
+            new("Format", stereo ? "Compute!'s Sidplayer music, stereo: a .mus and its .str" : "Compute!'s Sidplayer music: a .mus"),
+            new("Player", "Sidplayer by Craig Chamberlain, as libsidplayfp carries it, put in at " + (stereo ? "$E000 and $F000" : "$E000")),
+            new("Machine", "Not said - played as NTSC, as VICE plays it: Compute!'s Gazette was American"),
+            new("SID", "Not said" + Placed(file, 0)),
+        };
+        if (stereo)
+            c64.Add(new InfoRow("SID 2", $"${file.ExtraSids[0]:X4}, for the .str's voices 4-6{Placed(file, 1)}"));
+        c64.Add(new InfoRow("Music", $"${file.LoadAddress:X4}, the file as it is"));
+        c64.Add(new InfoRow("Init", $"${file.InitAddress:X4}"));
+        c64.Add(new InfoRow("Play", $"${file.PlayAddress:X4}, called by CIA 1's timer at the tempo the music sets"));
+        Sections.Add(new InfoSection("On the C64", c64));
     }
 
     /// <summary>Where a SID is heard, for a tune whose SIDs are heard apart; nothing otherwise.</summary>

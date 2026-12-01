@@ -147,6 +147,9 @@ internal sealed partial class PlaylistStrip : Border
     /// <summary>Whether there is any playlist.</summary>
     public bool HasPlaylists => _lists.Count > 0;
 
+    /// <summary>The playlists, in the order they are listed - not the collections'.</summary>
+    public IReadOnlyList<Playlist> Lists => _lists;
+
     public PlaylistStrip(Window owner)
     {
         _owner = owner;
@@ -1393,8 +1396,8 @@ internal sealed partial class PlaylistStrip : Border
         {
             // A recording is known by its start, as the window knows it: it may be an hour long.
             bytes = MagPlay.Audio.AudioFile.IsAudioName(tune.Path) ? await Task.Run(() => Playlist.RecordingKey(tune.Path))
-                : await File.ReadAllBytesAsync(tune.Path);
-            file = bytes.Length >= 4 && bytes[1] == 'S' && bytes[2] == 'I' && bytes[3] == 'D' ? SidFile.Parse(bytes) : null;
+                : await Task.Run(() => SidFile.ReadFile(tune.Path));
+            file = SidFile.Looks(bytes) ? SidFile.Parse(bytes) : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or SidPlaybackException)
         {

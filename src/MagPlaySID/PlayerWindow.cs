@@ -70,6 +70,7 @@ internal sealed class PlayerWindow : Window
     private readonly TransportButton _repeat = new(TransportGlyph.Repeat) { Quiet = true };
     private readonly TransportButton _crossfade = new(TransportGlyph.Crossfade) { Quiet = true };
     private readonly TransportButton _shuffle = new(TransportGlyph.Shuffle) { Quiet = true };
+    private readonly TransportButton _dj = new(TransportGlyph.Dj) { Quiet = true };
 
     /// <summary>The times the tune playing has played to its end, this time round.</summary>
     private int _played;
@@ -100,6 +101,12 @@ internal sealed class PlayerWindow : Window
     private readonly MenuItem _djSay = new() { Header = "Say something now" };
     private readonly MenuItem _djRemove = new() { Header = "Remove the voice" };
     private readonly MenuItem _djOn = new() { Header = "Introduce the tunes", ToggleType = MenuItemToggleType.CheckBox };
+
+    /// <summary>Menu > DJ voice > Voice's items, each with its voice; and Style's, calm and party.</summary>
+    private readonly List<(DjVoice Voice, MenuItem Item)> _djVoices = [];
+    private readonly MenuItem _djKokoroNote = new() { Header = "Kokoro's voices are downloaded when one is chosen", IsEnabled = false };
+    private readonly MenuItem _djCalm = new() { Header = "Calm", ToggleType = MenuItemToggleType.Radio, GroupName = "DjStyle" };
+    private readonly MenuItem _djParty = new() { Header = "Party", ToggleType = MenuItemToggleType.Radio, GroupName = "DjStyle" };
 
     /// <summary>The DJ's line sounding over the music, if one is.</summary>
     private IDisposable? _saying;
@@ -516,17 +523,9 @@ internal sealed class PlayerWindow : Window
         _next.Click += NextTune;
         _repeat.Click += OpenRepeatMenu;
         ToolTip.SetTip(_repeat, "Repeat this tune - a number of times, or forever - or the whole playlist");
-        _shuffle.Lit = _strip.Shuffle = _settings.Shuffle;
-        _shuffle.Click += () =>
-        {
-            _settings.Shuffle = !_settings.Shuffle;
-            _shuffle.Lit = _strip.Shuffle = _settings.Shuffle;
-            // Shuffled from the tune playing on; or back in the playlist's order from it.
-            _shuffled = _nextRound = null;
-            _settings.Save();
-            ShowNextTune();
-        };
-        ToolTip.SetTip(_shuffle, "Shuffle: the playlist's tunes in a random order, each once before any plays again");
+        ShowShuffle();
+        _shuffle.Click += OpenShuffleMenu;
+        ToolTip.SetTip(_shuffle, "Shuffle: tunes in a random order, each once before any plays again - of this playlist, or of all of them");
         _crossfade.Lit = _settings.Crossfade;
         _crossfade.Click += () =>
         {
@@ -535,17 +534,23 @@ internal sealed class PlayerWindow : Window
             _settings.Save();
         };
         ToolTip.SetTip(_crossfade, $"Crossfade: a playlist's tune fades into the next over {Crossfade.Length.TotalSeconds:0} seconds, from where it would start again");
+        // The DJ: introduce the tunes, as Menu > DJ voice > Introduce the tunes - the voice downloaded
+        // first if it is not yet. Not shown where the voice cannot run.
+        _dj.IsVisible = VoiceFiles.Available;
+        _dj.Lit = _settings.DjVoice && VoiceFiles.Installed;
+        _dj.Click += () => _ = SwitchVoiceAsync(!_dj.Lit);
+        ToolTip.SetTip(_dj, "DJ: a voice introduces the playlist's tunes - how often and how loud in Menu > DJ voice");
 
         // The controls together, play in the middle as their round heart, and the settings - shuffle,
-        // crossfade, repeat - a step apart to their right; under them the time, played and to come,
-        // with a line between filled as far as the song has got.
+        // crossfade, repeat, the DJ - a step apart to their right; under them the time, played and to
+        // come, with a line between filled as far as the song has got.
         _shuffle.Margin = new Thickness(14, 0, 0, 0);
         var controls = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Center,
             Spacing = 4,
-            Children = { _previous, _playPause, _fastForward, _next, _shuffle, _crossfade, _repeat },
+            Children = { _previous, _playPause, _fastForward, _next, _shuffle, _crossfade, _repeat, _dj },
         };
         foreach (var child in controls.Children)
             child.VerticalAlignment = VerticalAlignment.Center;
@@ -841,7 +846,25 @@ internal sealed class PlayerWindow : Window
             };
             loud.Items.Add(item);
         }
+        var voices = new MenuItem { Header = "Voice" };
+        foreach (var voice in DjVoices.All)
+        {
+            var item = new MenuItem { Header = voice.Shown, ToggleType = MenuItemToggleType.Radio, GroupName = "DjVoiceName" };
+            item.Click += (_, _) => _ = ChooseVoiceAsync(voice);
+            _djVoices.Add((voice, item));
+            voices.Items.Add(item);
+            if (voice == DjVoices.LjSpeech)
+            {
+                voices.Items.Add(new Separator());
+                voices.Items.Add(_djKokoroNote);
+            }
+        }
+        var style = new MenuItem { Header = "Style", Items = { _djCalm, _djParty } };
+        _djCalm.Click += (_, _) => _ = ChooseStyleAsync(party: false);
+        _djParty.Click += (_, _) => _ = ChooseStyleAsync(party: true);
         dj.Items.Add(_djOn);
+        dj.Items.Add(voices);
+        dj.Items.Add(style);
         dj.Items.Add(often);
         dj.Items.Add(loud);
         dj.Items.Add(_djSay);
@@ -878,6 +901,54 @@ internal sealed class PlayerWindow : Window
         bool installed = VoiceFiles.Installed;
         _djDownload.IsVisible = !installed;
         _djRemove.IsVisible = installed;
+        _dj.Lit = _settings.DjVoice && installed;
+        var chosen = DjVoices.Chosen(_settings.DjVoiceName);
+        foreach (var (voice, item) in _djVoices)
+            item.IsChecked = voice == chosen;
+        _djKokoroNote.IsVisible = !VoiceFiles.KokoroInstalled;
+        _djCalm.IsChecked = !_settings.DjParty;
+        _djParty.IsChecked = _settings.DjParty;
+    }
+
+    /// <summary>
+    /// The DJ's voice changed to <paramref name="voice"/> - Kokoro's downloaded first, if they are not
+    /// yet, and left as it was if they are not - and heard at once, saying who it is.
+    /// </summary>
+    private async Task ChooseVoiceAsync(DjVoice voice)
+    {
+        if ((voice.Kokoro ? !VoiceFiles.KokoroInstalled : !VoiceFiles.Installed) && !await VoiceDownloadWindow.ShowAsync(this, voice.Kokoro))
+        {
+            ShowVoice();
+            return;
+        }
+        _settings.DjVoiceName = voice.Id;
+        _settings.Save();
+        ShowVoice();
+        // The next tune's line said again, in this voice.
+        PrepareIntro();
+        await SaySomethingAsync(_settings.DjParty ? $"Hi, I'm {voice.Name}! Make some noise!" : $"Hi, I'm {voice.Name}. Let's play some music.");
+    }
+
+    /// <summary>The DJ's style - calm, or as at a party - changed, and heard at once.</summary>
+    private async Task ChooseStyleAsync(bool party)
+    {
+        if (_settings.DjParty != party)
+        {
+            _settings.DjParty = party;
+            _settings.Save();
+            PrepareIntro();
+        }
+        ShowVoice();
+        if (VoiceFiles.Installed)
+            await SaySomethingAsync(party ? "Party people! Make some noise!" : "Welcome back. Let's enjoy some music.");
+    }
+
+    /// <summary><paramref name="text"/> said by <paramref name="voice"/>, as at a party or not, and
+    /// levelled to be played: off the window's thread, so what it needs is given, not read here.</summary>
+    private static async Task<VoiceClip> SpeakAsync(string text, DjVoice voice, bool party, Random random, CancellationToken cancel = default)
+    {
+        var clip = await VoiceEngine.Shared.SayAsync(text, cancel, voice, party ? PartySound.Speed : 1);
+        return (party ? PartySound.Styled(clip, random) : clip).Leveled();
     }
 
     /// <summary>What is known of the tune playing, to say it by.</summary>
@@ -886,15 +957,17 @@ internal sealed class PlayerWindow : Window
 
     /// <summary>The DJ's line about the tune playing - or a hello - said over the music, the voice
     /// downloaded first if it is not yet. Whatever goes wrong, the music plays on; why is said.</summary>
-    private async Task SaySomethingAsync()
+    /// <param name="text">What to say - or, none, a line about the tune playing.</param>
+    private async Task SaySomethingAsync(string? text = null)
     {
         if (!VoiceFiles.Installed && !await VoiceDownloadWindow.ShowAsync(this))
             return;
         ShowVoice();
-        string line = IntroText.Now(PlayingFacts(), _random);
+        bool party = _settings.DjParty;
+        string line = text ?? IntroText.Now(PlayingFacts(), _random, party);
         try
         {
-            var clip = (await VoiceEngine.Shared.SayAsync(line)).Leveled();
+            var clip = await SpeakAsync(line, DjVoices.Chosen(_settings.DjVoiceName), party, new Random(_random.Next()));
             if (_closed)
                 return;
             _saying?.Dispose();
@@ -924,12 +997,12 @@ internal sealed class PlayerWindow : Window
         if (on && !VoiceFiles.Installed && !await VoiceDownloadWindow.ShowAsync(this))
             on = false;
         _djOn.IsChecked = on;
-        ShowVoice();
         if (_settings.DjVoice != on)
         {
             _settings.DjVoice = on;
             _settings.Save();
         }
+        ShowVoice();
         _introsSince = 0;
         PrepareIntro();
     }
@@ -969,14 +1042,16 @@ internal sealed class PlayerWindow : Window
         var cancel = new CancellationTokenSource();
         var random = new Random(_random.Next());
         var nextTune = next.Tune;
+        var voice = DjVoices.Chosen(_settings.DjVoiceName);
+        bool party = _settings.DjParty;
         var line = Task.Run(async () =>
         {
             try
             {
-                var text = IntroText.Next(FactsOf(nextTune), random);
+                var text = IntroText.Next(FactsOf(nextTune), random, party);
                 if (text is null)
                     return null;
-                return (await VoiceEngine.Shared.SayAsync(text, cancel.Token)).Leveled();
+                return await SpeakAsync(text, voice, party, random, cancel.Token);
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
@@ -1035,7 +1110,7 @@ internal sealed class PlayerWindow : Window
     private async Task RemoveVoiceAsync()
     {
         if (!await MessageWindow.AskAsync(this, "Remove the DJ voice?",
-                $"The speech engine and the voice are deleted from {VoiceFiles.Folder}. They can be downloaded again from the menu.", "Remove", "Cancel"))
+                $"The speech engine and the voices are deleted from {VoiceFiles.Folder}{(Directory.Exists(VoiceFiles.KokoroFolder) ? $" and {VoiceFiles.KokoroFolder}" : "")}. They can be downloaded again from the menu.", "Remove", "Cancel"))
             return;
         _saying?.Dispose();
         _saying = null;
@@ -1504,7 +1579,7 @@ internal sealed class PlayerWindow : Window
         {
             Title = "Open a tune",
             AllowMultiple = false,
-            FileTypeFilter = [new FilePickerFileType("SID tunes, tracker modules and recordings") { Patterns = ["*.sid", "*.mod", "mod.*", "*.s3m", "*.xm", "*.it", "*.mptm", "*.wav", "*.flac", "*.mp3", "*.ogg", "*.oga", "*.m4a", "*.aac"] }, new FilePickerFileType("M3U playlists") { Patterns = ["*.m3u", "*.m3u8"] }, FilePickerFileTypes.All],
+            FileTypeFilter = [new FilePickerFileType("SID tunes, tracker modules and recordings") { Patterns = ["*.sid", "*.mus", "*.str", "*.mod", "mod.*", "*.s3m", "*.xm", "*.it", "*.mptm", "*.wav", "*.flac", "*.mp3", "*.ogg", "*.oga", "*.m4a", "*.aac"] }, new FilePickerFileType("M3U playlists") { Patterns = ["*.m3u", "*.m3u8"] }, FilePickerFileTypes.All],
         });
 
         if (files.Count > 0 && files[0].TryGetLocalPath() is { } path)
@@ -1772,22 +1847,23 @@ internal sealed class PlayerWindow : Window
         if (_settings.Shuffle)
         {
             var order = Shuffled(playlist, tune);
-            int at = order.IndexOf(tune);
+            int at = order.IndexOf((playlist, tune));
             if (at + 1 < order.Count)
-                return (playlist, order[at + 1]);
+                return order[at + 1];
             if (!_settings.RepeatPlaylist || order.Count == 0)
                 return null;
             // Every tune played: a new round, shuffled again - once, and kept till it starts, however
             // often the next tune is asked for - not starting on the one just played.
-            if (_nextRound is not { } coming || coming.List != playlist)
+            var scope = ShuffleScope(playlist);
+            if (_nextRound is not { } coming || coming.Scope != scope)
             {
-                var round = playlist.Tunes.ToArray();
+                var round = ShufflePool(scope).ToArray();
                 Random.Shared.Shuffle(round);
-                if (round.Length > 1 && round[0] == tune)
+                if (round.Length > 1 && round[0] == (playlist, tune))
                     (round[0], round[^1]) = (round[^1], round[0]);
-                _nextRound = coming = (playlist, [.. round]);
+                _nextRound = coming = new ShuffleRound(scope, [.. round]);
             }
-            return (playlist, coming.Order[0]);
+            return coming.Order[0];
         }
         if (playlist.After(tune) is { } next)
             return (playlist, next);
@@ -1795,37 +1871,56 @@ internal sealed class PlayerWindow : Window
         return _settings.RepeatPlaylist && playlist.Tunes.Count > 0 ? (playlist, playlist.Tunes[0]) : null;
     }
 
-    /// <summary>The order a shuffled playlist plays in, and the playlist it is of.</summary>
-    private (Playlist List, List<PlaylistTune> Order)? _shuffled;
+    /// <summary>A shuffle's order: of one playlist's tunes, or - its scope null - of every playlist's.</summary>
+    private sealed record ShuffleRound(Playlist? Scope, List<(Playlist List, PlaylistTune Tune)> Order);
 
-    /// <summary>The round after this one, a repeating shuffled playlist's, once the next tune has been
-    /// asked for at the round's end: its order taken up when its first tune plays.</summary>
-    private (Playlist List, List<PlaylistTune> Order)? _nextRound;
+    /// <summary>The order a shuffle plays in, and what it is of.</summary>
+    private ShuffleRound? _shuffled;
+
+    /// <summary>The round after this one, a repeating shuffle's, once the next tune has been asked for
+    /// at the round's end: its order taken up when its first tune plays.</summary>
+    private ShuffleRound? _nextRound;
+
+    /// <summary>What a shuffle from <paramref name="playlist"/> goes through: every playlist (null)
+    /// when the shuffle is of all and it is one of them - a collection's list shuffles on its own.</summary>
+    private Playlist? ShuffleScope(Playlist playlist) =>
+        _settings.ShuffleAll && _strip.Lists.Contains(playlist) ? null : playlist;
+
+    /// <summary>The tunes a shuffle of <paramref name="scope"/> plays: its playlist's, or every playlist's.</summary>
+    private List<(Playlist List, PlaylistTune Tune)> ShufflePool(Playlist? scope) =>
+        scope is not null ? [.. scope.Tunes.Select(t => (scope, t))]
+        : [.. _strip.Lists.SelectMany(list => list.Tunes.Select(t => (list, t)))];
 
     /// <summary>The playlist on to <paramref name="tune"/>: from the round's last tune to the next
     /// round's first, the next round's order is the one played in.</summary>
     private void TakeRound(Playlist playlist, PlaylistTune tune)
     {
-        if (_nextRound is { } next && next.List == playlist && next.Order.Count > 0 && next.Order[0] == tune
-            && _shuffled is { } kept && kept.List == playlist && kept.Order.Count > 0 && _queueTune == kept.Order[^1])
+        if (_nextRound is { } next && next.Order.Count > 0 && next.Order[0] == (playlist, tune)
+            && _shuffled is { } kept && kept.Scope == next.Scope && kept.Order.Count > 0 && _queueTune == kept.Order[^1].Tune)
             _shuffled = next;
         _nextRound = null;
     }
 
     /// <summary>
-    /// <paramref name="playlist"/>'s tunes in the random order they play in, shuffled: made anew for
-    /// another playlist, or when its tunes have changed - <paramref name="from"/> first, the rest at
-    /// random - and kept, so each tune plays once a round and previous goes back the way it came.
+    /// The tunes in the random order they play in from <paramref name="playlist"/>, shuffled: made
+    /// anew for another playlist, or when the tunes have changed - <paramref name="from"/> first, the
+    /// rest at random - and kept, so each tune plays once a round and previous goes back the way it came.
     /// </summary>
-    private List<PlaylistTune> Shuffled(Playlist playlist, PlaylistTune? from)
+    private List<(Playlist List, PlaylistTune Tune)> Shuffled(Playlist playlist, PlaylistTune? from)
     {
-        if (_shuffled is { } kept && kept.List == playlist && kept.Order.Count == playlist.Tunes.Count
-            && (from is null || kept.Order.Contains(from)) && playlist.Tunes.All(kept.Order.Contains))
-            return kept.Order;
-        var rest = playlist.Tunes.Where(t => t != from).ToArray();
+        var scope = ShuffleScope(playlist);
+        var pool = ShufflePool(scope);
+        if (_shuffled is { } kept && kept.Scope == scope && kept.Order.Count == pool.Count)
+        {
+            var had = kept.Order.ToHashSet();
+            if ((from is null || had.Contains((playlist, from))) && pool.All(had.Contains))
+                return kept.Order;
+        }
+        (Playlist, PlaylistTune)? first = from is not null && playlist.Tunes.Contains(from) ? (playlist, from) : null;
+        var rest = pool.Where(t => t != first).ToArray();
         Random.Shared.Shuffle(rest);
-        var order = from is not null && playlist.Tunes.Contains(from) ? [from, .. rest] : rest.ToList();
-        _shuffled = (playlist, order);
+        List<(Playlist List, PlaylistTune Tune)> order = first is { } f ? [f, .. rest] : [.. rest];
+        _shuffled = new ShuffleRound(scope, order);
         return order;
     }
 
@@ -1842,8 +1937,8 @@ internal sealed class PlayerWindow : Window
         if (_settings.Shuffle)
         {
             var order = Shuffled(playlist, tune);
-            int at = order.IndexOf(tune);
-            return at > 0 ? (playlist, order[at - 1]) : null;
+            int at = order.IndexOf((playlist, tune));
+            return at > 0 ? order[at - 1] : null;
         }
         return playlist.Before(tune) is { } before ? (playlist, before) : null;
     }
@@ -1989,7 +2084,7 @@ internal sealed class PlayerWindow : Window
             // A recording is read as it plays, not all at once: it may be an hour long.
             if (IsRecording(path))
                 return LoadRecording(path, quiet);
-            bytes = File.ReadAllBytes(path);
+            bytes = SidFile.ReadFile(path);
             if (IsModule(bytes))
                 return LoadModule(path, bytes, quiet);
             file = SidFile.Parse(bytes);
@@ -2100,8 +2195,7 @@ internal sealed class PlayerWindow : Window
     private (string Path, AudioDecoder Decoder)? _openedDecoder;
 
     /// <summary>Whether a file is a tracker module: not a .sid, and with a module's signature, tag or shape.</summary>
-    private static bool IsModule(byte[] bytes) =>
-        !(bytes.Length >= 4 && bytes[1] == 'S' && bytes[2] == 'I' && bytes[3] == 'D') && TrackerModules.Looks(bytes);
+    private static bool IsModule(byte[] bytes) => !SidFile.Looks(bytes) && TrackerModules.Looks(bytes);
 
     /// <summary>A tracker module, played as a tune of one song: false, and nothing changed, when it
     /// cannot be read.</summary>
@@ -2657,7 +2751,8 @@ internal sealed class PlayerWindow : Window
     {
         _ = Task.Run(() =>
         {
-            var (player, _) = SidPlayers.Identify(bytes);
+            // Sidplayer music is found by its player, which is put in with it, not in its file.
+            var (player, _) = SidPlayers.Identify(file.IsSidplayer ? file.Data : bytes);
             if (player is null)
                 return;
             Dispatcher.UIThread.Post(() =>
@@ -3085,6 +3180,41 @@ internal sealed class PlayerWindow : Window
             Favourites.Forever => "∞",
             { } n => $"{Math.Min(_played + 1, n)}/{n}",
         };
+    }
+
+    /// <summary>The shuffle button lit while shuffling, "All" on it when across every playlist.</summary>
+    private void ShowShuffle()
+    {
+        _shuffle.Lit = _strip.Shuffle = _settings.Shuffle;
+        _shuffle.Badge = _settings.Shuffle && _settings.ShuffleAll ? "All" : null;
+    }
+
+    /// <summary>The shuffle's choices, the one it is ticked: off, this playlist's tunes, or every
+    /// playlist's.</summary>
+    private void OpenShuffleMenu()
+    {
+        var menu = new ContextMenu { Placement = PlacementMode.TopEdgeAlignedRight, PlacementTarget = _shuffle };
+        foreach (var (on, all, name) in new[] { (false, false, "Shuffle off"), (true, false, "Shuffle this playlist"), (true, true, "Shuffle all playlists") })
+        {
+            bool ticked = _settings.Shuffle == on && (!on || _settings.ShuffleAll == all);
+            var item = new MenuItem { Header = name, ToggleType = MenuItemToggleType.Radio, GroupName = "Shuffle", IsChecked = ticked };
+            item.Click += (_, _) =>
+            {
+                if (ticked)
+                    return;
+                _settings.Shuffle = on;
+                if (on)
+                    _settings.ShuffleAll = all;
+                // Shuffled from the tune playing on; or back in the playlist's order from it.
+                _shuffled = _nextRound = null;
+                _settings.Save();
+                ShowShuffle();
+                ShowNextTune();
+                PrepareIntro();
+            };
+            menu.Items.Add(item);
+        }
+        menu.Open(_shuffle);
     }
 
     /// <summary>The choices of how many times the tune plays, the one it has ticked: for this tune
