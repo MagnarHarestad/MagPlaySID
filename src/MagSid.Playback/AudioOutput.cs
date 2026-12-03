@@ -152,14 +152,17 @@ public static class AudioOutput
                     Failed = true;
                     FailCurrent(null);
                 };
+                bool closed;
                 lock (_lock)
                 {
                     _device = device;
-                    if (_closed)
-                    {
-                        device.Stop();
-                        device.Dispose();
-                    }
+                    closed = _closed;
+                }
+                // Outside the lock: stopping waits for whoever is reading, who takes it.
+                if (closed)
+                {
+                    device.Stop();
+                    device.Dispose();
                 }
             }
             catch (Exception ex)

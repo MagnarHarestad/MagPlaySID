@@ -20,6 +20,10 @@ namespace MagSid.Audio.PortAudio;
 /// place of the speakers, or the speakers unplugged - every stream is closed, PortAudio started
 /// again so it knows the devices as they are now, and the streams opened on the new default, each
 /// going on from where it was. See <see cref="DefaultDeviceWatcher"/>.
+///
+/// Off Windows the callback does not read the provider itself: the sound is made ahead on a thread
+/// of its own (<see cref="RenderAhead"/>), and the device is asked for little buffering of its own,
+/// so that the two together are about what was asked for.
 /// </summary>
 public sealed class PortAudioOutput : IAudioOutput
 {
@@ -50,6 +54,15 @@ public sealed class PortAudioOutput : IAudioOutput
 
     private volatile bool _paused = true;
     private bool _started;
+
+    /// <summary>The sound made ahead of the callback; null where the callback makes it.</summary>
+    private readonly RenderAhead? _ahead;
+
+    /// <summary>The most the device is asked to buffer when the sound is made ahead.</summary>
+    private const int DeviceMsWhenAhead = 50;
+
+    /// <summary>The least buffering asked for at which the sound is made ahead.</summary>
+    private const int AheadFromMs = 100;
     private Exception? _failure;
 
     // Where the device was at the last callback: frames handed over before it, less those still
@@ -74,6 +87,14 @@ public sealed class PortAudioOutput : IAudioOutput
         _blockAlign = format.BlockAlign;
         _sampleRate = format.SampleRate;
         _callback = Render;
+        // Not for a stream asked to answer at once - the piano's: holding sound ready would delay its keys.
+        if ((AheadOverride ?? !OperatingSystem.IsWindows()) && latencyMs >= AheadFromMs)
+        {
+            _ahead = new RenderAhead(source, latencyMs)
+            {
+                Underran = count => Say($"the sound ran out {count} time(s) so far - the computer did not make it in time"),
+            };
+        }
         lock (InitLock)
         {
             EnsureInitialized();
@@ -91,6 +112,9 @@ public sealed class PortAudioOutput : IAudioOutput
 
     /// <summary>For tests: a device whose callbacks are not counted, as one that never asks for sound.</summary>
     internal static string? DeafDevice = null;
+
+    /// <summary>For tests: whether the sound is made ahead, whatever the system.</summary>
+    internal static bool? AheadOverride = null;
 
     /// <summary>Channels the device is sent: the source's, or one where the device has only one - a
     /// one-eared headset, or a Bluetooth one in its hands-free mode - the two sides mixed into it.</summary>
@@ -122,7 +146,7 @@ public sealed class PortAudioOutput : IAudioOutput
         {
             var info = Pa.GetDeviceInfo(candidates[k]);
             int channels = Math.Clamp(Math.Min(_source.WaveFormat.Channels, ChannelsLimit ?? int.MaxValue), 1, info.maxOutputChannels);
-            double wanted = _latencyMs / 1000.0;
+            double wanted = (_ahead is null ? _latencyMs : Math.Min(_latencyMs, DeviceMsWhenAhead)) / 1000.0;
             foreach (double latency in (ReadOnlySpan<double>)[Math.Max(info.defaultLowOutputLatency, wanted), Math.Max(info.defaultHighOutputLatency, wanted * 2)])
             {
                 try
@@ -220,6 +244,11 @@ public sealed class PortAudioOutput : IAudioOutput
     private void StartStream()
     {
         Interlocked.Exchange(ref _callbacks, 0);
+        if (_ahead is not null)
+        {
+            _ahead.Paused = _paused;
+            _ahead.Start();
+        }
         _stream.Start();
         _started = true;
         int generation = ++_generation;
@@ -369,6 +398,8 @@ public sealed class PortAudioOutput : IAudioOutput
         lock (InitLock)
         {
             _paused = false;
+            if (_ahead is not null)
+                _ahead.Paused = false;
             if (_started || _stream is null)
                 return;
 
@@ -376,7 +407,12 @@ public sealed class PortAudioOutput : IAudioOutput
         }
     }
 
-    public void Pause() => _paused = true;
+    public void Pause()
+    {
+        _paused = true;
+        if (_ahead is not null)
+            _ahead.Paused = true;
+    }
 
     public void Stop()
     {
@@ -388,6 +424,7 @@ public sealed class PortAudioOutput : IAudioOutput
 
             _stream.Stop();
             _started = false;
+            _ahead?.Stop();
         }
     }
 
@@ -415,12 +452,14 @@ public sealed class PortAudioOutput : IAudioOutput
     private StreamCallbackResult Render(IntPtr input, IntPtr output, uint frameCount,
         ref StreamCallbackTimeInfo timeInfo, StreamCallbackFlags statusFlags, IntPtr userData)
     {
-        // The sound first: the device's thread raised above the window's and the background's on its
+        // On Windows the sound is made here: the device's thread raised above the window's and the background's on its
         // first call, so neither keeps it waiting till the device runs dry - only raised, as PortAudio
-        // may have set it higher already. Where the system will not, it stays as it is.
+        // may have set it higher already. Where the system will not, it stays as it is. Elsewhere
+        // the thread is left as it is: Core Audio's is a real-time one, and setting a priority on it
+        // could take that from it.
         if (DeafDevice is null || DeafDevice != DeviceName)
             Interlocked.Increment(ref _callbacks);
-        if (!_prioritised)
+        if (!_prioritised && OperatingSystem.IsWindows())
         {
             _prioritised = true;
             try
@@ -438,7 +477,17 @@ public sealed class PortAudioOutput : IAudioOutput
             _buffer = new byte[bytes];
 
         int read = 0;
-        if (!_paused)
+        if (_ahead is not null)
+        {
+            if (!_paused)
+                read = _ahead.Take(_buffer, bytes);
+            if (read == 0 && _ahead.Ended)
+            {
+                _failure = _ahead.Failure;
+                return StreamCallbackResult.Abort;
+            }
+        }
+        else if (!_paused)
         {
             try
             {
@@ -475,7 +524,8 @@ public sealed class PortAudioOutput : IAudioOutput
             lock (_clockLock)
             {
                 long before = _framesRendered;
-                _framesRendered += frameCount;
+                // Made ahead, only what was there counts: silence for want of it is not the source's.
+                _framesRendered += _ahead is null ? frameCount : read / _blockAlign;
                 _playedAtCallback = Math.Max(0, before - queued);
                 _callbackTicks = Stopwatch.GetTimestamp();
             }
@@ -501,18 +551,20 @@ public sealed class PortAudioOutput : IAudioOutput
                 return;
             _disposed = true;
             Outputs.Remove(this);
-            if (_stream is null)
-                return;
-            try
+            if (_stream is not null)
             {
-                if (_started)
-                    _stream.Stop();
-            }
-            catch (PortAudioException)
-            {
-            }
+                try
+                {
+                    if (_started)
+                        _stream.Stop();
+                }
+                catch (PortAudioException)
+                {
+                }
 
-            _stream.Dispose();
+                _stream.Dispose();
+            }
+            _ahead?.Stop();
         }
     }
 }
