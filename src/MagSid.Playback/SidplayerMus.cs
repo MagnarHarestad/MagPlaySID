@@ -182,6 +182,17 @@ public static class SidplayerMus
         image[at + 0xC70] = (byte)(music >> 8);
     }
 
+    /// <summary>Where the words are: the .mus's, then its .str's, each from where they start to
+    /// the end of the bytes.</summary>
+    internal static IEnumerable<(int From, bool Str)> WordsAt(byte[] bytes)
+    {
+        if (!Detect(bytes, 0, out int words))
+            yield break;
+        yield return (words, false);
+        if (AfterWords(bytes, words) is { } at && at < bytes.Length && Detect(bytes, at, out int words2))
+            yield return (at + words2, true);
+    }
+
     /// <summary>The most lines of words a file has: Sidplayer's five - past them, a file whose words
     /// do not end with a 0 runs on into whatever follows.</summary>
     private const int MostLines = 5;

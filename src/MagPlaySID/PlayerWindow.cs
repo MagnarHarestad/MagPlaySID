@@ -74,6 +74,7 @@ internal sealed class PlayerWindow : Window
 
     /// <summary>A Singalong song's words over the meter, and the words themselves - the .wds beside a .mus.</summary>
     private readonly WordsView _wordsView = new();
+    private readonly CreditsView _creditsView = new();
     private SidplayerWords? _words;
 
     /// <summary>The times the tune playing has played to its end, this time round.</summary>
@@ -601,6 +602,12 @@ internal sealed class PlayerWindow : Window
         spectrumHost.Children.Add(_empty);
         spectrumHost.Children.Add(_wordsView);
         _spectrumHost = spectrumHost;
+        _creditsView.Folded = _settings.CreditsFolded;
+        _creditsView.FoldedChanged += folded =>
+        {
+            _settings.CreditsFolded = folded;
+            _settings.Save();
+        };
         spectrumHost.PointerPressed += (_, e) =>
         {
             if (e.GetCurrentPoint(spectrumHost).Properties.IsLeftButtonPressed)
@@ -636,7 +643,7 @@ internal sealed class PlayerWindow : Window
         var root = new DockPanel();
         DockPanel.SetDock(_strip, Dock.Left);
         root.Children.Add(_strip);
-        foreach (var top in new Control[] { header, spectrumHost, _scopeRow, transport })
+        foreach (var top in new Control[] { header, spectrumHost, _creditsView, _scopeRow, transport })
         {
             DockPanel.SetDock(top, Dock.Top);
             root.Children.Add(top);
@@ -1257,6 +1264,7 @@ internal sealed class PlayerWindow : Window
         _audioView.TextScale = scale;
         _piano.TextScale = scale;
         _wordsView.Scale = scale;
+        _creditsView.Scale = scale;
         foreach (var scope in _scopes)
         {
             scope.TextScale = scale;
@@ -2163,6 +2171,7 @@ internal sealed class PlayerWindow : Window
         _recording = null;
         _words = file.IsSidplayer ? SidplayerWords.ReadBeside(path) : null;
         _wordsView.Show(_words);
+        _creditsView.Show(file.IsSidplayer ? Credits(path) : []);
         _player = null;
         _speed = null;
         IdentifyPlayer(file, bytes);
@@ -2232,6 +2241,7 @@ internal sealed class PlayerWindow : Window
         _recording = path;
         _words = null;
         _wordsView.Show(null);
+        _creditsView.Show([]);
         _recordingTags = tags;
         _recordingKind = kind;
         _recordingLength = length;
@@ -2282,6 +2292,7 @@ internal sealed class PlayerWindow : Window
         _recording = null;
         _words = null;
         _wordsView.Show(null);
+        _creditsView.Show([]);
         LeaveRepeat(path);
         _path = path;
         _tuneKey = TuneHistory.KeyOf(bytes);
@@ -2320,6 +2331,19 @@ internal sealed class PlayerWindow : Window
     /// longer has it.</summary>
     private static int? ChosenFirstSong(SidFile file, string path) =>
         Favourites.FirstSong(path) is { } song && song >= 1 && song <= file.Songs ? song : null;
+
+    /// <summary>The credits in a Sidplayer tune's own file - and its .str's.</summary>
+    private static IReadOnlyList<ScreenCell?[]> Credits(string path)
+    {
+        try
+        {
+            return SidplayerCredits.Of(SidplayerMus.ReadFile(path));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
 
     private string DescribeFile()
     {
