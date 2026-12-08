@@ -1,5 +1,6 @@
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
+using Avalonia.Platform.Storage;
 using Avalonia.Styling;
 using Avalonia.Themes.Fluent;
 using MagSid.Audio.PortAudio;
@@ -48,7 +49,17 @@ internal sealed class App : Application
     public override void OnFrameworkInitializationCompleted()
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
-            desktop.MainWindow = new PlayerWindow(desktop.Args?.FirstOrDefault(File.Exists));
+        {
+            var window = new PlayerWindow(desktop.Args?.FirstOrDefault(File.Exists));
+            desktop.MainWindow = window;
+            // On a Mac a file opened from Finder comes as an event, at start or while running.
+            if (TryGetFeature(typeof(IActivatableLifetime)) is IActivatableLifetime activatable)
+                activatable.Activated += (_, e) =>
+                {
+                    if (e is FileActivatedEventArgs files)
+                        window.OpenGiven(files.Files.Select(f => f.TryGetLocalPath()).OfType<string>().ToList());
+                };
+        }
 
         base.OnFrameworkInitializationCompleted();
     }

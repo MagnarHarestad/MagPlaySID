@@ -378,15 +378,7 @@ internal sealed class PlayerWindow : Window
         AddHandler(DragDrop.DragOverEvent, (_, e) =>
             e.DragEffects = e.DataTransfer.TryGetFile() is not null ? DragDropEffects.Copy : DragDropEffects.None);
         AddHandler(DragDrop.DropEvent, (_, e) =>
-        {
-            var dropped = (e.DataTransfer.TryGetFiles() ?? []).Select(f => f.TryGetLocalPath()).OfType<string>().ToList();
-            if (dropped.Count > 0 && dropped.All(M3u.IsPlaylistName))
-                _ = OpenM3uAsync(dropped);
-            else if (dropped is [var one] && File.Exists(one))
-                PlayFile(one);
-            else if (dropped.Count > 0)
-                _ = OpenFolderAsync(dropped);
-        });
+            OpenPaths((e.DataTransfer.TryGetFiles() ?? []).Select(f => f.TryGetLocalPath()).OfType<string>().ToList()));
 
         // The lists' scrolling read while they are still on screen.
         Closing += (_, _) =>
@@ -412,12 +404,17 @@ internal sealed class PlayerWindow : Window
         };
 
         ShowEmpty();
-        if (path is not null && M3u.IsPlaylistName(path))
-            Opened += (_, _) => _ = OpenM3uAsync([path]);
-        else if (path is not null)
-            Opened += (_, _) => PlayFile(path);
-        else
-            Opened += (_, _) => Resume();
+        if (path is not null)
+            _given = [path];
+        Opened += (_, _) =>
+        {
+            _shown = true;
+            if (_given is { } given)
+                OpenPaths(given);
+            else
+                Resume();
+            _given = null;
+        };
         Opened += async (_, _) =>
         {
             await CheckForUpdatesAsync();
@@ -434,6 +431,38 @@ internal sealed class PlayerWindow : Window
             if (Graphics.Plainer(Graphics.Mode) is { } plainer)
                 RestartDrawing(plainer);
         });
+    }
+
+    /// <summary>Files to open once the window is shown, in place of where it was left off.</summary>
+    private IReadOnlyList<string>? _given;
+    private bool _shown;
+
+    /// <summary>Files the system asks MagPlaySID to open - on a Mac a double-clicked .sid comes this
+    /// way, not on the command line, and may come before the window is shown or while it plays.</summary>
+    public void OpenGiven(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0)
+            return;
+        if (!_shown)
+        {
+            _given = paths;
+            return;
+        }
+        OpenPaths(paths);
+        if (WindowState == WindowState.Minimized)
+            WindowState = WindowState.Normal;
+        Activate();
+    }
+
+    /// <summary>Playlists open as playlists, one file plays, a folder or several tunes become a playlist.</summary>
+    private void OpenPaths(IReadOnlyList<string> paths)
+    {
+        if (paths.Count > 0 && paths.All(M3u.IsPlaylistName))
+            _ = OpenM3uAsync(paths);
+        else if (paths is [var one] && File.Exists(one))
+            PlayFile(one);
+        else if (paths.Count > 0)
+            _ = OpenFolderAsync(paths);
     }
 
     /// <summary>Set when MagPlaySID is to start again drawing another way, once this window has closed.</summary>

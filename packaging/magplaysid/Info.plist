@@ -24,6 +24,146 @@
   <true/>
   <key>LSApplicationCategoryType</key>
   <string>public.app-category.music</string>
+  <!-- The files MagPlaySID opens: Finder offers it for them, and sends them to it when double-clicked. -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>C64 SID tune</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Owner</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>com.magnarharestad.magplaysid.sid</string>
+        <string>com.magnarharestad.magplaysid.mus</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>sid</string>
+        <string>mus</string>
+        <string>str</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Tracker module</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>com.magnarharestad.magplaysid.module</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>mod</string>
+        <string>s3m</string>
+        <string>xm</string>
+        <string>it</string>
+        <string>mptm</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Playlist</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>public.m3u-playlist</string>
+      </array>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>m3u</string>
+        <string>m3u8</string>
+      </array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key>
+      <string>Recording</string>
+      <key>CFBundleTypeRole</key>
+      <string>Viewer</string>
+      <key>LSHandlerRank</key>
+      <string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array>
+        <string>com.microsoft.waveform-audio</string>
+        <string>org.xiph.flac</string>
+        <string>public.mp3</string>
+        <string>org.xiph.ogg-vorbis</string>
+        <string>public.mpeg-4-audio</string>
+        <string>public.aac-audio</string>
+      </array>
+    </dict>
+  </array>
+  <!-- macOS knows none of these by name. -->
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>com.magnarharestad.magplaysid.sid</string>
+      <key>UTTypeDescription</key>
+      <string>C64 SID tune</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+        <string>public.audio</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>sid</string>
+        </array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>com.magnarharestad.magplaysid.mus</string>
+      <key>UTTypeDescription</key>
+      <string>Sidplayer tune</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+        <string>public.audio</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>mus</string>
+          <string>str</string>
+        </array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key>
+      <string>com.magnarharestad.magplaysid.module</string>
+      <key>UTTypeDescription</key>
+      <string>Tracker module</string>
+      <key>UTTypeConformsTo</key>
+      <array>
+        <string>public.data</string>
+        <string>public.audio</string>
+      </array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array>
+          <string>mod</string>
+          <string>s3m</string>
+          <string>xm</string>
+          <string>it</string>
+          <string>mptm</string>
+        </array>
+      </dict>
+    </dict>
+  </array>
   <key>NSHumanReadableCopyright</key>
   <string>© 2026 Magnar Harestad · Censor Design. GPL v2 or later.</string>
 </dict>
