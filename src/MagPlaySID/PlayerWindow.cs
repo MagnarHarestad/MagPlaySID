@@ -312,7 +312,7 @@ internal sealed class PlayerWindow : Window
         // The dust over everything, taking no clicks.
         Content = new Panel { Children = { BuildLayout(), _dust } };
         ShowFontSize();
-        ShowPlaylists(_settings.ShowPlaylists ?? _strip.HasPlaylists, remember: false);
+        ShowPlaylists(_settings.ShowPlaylists ?? true, remember: false);
 
         _timer.Tick += (_, _) => Refresh();
         _timer.Start();
@@ -421,8 +421,9 @@ internal sealed class PlayerWindow : Window
             await TellNewHvscAsync();
         };
         // The piano's stream opened in the background, a moment after the window: opened at the
-        // first key struck, it held the window half a second.
-        Opened += (_, _) => DispatcherTimer.RunOnce(OpenPianoSoon, TimeSpan.FromSeconds(2));
+        // first key struck, it held the window half a second; not at once either, so a tune the app
+        // was started with begins on its own.
+        Opened += (_, _) => DispatcherTimer.RunOnce(OpenPianoSoon, TimeSpan.FromSeconds(8));
         // The thread that draws the window a step above other programs' too, as the window's own is.
         Opened += (_, _) => WindowPriority.RaiseDrawing(this);
         // A window the screen shows nothing of - only its title bar - drawn again a plainer way.
@@ -2666,14 +2667,22 @@ internal sealed class PlayerWindow : Window
             if (!cancel.IsCancellationRequested && _recording == path)
                 Heard(notes, seconds, complete);
         });
+        var heard = _engine as AudioTune;
         var thread = new Thread(() =>
         {
             try
             {
-                // The sound first: listened for once it has begun, so its first seconds are not
-                // shared with the listening - nor, when the app was started with it, with the app's
-                // own start.
-                if (cancel.Token.WaitHandle.WaitOne(ListenAfter))
+                // The sound first: listened for once it has played a while, so its first seconds are
+                // not shared with the listening - nor, when the app was started with it, with the
+                // app's own start and the sound device opening, which take a second of their own.
+                var waited = System.Diagnostics.Stopwatch.StartNew();
+                long after = (long)(ListenAfter.TotalSeconds * AudioTune.SampleRate);
+                while (heard is not null && heard.Taken < after && waited.Elapsed < ListenAtMost)
+                {
+                    if (cancel.Token.WaitHandle.WaitOne(50))
+                        return;
+                }
+                if (heard is null && cancel.Token.WaitHandle.WaitOne(ListenAfter))
                     return;
                 using var decoder = AudioFile.Open(path);
                 var notes = NoteTranscriber.Transcribe(decoder, (so, far) => Show(so, far, complete: false), cancel.Token);
@@ -2705,8 +2714,11 @@ internal sealed class PlayerWindow : Window
         thread.Start();
     }
 
-    /// <summary>How long a recording plays before its notes are listened for.</summary>
-    private static readonly TimeSpan ListenAfter = TimeSpan.FromSeconds(1.5);
+    /// <summary>How much of a recording is heard before its notes are listened for.</summary>
+    private static readonly TimeSpan ListenAfter = TimeSpan.FromSeconds(3);
+
+    /// <summary>The longest wait for that, from its loading - paused, it is listened for all the same.</summary>
+    private static readonly TimeSpan ListenAtMost = TimeSpan.FromSeconds(8);
 
     /// <summary>The notes heard so far, shown and given to the tune for the piano and the meters.</summary>
     private void Heard(IReadOnlyList<HeardNote> notes, double seconds, bool complete)

@@ -28,7 +28,7 @@ internal sealed class Settings
     public bool CreditsFolded { get; set; }
 
     /// <summary>Whether the playlist strip is shown - Show playlists in the menu. Null until the user
-    /// has chosen: shown then when there are favourites to show.</summary>
+    /// has chosen: shown then, so a first start shows HVSC and Modland online too.</summary>
     public bool? ShowPlaylists { get; set; }
 
     /// <summary>Whether a playlist plays every song of a tune - all its sub-tunes, one after another -

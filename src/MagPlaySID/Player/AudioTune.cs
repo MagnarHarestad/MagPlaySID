@@ -82,6 +82,9 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
             Thread.Sleep(2);
     }
 
+    /// <summary>The recording's samples the device has taken so far: how much of it has been heard.</summary>
+    public long Taken => Volatile.Read(ref _aheadTaken);
+
     public int SourceRate { get; }
     public int SourceChannels { get; }
     public TimeSpan? Duration { get; }
