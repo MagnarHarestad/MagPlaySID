@@ -170,16 +170,19 @@ internal static class Graphics
         if (size.Width < 64 || size.Height < 64)
             return null;
 
+        // Drawn at half size: enough to compare colours at a few points, and half the work - this
+        // runs on the window's thread while a tune may have just begun.
+        var half = new PixelSize(size.Width / 2, size.Height / 2);
         byte[] drawn;
         try
         {
-            using var bitmap = new RenderTargetBitmap(size, new Vector(96 * scale, 96 * scale));
+            using var bitmap = new RenderTargetBitmap(half, new Vector(48 * scale, 48 * scale));
             bitmap.Render(window);
-            drawn = new byte[size.Width * size.Height * 4];
+            drawn = new byte[half.Width * half.Height * 4];
             var pin = GCHandle.Alloc(drawn, GCHandleType.Pinned);
             try
             {
-                bitmap.CopyPixels(new PixelRect(size), pin.AddrOfPinnedObject(), drawn.Length, size.Width * 4);
+                bitmap.CopyPixels(new PixelRect(half), pin.AddrOfPinnedObject(), drawn.Length, half.Width * 4);
             }
             finally
             {
@@ -194,45 +197,113 @@ internal static class Graphics
         var origin = new Point32();
         if (!ClientToScreen(hwnd, ref origin))
             return null;
-        nint screen = GetDC(0);
-        if (screen == 0)
+        // The screen under the window copied once: a pixel read from the screen at a time waits on the
+        // desktop's composing each time, and 63 of them held the window half a second.
+        if (Screen(origin, size) is not { } shown)
             return null;
         int read = 0, alike = 0;
-        try
+        const int Across = 9, Down = 7;
+        for (int j = 1; j <= Down; j++)
         {
-            const int Across = 9, Down = 7;
-            for (int j = 1; j <= Down; j++)
+            for (int i = 1; i <= Across; i++)
             {
-                for (int i = 1; i <= Across; i++)
-                {
-                    int x = size.Width * i / (Across + 1), y = size.Height * j / (Down + 1);
-                    var at = new Point32 { X = origin.X + x, Y = origin.Y + y };
-                    // Only where the window itself is on top: not under a menu, a dialog or another program.
-                    if (GetAncestor(WindowFromPoint(at), RootAncestor) != hwnd)
-                        continue;
-                    uint shown = GetPixel(screen, at.X, at.Y);
-                    if (shown == InvalidColour)
-                        continue;
-                    read++;
-                    int k = (y * size.Width + x) * 4;
-                    if (Near(drawn[k + 2], (byte)shown) && Near(drawn[k + 1], (byte)(shown >> 8)) && Near(drawn[k], (byte)(shown >> 16)))
-                        alike++;
-                }
+                int x = size.Width * i / (Across + 1), y = size.Height * j / (Down + 1);
+                var at = new Point32 { X = origin.X + x, Y = origin.Y + y };
+                // Only where the window itself is on top: not under a menu, a dialog or another program.
+                if (GetAncestor(WindowFromPoint(at), RootAncestor) != hwnd)
+                    continue;
+                read++;
+                int s = ((y * size.Width) + x) * 4, k = (((y / 2) * half.Width) + (x / 2)) * 4;
+                if (Near(drawn[k + 2], shown[s + 2]) && Near(drawn[k + 1], shown[s + 1]) && Near(drawn[k], shown[s]))
+                    alike++;
             }
-        }
-        finally
-        {
-            ReleaseDC(0, screen);
         }
         return read >= 12 ? (double)alike / read : null;
     }
+
+    /// <summary>The screen's pixels over <paramref name="size"/> from <paramref name="origin"/>, as
+    /// blue, green, red, unused - copied in one go. Null when they cannot be read.</summary>
+    private static byte[]? Screen(Point32 origin, PixelSize size)
+    {
+        nint screen = GetDC(0);
+        if (screen == 0)
+            return null;
+        nint memory = 0, bits = 0, old = 0;
+        try
+        {
+            memory = CreateCompatibleDC(screen);
+            var info = new BitmapInfoHeader
+            {
+                Size = Marshal.SizeOf<BitmapInfoHeader>(),
+                Width = size.Width,
+                Height = -size.Height,
+                Planes = 1,
+                BitCount = 32,
+            };
+            bits = CreateDIBSection(screen, ref info, 0, out nint pixels, 0, 0);
+            if (memory == 0 || bits == 0 || pixels == 0)
+                return null;
+            old = SelectObject(memory, bits);
+            if (!BitBlt(memory, 0, 0, size.Width, size.Height, screen, origin.X, origin.Y, 0x00CC0020))
+                return null;
+            var copy = new byte[size.Width * size.Height * 4];
+            Marshal.Copy(pixels, copy, 0, copy.Length);
+            return copy;
+        }
+        finally
+        {
+            if (old != 0)
+                SelectObject(memory, old);
+            if (bits != 0)
+                DeleteObject(bits);
+            if (memory != 0)
+                DeleteDC(memory);
+            ReleaseDC(0, screen);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BitmapInfoHeader
+    {
+        public int Size;
+        public int Width;
+        public int Height;
+        public short Planes;
+        public short BitCount;
+        public int Compression;
+        public int SizeImage;
+        public int XPelsPerMeter;
+        public int YPelsPerMeter;
+        public int ClrUsed;
+        public int ClrImportant;
+    }
+
+    [DllImport("gdi32.dll")]
+    private static extern nint CreateCompatibleDC(nint dc);
+
+    [DllImport("gdi32.dll")]
+    private static extern nint CreateDIBSection(nint dc, ref BitmapInfoHeader info, uint usage, out nint bits, nint section, uint offset);
+
+    [DllImport("gdi32.dll")]
+    private static extern nint SelectObject(nint dc, nint thing);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool BitBlt(nint dc, int x, int y, int width, int height, nint from, int fromX, int fromY, uint op);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteObject(nint thing);
+
+    [DllImport("gdi32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeleteDC(nint dc);
 
     /// <summary>Two colour values alike - the graphics card's smoothing and a screen's colour
     /// settings may move them a little.</summary>
     private static bool Near(byte a, byte b) => Math.Abs(a - b) <= 40;
 
     private const uint RootAncestor = 2;
-    private const uint InvalidColour = 0xFFFFFFFF;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Point32
@@ -267,6 +338,4 @@ internal static class Graphics
     [DllImport("user32.dll")]
     private static extern int ReleaseDC(nint hwnd, nint dc);
 
-    [DllImport("gdi32.dll")]
-    private static extern uint GetPixel(nint dc, int x, int y);
 }
