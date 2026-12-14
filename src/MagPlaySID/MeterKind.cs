@@ -14,4 +14,5 @@ internal enum MeterKind
     Particles,
     Fluid,
     Molten,
+    Face,
 }

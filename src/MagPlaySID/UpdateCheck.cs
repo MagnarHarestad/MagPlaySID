@@ -20,9 +20,14 @@ internal static class UpdateCheck
     // After Current, which the client's User-Agent names: static fields start in the order written.
     private static readonly HttpClient Http = CreateClient();
 
-    /// <summary>The latest release's version when it is newer than this one; null when it is not,
-    /// or when there is no answer - offline, or GitHub busy - which is no reason to bother anyone.</summary>
-    public static async Task<Version?> NewerVersionAsync(CancellationToken cancel = default)
+    /// <summary>The latest release when it is newer than this one; null when it is not, or when
+    /// there is no answer - offline, or GitHub busy - which is no reason to bother anyone.</summary>
+    public static async Task<AppUpdate.Release?> NewerVersionAsync(CancellationToken cancel = default) =>
+        await LatestAsync(cancel) is { } latest && latest.Version > Current ? latest : null;
+
+    /// <summary>The latest published release, with its package for this system; null when GitHub
+    /// does not answer.</summary>
+    public static async Task<AppUpdate.Release?> LatestAsync(CancellationToken cancel = default)
     {
         try
         {
@@ -31,10 +36,29 @@ internal static class UpdateCheck
                 return null;
 
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancel));
-            string tag = json.RootElement.GetProperty("tag_name").GetString() ?? "";
-            return Version.TryParse(tag.TrimStart('v', 'V').Split('-')[0], out var latest) && Normalise(latest) > Current
-                ? Normalise(latest)
-                : null;
+            var root = json.RootElement;
+            string tag = root.GetProperty("tag_name").GetString() ?? "";
+            if (!Version.TryParse(tag.TrimStart('v', 'V').Split('-')[0], out var latest))
+                return null;
+            string? ending = AppUpdate.PackageEnding;
+            string? name = null, url = null, sums = null;
+            long size = 0;
+            if (root.TryGetProperty("assets", out var assets))
+                foreach (var asset in assets.EnumerateArray())
+                {
+                    string assetName = asset.GetProperty("name").GetString() ?? "";
+                    string assetUrl = asset.GetProperty("browser_download_url").GetString() ?? "";
+                    if (assetName == "SHA256SUMS.txt")
+                        sums = assetUrl;
+                    else if (ending is not null && assetName.StartsWith("MagPlaySID-", StringComparison.Ordinal) && assetName.EndsWith(ending, StringComparison.Ordinal))
+                    {
+                        name = assetName;
+                        url = assetUrl;
+                        size = asset.TryGetProperty("size", out var s) ? s.GetInt64() : 0;
+                    }
+                }
+            string notes = root.TryGetProperty("body", out var body) ? body.GetString() ?? "" : "";
+            return new AppUpdate.Release(Normalise(latest), AppUpdate.WhatsNew(notes), name, url, size, sums);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException
                                        or KeyNotFoundException or InvalidOperationException)

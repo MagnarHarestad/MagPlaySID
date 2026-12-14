@@ -68,6 +68,7 @@ internal sealed class PlayerWindow : Window
         (MeterKind.Particles, "Particles", () => new ParticlesView()),
         (MeterKind.Fluid, "Fluid", () => new FluidView()),
         (MeterKind.Molten, "Molten logo", () => new MoltenView()),
+        (MeterKind.Face, "Face", () => new FaceView()),
     ];
 
     private readonly Dictionary<MeterKind, ShaderMeterView> _shaderMeters = [];
@@ -824,6 +825,9 @@ internal sealed class PlayerWindow : Window
             _settings.Save();
         };
 
+        var checkNow = new MenuItem { Header = "Check for updates now…" };
+        checkNow.Click += async (_, _) => await CheckForUpdatesNowAsync();
+
         _showPlaylists.Header = "Show playlists";
         _showPlaylists.ToggleType = MenuItemToggleType.CheckBox;
         _showPlaylists.Click += (_, _) => ShowPlaylists(_showPlaylists.IsChecked);
@@ -981,7 +985,7 @@ internal sealed class PlayerWindow : Window
             },
             Padding = new Thickness(9, 7),
             VerticalAlignment = VerticalAlignment.Center,
-            Flyout = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight, Items = { openFolder, openM3u, archives, _showPlaylists, _everySong, new Separator(), _exportNotes, _exportSound, new Separator(), meter, chip, dj, graphics, new Separator(), _checkForUpdates, new Separator(), _smallFont, _bigFont } },
+            Flyout = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight, Items = { openFolder, openM3u, archives, _showPlaylists, _everySong, new Separator(), _exportNotes, _exportSound, new Separator(), meter, chip, dj, graphics, new Separator(), _checkForUpdates, checkNow, new Separator(), _smallFont, _bigFont } },
         };
         ToolTip.SetTip(menu, "Menu");
         AutomationProperties.SetName(menu, "Menu");
@@ -1422,10 +1426,28 @@ internal sealed class PlayerWindow : Window
         if (_settings.CheckForUpdates != true || await UpdateCheck.NewerVersionAsync() is not { } newer)
             return;
 
-        if (await MessageWindow.AskAsync(this, "A newer MagPlaySID",
-                $"MagPlaySID {UpdateCheck.Describe(newer)} is out - this is {UpdateCheck.Describe(UpdateCheck.Current)}. " +
-                "Open the website to download it?", "Open the website", "Not now"))
-            await Launcher.LaunchUriAsync(new Uri(UpdateCheck.Website));
+        await OfferUpdateAsync(newer);
+    }
+
+    /// <summary>Looked for from the menu, while MagPlaySID runs: told either way.</summary>
+    private async Task CheckForUpdatesNowAsync()
+    {
+        if (await UpdateCheck.LatestAsync() is not { } latest)
+            await MessageWindow.ShowAsync(this, "Check for updates",
+                "GitHub, where the releases are, did not answer. Is this computer online? Try again in a while.");
+        else if (latest.Version <= UpdateCheck.Current)
+            await MessageWindow.ShowAsync(this, "Check for updates",
+                $"This is the latest MagPlaySID, {UpdateCheck.Describe(UpdateCheck.Current)}.");
+        else
+            await OfferUpdateAsync(latest);
+    }
+
+    /// <summary>A newer release offered - updated in place on Update, then this copy closed as the
+    /// new one starts.</summary>
+    private async Task OfferUpdateAsync(AppUpdate.Release newer)
+    {
+        if (await UpdateWindow.ShowAsync(this, newer))
+            Close();
     }
 
     /// <summary>A scope for each voice - three a chip, headed as the score's columns are - made

@@ -170,6 +170,8 @@ internal abstract class ShaderMeterView : Control, ICustomHitTest
     /// graphics card, <paramref name="gpu"/>, or plain without. On the render thread.</summary>
     internal void Draw(SKCanvas canvas, GRContext? gpu, float width, float height, Look look)
     {
+        if (DrawSelf(canvas, gpu, width, height, look))
+            return;
         if (gpu is null || Effect is not { } effect)
         {
             Fallback(canvas, width, height, look);
@@ -212,6 +214,10 @@ internal abstract class ShaderMeterView : Control, ICustomHitTest
         var c = SidPlayerPalette.VoiceColour(voice);
         return [c.R / 255f, c.G / 255f, c.B / 255f];
     }
+
+    /// <summary>For a meter that draws its own way, not by one shader over the whole picture: true
+    /// when it has drawn. With or without the graphics card, <paramref name="gpu"/>.</summary>
+    protected virtual bool DrawSelf(SKCanvas canvas, GRContext? gpu, float width, float height, Look look) => false;
 
     /// <summary>More for the shader, its own: pictures as child shaders, uniforms of its own.
     /// On the render thread, with the graphics card the picture is made on.</summary>
