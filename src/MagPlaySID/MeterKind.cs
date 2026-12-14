@@ -10,4 +10,8 @@ internal enum MeterKind
     DireGuys,
     Outrun,
     Aurora,
+    Pixels,
+    Particles,
+    Fluid,
+    Molten,
 }

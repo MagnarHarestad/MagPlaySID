@@ -60,7 +60,18 @@ internal sealed class PlayerWindow : Window
     private NinjaView? _ninja;
     private DireView? _dire;
     private OutrunView? _outrun;
-    private AuroraView? _aurora;
+    /// <summary>The meters drawn by a shader on the graphics card, each made the first time it is chosen.</summary>
+    private static readonly (MeterKind Kind, string Name, Func<ShaderMeterView> Make)[] ShaderMeters =
+    [
+        (MeterKind.Aurora, "Aurora", () => new AuroraView()),
+        (MeterKind.Pixels, "Pixels", () => new PixelsView()),
+        (MeterKind.Particles, "Particles", () => new ParticlesView()),
+        (MeterKind.Fluid, "Fluid", () => new FluidView()),
+        (MeterKind.Molten, "Molten logo", () => new MoltenView()),
+    ];
+
+    private readonly Dictionary<MeterKind, ShaderMeterView> _shaderMeters = [];
+    private readonly Dictionary<MeterKind, MenuItem> _shaderMeterItems = ShaderMeters.ToDictionary(m => m.Kind, m => new MenuItem { Header = m.Name });
     private Grid _spectrumHost = null!;
 
     /// <summary>The meter's own button, in its top right corner: the meter full screen, and back.</summary>
@@ -136,7 +147,6 @@ internal sealed class PlayerWindow : Window
     private readonly MenuItem _ninjaMeter = new() { Header = "Last Ninja" };
     private readonly MenuItem _direMeter = new() { Header = "Dire Guys" };
     private readonly MenuItem _outrunMeter = new() { Header = "Outrun" };
-    private readonly MenuItem _auroraMeter = new() { Header = "Aurora" };
     private readonly MenuItem _tuneChip = new() { Header = "As each tune asks" };
     private readonly MenuItem _chip6581 = new() { Header = "MOS 6581" };
     private readonly MenuItem _chip8580 = new() { Header = "MOS 8580" };
@@ -871,7 +881,7 @@ internal sealed class PlayerWindow : Window
         archives.Click += (_, _) => _ = ShowArchivesAsync();
 
         var meter = new MenuItem { Header = "Meter" };
-        foreach (var (item, kind) in new[] { (_spectrumMeter, MeterKind.Spectrum), (_landscapeMeter, MeterKind.Landscape), (_neonMeter, MeterKind.Neon), (_ninjaMeter, MeterKind.LastNinja), (_direMeter, MeterKind.DireGuys), (_outrunMeter, MeterKind.Outrun), (_auroraMeter, MeterKind.Aurora) })
+        foreach (var (item, kind) in new[] { (_spectrumMeter, MeterKind.Spectrum), (_landscapeMeter, MeterKind.Landscape), (_neonMeter, MeterKind.Neon), (_ninjaMeter, MeterKind.LastNinja), (_direMeter, MeterKind.DireGuys), (_outrunMeter, MeterKind.Outrun) }.Concat(_shaderMeterItems.Select(m => (m.Value, m.Key))))
         {
             item.ToggleType = MenuItemToggleType.Radio;
             item.GroupName = "Meter";
@@ -1278,14 +1288,15 @@ internal sealed class PlayerWindow : Window
             _dire ??= AddMeter(new DireView());
         else if (meter == MeterKind.Outrun)
             _outrun ??= AddMeter(new OutrunView());
-        else if (meter == MeterKind.Aurora)
-            _aurora ??= AddMeter(new AuroraView());
+        else if (!_shaderMeters.ContainsKey(meter) && Array.FindIndex(ShaderMeters, m => m.Kind == meter) is >= 0 and var made)
+            _shaderMeters[meter] = AddMeter(ShaderMeters[made].Make());
         _landscape.IsVisible = _landscapeMeter.IsChecked = meter == MeterKind.Landscape;
         _neonMeter.IsChecked = meter == MeterKind.Neon;
         _ninjaMeter.IsChecked = meter == MeterKind.LastNinja;
         _direMeter.IsChecked = meter == MeterKind.DireGuys;
         _outrunMeter.IsChecked = meter == MeterKind.Outrun;
-        _auroraMeter.IsChecked = meter == MeterKind.Aurora;
+        foreach (var (kind, item) in _shaderMeterItems)
+            item.IsChecked = meter == kind;
         if (_neon is not null)
             _neon.IsVisible = _neonMeter.IsChecked;
         if (_ninja is not null)
@@ -1294,9 +1305,10 @@ internal sealed class PlayerWindow : Window
             _dire.IsVisible = _direMeter.IsChecked;
         if (_outrun is not null)
             _outrun.IsVisible = _outrunMeter.IsChecked;
-        if (_aurora is not null)
-            _aurora.IsVisible = _auroraMeter.IsChecked;
-        _spectrum.IsVisible = _spectrumMeter.IsChecked = meter is not (MeterKind.Landscape or MeterKind.Neon or MeterKind.LastNinja or MeterKind.DireGuys or MeterKind.Outrun or MeterKind.Aurora);
+        foreach (var (kind, view) in _shaderMeters)
+            view.IsVisible = meter == kind;
+        _spectrum.IsVisible = _spectrumMeter.IsChecked = meter is not (MeterKind.Landscape or MeterKind.Neon or MeterKind.LastNinja or MeterKind.DireGuys or MeterKind.Outrun)
+            && !_shaderMeterItems.ContainsKey(meter);
     }
 
     /// <summary>The meter full screen - the window's layout hidden, the meter filling the screen,
@@ -2538,7 +2550,8 @@ internal sealed class PlayerWindow : Window
         _ninja?.Clear();
         _dire?.Clear();
         _outrun?.Clear();
-        _aurora?.Clear();
+        foreach (var view in _shaderMeters.Values)
+            view.Clear();
         foreach (var scope in _scopes)
             scope.Clear();
         _piano.Clear();
@@ -3242,7 +3255,8 @@ internal sealed class PlayerWindow : Window
             _ninja?.Update(engine, at);
             _dire?.Update(engine, at);
             _outrun?.Update(_spectrum.Relative, at, _length?.Total.TotalSeconds);
-            _aurora?.Update(_spectrum.Relative, at);
+            foreach (var view in _shaderMeters.Values)
+                view.Update(_spectrum.Relative, at);
             foreach (var scope in _scopes)
                 scope.Update(engine, at);
             _piano.Update(engine, at, _muted);
@@ -3364,7 +3378,8 @@ internal sealed class PlayerWindow : Window
             _ninja?.Clear();
             _dire?.Clear();
             _outrun?.Clear();
-            _aurora?.Clear();
+            foreach (var view in _shaderMeters.Values)
+                view.Clear();
             foreach (var scope in _scopes)
                 scope.Clear();
             _piano.Clear();
