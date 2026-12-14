@@ -9,4 +9,5 @@ internal enum MeterKind
     LastNinja,
     DireGuys,
     Outrun,
+    Aurora,
 }

@@ -60,7 +60,18 @@ internal sealed class PlayerWindow : Window
     private NinjaView? _ninja;
     private DireView? _dire;
     private OutrunView? _outrun;
+    private AuroraView? _aurora;
     private Grid _spectrumHost = null!;
+
+    /// <summary>The meter's own button, in its top right corner: the meter full screen, and back.</summary>
+    private readonly TransportButton _meterFull = new(TransportGlyph.FullScreen) { Quiet = true };
+
+    /// <summary>The window's layout, hidden while a meter is full screen, and what the meter fills then.</summary>
+    private DockPanel _layout = null!;
+    private readonly Panel _fullHost = new() { IsVisible = false, Background = SidPlayerPalette.Brush(SidPlayerPalette.Background) };
+
+    /// <summary>While a meter is full screen: where it was in the layout, and how the window was.</summary>
+    private (int Index, Thickness Margin, double Height, WindowState State)? _fullFrom;
     private VoiceScopeView[] _scopes = [];
     private readonly Grid _scopeRow = new() { Height = 110, Margin = new Thickness(18, 6, 18, 4) };
     private readonly TransportButton _previous = new(TransportGlyph.Previous);
@@ -125,6 +136,7 @@ internal sealed class PlayerWindow : Window
     private readonly MenuItem _ninjaMeter = new() { Header = "Last Ninja" };
     private readonly MenuItem _direMeter = new() { Header = "Dire Guys" };
     private readonly MenuItem _outrunMeter = new() { Header = "Outrun" };
+    private readonly MenuItem _auroraMeter = new() { Header = "Aurora" };
     private readonly MenuItem _tuneChip = new() { Header = "As each tune asks" };
     private readonly MenuItem _chip6581 = new() { Header = "MOS 6581" };
     private readonly MenuItem _chip8580 = new() { Header = "MOS 8580" };
@@ -310,7 +322,8 @@ internal sealed class PlayerWindow : Window
         };
         _strip.ShowRequested += () => ShowPlaylists(true);
         // The dust over everything, taking no clicks.
-        Content = new Panel { Children = { BuildLayout(), _dust } };
+        _layout = BuildLayout();
+        Content = new Panel { Children = { _layout, _fullHost, _dust } };
         ShowFontSize();
         ShowPlaylists(_settings.ShowPlaylists ?? true, remember: false);
 
@@ -346,7 +359,12 @@ internal sealed class PlayerWindow : Window
         {
             if (e.Source is TextBox || _strip.WantsKey(e.Key, e.KeyModifiers))
                 return;
-            if (e.Key == Key.F && e.KeyModifiers == KeyModifiers.None)
+            if (e.Key == Key.Escape && _fullFrom is not null)
+            {
+                ToggleMeterFullScreen();
+                e.Handled = true;
+            }
+            else if (e.Key == Key.F && e.KeyModifiers == KeyModifiers.None)
             {
                 FastForward(true);
                 e.Handled = true;
@@ -478,7 +496,7 @@ internal sealed class PlayerWindow : Window
         Close();
     }
 
-    private Control BuildLayout()
+    private DockPanel BuildLayout()
     {
         _title.Foreground = SidPlayerPalette.Brush(SidPlayerPalette.Title);
         _details.Foreground = SidPlayerPalette.Brush(SidPlayerPalette.Subtitle);
@@ -631,6 +649,13 @@ internal sealed class PlayerWindow : Window
         spectrumHost.Children.Add(_landscape);
         spectrumHost.Children.Add(_empty);
         spectrumHost.Children.Add(_wordsView);
+        // Last, so the meters made later go under it.
+        _meterFull.HorizontalAlignment = HorizontalAlignment.Right;
+        _meterFull.VerticalAlignment = VerticalAlignment.Top;
+        _meterFull.Margin = new Thickness(0, 2, 2, 0);
+        _meterFull.Click += ToggleMeterFullScreen;
+        ToolTip.SetTip(_meterFull, "Full screen - Esc leaves it");
+        spectrumHost.Children.Add(_meterFull);
         _spectrumHost = spectrumHost;
         _creditsView.Folded = _settings.CreditsFolded;
         _creditsView.FoldedChanged += folded =>
@@ -640,7 +665,7 @@ internal sealed class PlayerWindow : Window
         };
         spectrumHost.PointerPressed += (_, e) =>
         {
-            if (e.GetCurrentPoint(spectrumHost).Properties.IsLeftButtonPressed)
+            if (e.Source != _meterFull && e.GetCurrentPoint(spectrumHost).Properties.IsLeftButtonPressed)
                 ChooseMeter((MeterKind)(((int)_settings.Meter + 1) % Enum.GetValues<MeterKind>().Length));
         };
         ShowMeter();
@@ -846,7 +871,7 @@ internal sealed class PlayerWindow : Window
         archives.Click += (_, _) => _ = ShowArchivesAsync();
 
         var meter = new MenuItem { Header = "Meter" };
-        foreach (var (item, kind) in new[] { (_spectrumMeter, MeterKind.Spectrum), (_landscapeMeter, MeterKind.Landscape), (_neonMeter, MeterKind.Neon), (_ninjaMeter, MeterKind.LastNinja), (_direMeter, MeterKind.DireGuys), (_outrunMeter, MeterKind.Outrun) })
+        foreach (var (item, kind) in new[] { (_spectrumMeter, MeterKind.Spectrum), (_landscapeMeter, MeterKind.Landscape), (_neonMeter, MeterKind.Neon), (_ninjaMeter, MeterKind.LastNinja), (_direMeter, MeterKind.DireGuys), (_outrunMeter, MeterKind.Outrun), (_auroraMeter, MeterKind.Aurora) })
         {
             item.ToggleType = MenuItemToggleType.Radio;
             item.GroupName = "Meter";
@@ -1253,11 +1278,14 @@ internal sealed class PlayerWindow : Window
             _dire ??= AddMeter(new DireView());
         else if (meter == MeterKind.Outrun)
             _outrun ??= AddMeter(new OutrunView());
+        else if (meter == MeterKind.Aurora)
+            _aurora ??= AddMeter(new AuroraView());
         _landscape.IsVisible = _landscapeMeter.IsChecked = meter == MeterKind.Landscape;
         _neonMeter.IsChecked = meter == MeterKind.Neon;
         _ninjaMeter.IsChecked = meter == MeterKind.LastNinja;
         _direMeter.IsChecked = meter == MeterKind.DireGuys;
         _outrunMeter.IsChecked = meter == MeterKind.Outrun;
+        _auroraMeter.IsChecked = meter == MeterKind.Aurora;
         if (_neon is not null)
             _neon.IsVisible = _neonMeter.IsChecked;
         if (_ninja is not null)
@@ -1266,7 +1294,40 @@ internal sealed class PlayerWindow : Window
             _dire.IsVisible = _direMeter.IsChecked;
         if (_outrun is not null)
             _outrun.IsVisible = _outrunMeter.IsChecked;
-        _spectrum.IsVisible = _spectrumMeter.IsChecked = meter is not (MeterKind.Landscape or MeterKind.Neon or MeterKind.LastNinja or MeterKind.DireGuys or MeterKind.Outrun);
+        if (_aurora is not null)
+            _aurora.IsVisible = _auroraMeter.IsChecked;
+        _spectrum.IsVisible = _spectrumMeter.IsChecked = meter is not (MeterKind.Landscape or MeterKind.Neon or MeterKind.LastNinja or MeterKind.DireGuys or MeterKind.Outrun or MeterKind.Aurora);
+    }
+
+    /// <summary>The meter full screen - the window's layout hidden, the meter filling the screen,
+    /// any meter, a click still going on to the next - or back where it was, the window as it was.</summary>
+    private void ToggleMeterFullScreen()
+    {
+        if (_fullFrom is { } from)
+        {
+            _fullHost.Children.Remove(_spectrumHost);
+            _fullHost.IsVisible = false;
+            _spectrumHost.Margin = from.Margin;
+            _spectrumHost.Height = from.Height;
+            _layout.Children.Insert(from.Index, _spectrumHost);
+            _layout.IsVisible = true;
+            _fullFrom = null;
+            WindowState = from.State;
+            _meterFull.Glyph = TransportGlyph.FullScreen;
+            ToolTip.SetTip(_meterFull, "Full screen - Esc leaves it");
+            return;
+        }
+        int index = _layout.Children.IndexOf(_spectrumHost);
+        _fullFrom = (index, _spectrumHost.Margin, _spectrumHost.Height, WindowState);
+        _layout.Children.RemoveAt(index);
+        _spectrumHost.Margin = default;
+        _spectrumHost.Height = double.NaN;
+        _fullHost.Children.Add(_spectrumHost);
+        _fullHost.IsVisible = true;
+        _layout.IsVisible = false;
+        WindowState = WindowState.FullScreen;
+        _meterFull.Glyph = TransportGlyph.LeaveFullScreen;
+        ToolTip.SetTip(_meterFull, "Leave full screen (Esc)");
     }
 
     /// <summary>A meter made the first time it is chosen, put under the empty window's text.</summary>
@@ -2087,7 +2148,8 @@ internal sealed class PlayerWindow : Window
         };
         PropertyChanged += (_, e) =>
         {
-            if (e.Property == WindowStateProperty && WindowState != WindowState.Minimized)
+            // A meter's full screen is not the window's own: the size it goes back to is kept.
+            if (e.Property == WindowStateProperty && WindowState != WindowState.Minimized && _fullFrom is null)
                 _maximized = WindowState is WindowState.Maximized or WindowState.FullScreen;
         };
         Opened += (_, _) => KeepOnScreen();
@@ -2476,6 +2538,7 @@ internal sealed class PlayerWindow : Window
         _ninja?.Clear();
         _dire?.Clear();
         _outrun?.Clear();
+        _aurora?.Clear();
         foreach (var scope in _scopes)
             scope.Clear();
         _piano.Clear();
@@ -3179,6 +3242,7 @@ internal sealed class PlayerWindow : Window
             _ninja?.Update(engine, at);
             _dire?.Update(engine, at);
             _outrun?.Update(_spectrum.Relative, at, _length?.Total.TotalSeconds);
+            _aurora?.Update(_spectrum.Relative, at);
             foreach (var scope in _scopes)
                 scope.Update(engine, at);
             _piano.Update(engine, at, _muted);
@@ -3300,6 +3364,7 @@ internal sealed class PlayerWindow : Window
             _ninja?.Clear();
             _dire?.Clear();
             _outrun?.Clear();
+            _aurora?.Clear();
             foreach (var scope in _scopes)
                 scope.Clear();
             _piano.Clear();

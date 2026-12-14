@@ -18,6 +18,8 @@ internal enum TransportGlyph
     Crossfade,
     Shuffle,
     Dj,
+    FullScreen,
+    LeaveFullScreen,
 }
 
 /// <summary>One transport control, drawn rather than imaged, so it is sharp at any scale.</summary>
@@ -335,6 +337,10 @@ internal sealed class TransportButton : Control, ICustomHitTest
             case TransportGlyph.Dj:
                 Face(context, colour, brush, box);
                 break;
+            case TransportGlyph.FullScreen:
+            case TransportGlyph.LeaveFullScreen:
+                Corners(context, colour, box, outward: _glyph == TransportGlyph.FullScreen);
+                break;
         }
 
         if (_lit && _badgeText is { } badge)
@@ -409,6 +415,29 @@ internal sealed class TransportButton : Control, ICustomHitTest
                 var c = Color.FromRgb((byte)((r * shade * fade) + (0x10 * (1 - fade))), (byte)((g * shade * fade) + (0x10 * (1 - fade))), (byte)((b * shade * fade) + (0x40 * (1 - fade))));
                 context.FillRectangle(new SolidColorBrush(c), new Rect(centre.X - radius, y + l - (lines / 2.0), radius * 2, 1));
             }
+        }
+    }
+
+    /// <summary>Four corners, as a player marks full screen: at the box's corners, opening inwards,
+    /// to go full screen; drawn in towards the middle, opening outwards, to leave it.</summary>
+    private static void Corners(DrawingContext context, Color colour, Rect box, bool outward)
+    {
+        var pen = new Pen(new SolidColorBrush(colour), Math.Max(1.4, box.Width * 0.11), lineCap: PenLineCap.Round, lineJoin: PenLineJoin.Round);
+        double arm = box.Width * 0.34;
+        foreach (var (corner, inX, inY) in new[] { (box.TopLeft, 1.0, 1.0), (box.TopRight, -1.0, 1.0), (box.BottomLeft, 1.0, -1.0), (box.BottomRight, -1.0, -1.0) })
+        {
+            // Leaving: the bend moved in from the corner, its arms reaching back out.
+            var bend = outward ? corner : new Point(corner.X + (inX * arm), corner.Y + (inY * arm));
+            double way = outward ? 1 : -1;
+            var geometry = new StreamGeometry();
+            using (var g = geometry.Open())
+            {
+                g.BeginFigure(new Point(bend.X + (way * inX * arm), bend.Y), false);
+                g.LineTo(bend);
+                g.LineTo(new Point(bend.X, bend.Y + (way * inY * arm)));
+                g.EndFigure(false);
+            }
+            context.DrawGeometry(null, pen, geometry);
         }
     }
 
