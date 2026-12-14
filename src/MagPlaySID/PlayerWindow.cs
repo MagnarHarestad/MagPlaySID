@@ -64,7 +64,7 @@ internal sealed class PlayerWindow : Window
     private static readonly (MeterKind Kind, string Name, Func<ShaderMeterView> Make)[] ShaderMeters =
     [
         (MeterKind.Aurora, "Aurora", () => new AuroraView()),
-        (MeterKind.Pixels, "Pixels", () => new PixelsView()),
+        (MeterKind.Pixels, "Liquid particles", () => new PixelsView()),
         (MeterKind.Particles, "Particles", () => new ParticlesView()),
         (MeterKind.Fluid, "Fluid", () => new FluidView()),
         (MeterKind.Molten, "Molten logo", () => new MoltenView()),
@@ -373,6 +373,13 @@ internal sealed class PlayerWindow : Window
             if (e.Key == Key.Escape && _fullFrom is not null)
             {
                 ToggleMeterFullScreen();
+                e.Handled = true;
+            }
+            else if (e.Key is Key.Up or Key.Down && e.KeyModifiers == KeyModifiers.None && _fullFrom is not null)
+            {
+                // Full screen, the arrows go through the meters: down to the next, up to the one before.
+                int count = Enum.GetValues<MeterKind>().Length;
+                ChooseMeter((MeterKind)(((int)_settings.Meter + (e.Key == Key.Down ? 1 : count - 1)) % count));
                 e.Handled = true;
             }
             else if (e.Key == Key.F && e.KeyModifiers == KeyModifiers.None)

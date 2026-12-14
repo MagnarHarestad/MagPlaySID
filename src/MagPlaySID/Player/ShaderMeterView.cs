@@ -172,6 +172,7 @@ internal abstract class ShaderMeterView : Control, ICustomHitTest
     {
         if (DrawSelf(canvas, gpu, width, height, look))
             return;
+        Prepare(look, width, height);
         if (gpu is null || Effect is not { } effect)
         {
             Fallback(canvas, width, height, look);
@@ -213,6 +214,12 @@ internal abstract class ShaderMeterView : Control, ICustomHitTest
     {
         var c = SidPlayerPalette.VoiceColour(voice);
         return [c.R / 255f, c.G / 255f, c.B / 255f];
+    }
+
+    /// <summary>Before each picture, on the render thread: for a meter that moves things of its own
+    /// - worked out here, handed to its shader in <see cref="AddInputs"/>.</summary>
+    protected virtual void Prepare(Look look, float width, float height)
+    {
     }
 
     /// <summary>For a meter that draws its own way, not by one shader over the whole picture: true

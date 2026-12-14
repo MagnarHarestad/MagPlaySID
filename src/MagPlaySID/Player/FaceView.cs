@@ -32,6 +32,12 @@ internal sealed class FaceView : ShaderMeterView
     private double _drift;
     private float _headYaw, _headPitch, _headRoll;
     private Vector3 _wind = new(0, 0.6f, 0);
+    private Vector3 _pose, _poseVelocity, _poseTarget;
+    private double _nextPose;
+    private float _lastPoseBeat;
+
+    // --- her hair's swing: trailing her head's turns, past and back, as heavy hair does ---
+    private Vector3 _swing, _swingVelocity, _lastPoseVelocity;
 
     // --- the camera: extent seen (log), focus x y z, yaw, pitch, side; each eased in two steps ---
     private readonly float[] _camera = new float[7], _cameraMid = new float[7], _cameraTarget = new float[7];
@@ -52,10 +58,64 @@ internal sealed class FaceView : ShaderMeterView
     {
         canvas.DrawColor(SKColors.Black);
         if (Figure.Shared.Value is not { } figure)
+        {
+            Say(canvas, "The face could not be read: " + (Figure.Failure ?? "no Face.face.bin.gz in the program"));
             return true;
-        Think(look, height);
-        Paint(canvas, figure, width, height, look, gpu is null ? 3 : height < 400 ? 2 : 1);
+        }
+        try
+        {
+            Think(look, height);
+            // Something gone wrong in her motion - a NaN would leave her black for good: started afresh.
+            if (!float.IsFinite(_headYaw) || !float.IsFinite(_camera[0]) || !float.IsFinite(_wind.X) || !float.IsFinite(_smile))
+            {
+                Restart();
+                Think(look, height);
+            }
+            Paint(canvas, figure, width, height, look, gpu is null ? 3 : height < 400 ? 2 : 1);
+        }
+        catch (Exception ex)
+        {
+            // Said on the meter, and written down once, rather than a black meter and no word why.
+            Say(canvas, "The face meter failed: " + ex.GetType().Name + ": " + ex.Message);
+            if (!_told)
+            {
+                _told = true;
+                try
+                {
+                    File.WriteAllText(Path.Combine(Settings.Folder, "face-meter-error.txt"), $"MagPlaySID {UpdateCheck.Describe(UpdateCheck.Current)}, {System.Runtime.InteropServices.RuntimeInformation.OSDescription}, graphics card: {gpu is not null}\n{ex}");
+                }
+                catch (Exception)
+                {
+                }
+            }
+        }
         return true;
+    }
+
+    private bool _told;
+
+    private static void Say(SKCanvas canvas, string text)
+    {
+        using var paint = new SKPaint { Color = new SKColor(0xE0, 0x70, 0x70), TextSize = 13, IsAntialias = true };
+        canvas.DrawText(text.Length > 160 ? text[..160] : text, 10, 20, paint);
+    }
+
+    /// <summary>Her motion back as at the start.</summary>
+    private void Restart()
+    {
+        _time = double.NaN;
+        _energyFast = _energySlow = _energyLong = _bright = _brightLong = _bassSlow = _highSlow = _lively = _lastBeat = 0;
+        _smile = _brow = _jaw = _nod = 0;
+        _gaze = _gazeTarget = Vector2.Zero;
+        _drift = 0;
+        _headYaw = _headPitch = _headRoll = 0;
+        _wind = new(0, 0.6f, 0);
+        _pose = _poseVelocity = _poseTarget = Vector3.Zero;
+        _nextPose = 0;
+        _swing = _swingVelocity = _lastPoseVelocity = Vector3.Zero;
+        Array.Clear(_camera);
+        Array.Clear(_cameraMid);
+        Array.Clear(_cameraTarget);
     }
 
     private static void Approach(ref float value, float wanted, float seconds, float dt) =>
@@ -75,6 +135,7 @@ internal sealed class FaceView : ShaderMeterView
         if (fresh)
         {
             _beats.Clear();
+            _nextPose = t + 2;
             _nextBlink = t + 1.5;
             _nextSaccade = t;
             _shotAt = t;
@@ -123,16 +184,52 @@ internal sealed class FaceView : ShaderMeterView
         }
         _gaze += (_gazeTarget - _gaze) * (1 - MathF.Exp(-dt / 0.035f));
 
-        // Drifting from side to side, her head turned the way she goes, the wind against her.
-        _drift += dt * (0.055 + (0.07 * _energySlow)) * 2 * Math.PI;
+        // Drifting slowly from side to side, the wind against her.
+        _drift += dt * (0.03 + (0.04 * _energySlow)) * 2 * Math.PI;
         float going = MathF.Cos((float)_drift);
         float ft = (float)t;
-        _headYaw = (0.33f * going) + (0.06f * MathF.Sin(ft * 0.9f) * (0.3f + look.Mid)) + (0.22f * _gaze.X);
-        _headPitch = (0.07f * _nod) + (0.035f * MathF.Sin(ft * 0.61f)) - (0.12f * _gaze.Y) - (0.03f * _brow);
-        _headRoll = (0.07f * MathF.Sin((ft * 0.45f) + 1) * (0.4f + look.Mid)) - (0.05f * going);
-        float gust = 0.7f + (1.0f * look.Bass) + (0.7f * look.Beat) + (0.25f * MathF.Sin(ft * 1.7f));
-        var wind = new Vector3((-going * gust) + (0.3f * MathF.Sin((ft * 0.31f) + 2)), 0.55f + (0.25f * MathF.Sin(ft * 0.23f)), (0.3f * look.Bass) + (0.25f * look.Beat));
-        _wind += (wind - _wind) * (1 - MathF.Exp(-dt / 0.25f));
+
+        // Her head goes from pose to pose as a person's does: eased there by a spring, a little past
+        // and back - bowed and slow when the music is calm or dark, turning and tossing when it is lively.
+        bool beatNow = look.Beat > 0.95f && _lastPoseBeat <= 0.95f;
+        _lastPoseBeat = look.Beat;
+        if (t >= _nextPose || (beatNow && _energySlow > 0.45f && _random.NextDouble() < 0.12))
+        {
+            _poseTarget = ChoosePose(dark);
+            _nextPose = t + (Random(2.4f, 6.5f) * (1.25f - (0.6f * _energySlow)));
+        }
+        if (beatNow)
+            _poseVelocity.Y += 0.22f * (0.25f + energy);       // a nod, given as a push: she follows it through
+        float stiffness = 1.5f + (1.9f * _energySlow);
+        for (float left = dt; left > 1e-5f; left -= 1 / 120f)
+        {
+            float h = Math.Min(left, 1 / 120f);
+            var aim = _poseTarget + new Vector3(0.12f * going, 0, -0.04f * going);
+            var pull = (stiffness * stiffness * (aim - _pose)) - (2 * 0.72f * stiffness * _poseVelocity);
+            _poseVelocity += pull * h;
+            _pose += _poseVelocity * h;
+        }
+        _headYaw = _pose.X + (0.2f * _gaze.X);
+        _headPitch = _pose.Y - (0.1f * _gaze.Y) - (0.03f * _brow);
+        _headRoll = _pose.Z;
+
+        float gust = 0.35f + (0.8f * look.Bass) + (0.6f * look.Beat) + (0.2f * MathF.Sin(ft * 1.3f));
+        var wind = new Vector3((-going * gust) + (0.25f * MathF.Sin((ft * 0.31f) + 2)), 0.35f + (0.2f * MathF.Sin(ft * 0.23f)), (0.2f * look.Bass) + (0.2f * look.Beat));
+        _wind += (wind - _wind) * (1 - MathF.Exp(-dt / 0.4f));
+
+        // The hair trails her head: a turn throws it the other way, then it swings back and settles.
+        var turned = _poseVelocity - _lastPoseVelocity;
+        _lastPoseVelocity = _poseVelocity;
+        // yaw turns her face to +x: the hair is thrown to -x; a nod down throws it forward-up, a toss back.
+        _swingVelocity += new Vector3(-turned.X * 1.1f, turned.Y * 0.5f, MathF.Abs(turned.X) * 0.3f);
+        for (float left = dt; left > 1e-5f; left -= 1 / 120f)
+        {
+            float h = Math.Min(left, 1 / 120f);
+            const float swingStiffness = 4.2f;
+            _swingVelocity += ((-swingStiffness * swingStiffness * _swing) - (2 * 0.35f * swingStiffness * _swingVelocity)) * h;
+            _swing += _swingVelocity * h;
+        }
+        _swing = Vector3.Clamp(_swing, new Vector3(-1.2f), new Vector3(1.2f));
 
         // A new shot when the music's mood turns, else now and then; the camera eases there slowly.
         float turn = MathF.Abs(_energySlow - _energyLong) + (0.7f * MathF.Abs(_bright - _brightLong));
@@ -149,6 +246,26 @@ internal sealed class FaceView : ShaderMeterView
             Approach(ref _cameraMid[i], _cameraTarget[i], slow, dt);
             Approach(ref _camera[i], _cameraMid[i], slow, dt);
         }
+    }
+
+    /// <summary>Where her head goes next: yaw, pitch (down), roll.</summary>
+    private Vector3 ChoosePose(float dark)
+    {
+        float calm = 1 - Math.Clamp(_energySlow * 1.6f, 0, 1);
+        float side = _random.NextDouble() < 0.5 ? -1 : 1;
+        float[] weights = [2, 2, 1 + (2 * calm) + (2 * dark), 0.3f + (2.5f * (1 - calm)), 1.2f];
+        float pick = Random(0, weights.Sum());
+        int kind = 0;
+        while (kind < weights.Length - 1 && pick > weights[kind])
+            pick -= weights[kind++];
+        return kind switch
+        {
+            0 => new(Random(-0.12f, 0.12f), Random(-0.04f, 0.06f), Random(-0.06f, 0.06f)),             // at you
+            1 => new(side * Random(0.3f, 0.55f), Random(-0.05f, 0.1f), side * Random(0, 0.1f)),        // turned away
+            2 => new(Random(-0.3f, 0.3f), Random(0.25f, 0.45f), Random(-0.15f, 0.15f)),                 // bowed
+            3 => new(Random(-0.25f, 0.25f), Random(-0.3f, -0.15f), Random(-0.12f, 0.12f)),              // thrown back
+            _ => new(Random(-0.2f, 0.2f), Random(0, 0.1f), side * Random(0.14f, 0.24f)),                // tilted
+        };
     }
 
     private void ChooseShot(float height, int shot, bool jump)
@@ -549,39 +666,46 @@ internal sealed class FaceView : ShaderMeterView
         var headCentre = _headCentre;
         var radii = new Vector3(0.084f, 0.104f, 0.104f);
         var hidden = radii * 0.93f;
-        var shoulders = new Vector3(0, -0.01f, 1.29f);
-        var shoulderRadii = new Vector3(0.2f, 0.12f, 0.13f);
         float strength = _wind.Length();
-        var down = new Vector3(_wind.X * 1.5f, _wind.Y, _wind.Z - 0.85f);
+        // Its weight first; the wind and her head's swing on it.
+        var pull = new Vector3((_wind.X * 0.75f) + _swing.X, (_wind.Y * 0.5f) + _swing.Y, (_wind.Z * 0.5f) - 1.5f + _swing.Z);
         float time = _now;
-        float flow = 1.9f + (1.2f * strength);
+        float flow = 1.3f + (0.8f * strength);
+        float ripple = 0.25f + (0.55f * strength);
+        var back = Apply(_head, Vector3.UnitY);
         var roots = figure.Roots;
         for (int s = from; s < to; s += _stride)
         {
-            var pos = _neck + Apply(_head, roots[s] - _neck);
+            var root = _neck + Apply(_head, roots[s] - _neck);
+            // Hair lies along the scalp from its root: away from the crown and down, never forward
+            // over her face - from the hairline back and to the sides, as combed.
             var n = Apply(_head, figure.RootNormals[s]);
-            var dir = Vector3.Normalize(n + new Vector3(0, 0.2f, -0.15f));
+            var away = root - headCentre;
+            away.Z = 0;
+            away += back * (0.45f - (Math.Min(0, Vector3.Dot(away, back)) * 1.2f));
+            away = away.LengthSquared() > 1e-8f ? Vector3.Normalize(away) : back;
+            var fall = (away * 0.55f) + new Vector3(0, 0.25f, -1);
+            fall -= n * Vector3.Dot(fall, n);
+            var dir = Vector3.Normalize((fall.LengthSquared() > 1e-6f ? Vector3.Normalize(fall) : away) + (n * 0.12f));
             float step = figure.Lengths[s] / Nodes;
             var (c1, c2, c3) = figure.Phases[s];
             float sparkle = figure.Sparkle[s];
-            bool was = Project(pos, out float lastX, out float lastY, out _);
+            var pos = root;
+            bool shown = Project(pos, out float lastX, out float lastY, out _);
             for (int k = 1; k <= Nodes; k++)
             {
                 float t = (float)k / Nodes;
-                float wave = t * (0.45f + (0.7f * strength));
-                var noise = new Vector3(
-                    MathF.Sin((t * 5.1f) - (time * flow) + c1),
-                    0.6f * MathF.Sin((t * 4.3f) - (time * flow * 0.83f) + c2),
-                    MathF.Sin((t * 3.7f) - (time * flow * 0.7f) + c3)) * wave;
-                var force = (down * (0.25f + (1.1f * t))) + noise;
-                dir = Vector3.Normalize(dir + (force * 0.24f));
-                pos += dir * step;
-                pos = Outside(pos, headCentre, radii);
-                if (pos.Z < 1.45f)
-                    pos = Outside(pos, shoulders, shoulderRadii);
+                // Waves running down it, alike in a lock, slower and smaller near the root.
+                var wave = new Vector3(
+                    MathF.Sin((t * 4.6f) - (time * flow) + c1),
+                    0.6f * MathF.Sin((t * 3.8f) - (time * flow * 0.83f) + c2),
+                    0.5f * MathF.Sin((t * 3.1f) - (time * flow * 0.7f) + c3)) * (ripple * t);
+                var force = (pull * (0.2f + (1.2f * t))) + wave;
+                dir = Vector3.Normalize(dir + (force * 0.2f));
+                pos = Body(Outside(pos + (dir * step), headCentre, radii));
                 bool on = Project(pos, out float x, out float y, out float scale);
-                bool drawn = was && on && !Behind(pos, headCentre, hidden);   // not behind her head
-                was = on;
+                bool drawn = shown && on && !Behind(pos, headCentre, hidden);   // not behind her head
+                shown = on;
                 if (drawn)
                 {
                     var outward = Vector3.Normalize(pos - headCentre);
@@ -594,6 +718,21 @@ internal sealed class FaceView : ShaderMeterView
                 lastY = y;
             }
         }
+    }
+
+    /// <summary>A point of hair pushed out of her neck and body: the neck a cylinder, the body below
+    /// it widening into sloping shoulders, so hair slides off them and falls down her back and front.</summary>
+    private static Vector3 Body(Vector3 p)
+    {
+        if (p.Z > 1.5f)
+            return p;
+        float ramp = Math.Clamp((1.41f - p.Z) / 0.11f, 0, 1);
+        float rx = Math.Max(0.06f, 0.175f * ramp), ry = Math.Max(0.06f, 0.11f * ramp);
+        float dx = p.X / rx, dy = (p.Y + 0.01f) / ry;
+        float l = MathF.Sqrt((dx * dx) + (dy * dy));
+        if (l >= 1 || l < 1e-5f)
+            return p;
+        return new Vector3(dx / l * rx, (dy / l * ry) - 0.01f, p.Z);
     }
 
     /// <summary>A point pushed out of an ellipsoid onto its surface.</summary>
@@ -651,6 +790,9 @@ internal sealed class FaceView : ShaderMeterView
     private sealed class Figure
     {
         public static readonly Lazy<Figure?> Shared = new(Load);
+
+        /// <summary>Why the figure could not be read, if it could not.</summary>
+        public static string? Failure;
 
         public Vector3 Neck, Jaw;
         public readonly Vector3[] Eyes = new Vector3[2];
@@ -720,7 +862,7 @@ internal sealed class FaceView : ShaderMeterView
             }
             catch (Exception e)
             {
-                System.Diagnostics.Debug.WriteLine("Face: " + e);
+                Failure = e.GetType().Name + ": " + e.Message;
                 return null;
             }
         }

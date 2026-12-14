@@ -1,39 +1,157 @@
+using System.Numerics;
 using SkiaSharp;
 
 namespace MagPlaySid.Player;
 
 /// <summary>
-/// The music in chunky pixels, as a C64 demo screen: a plasma in a C64-like palette moving behind,
-/// the spectrum standing up in front of it as bars of blocks - green, yellow, orange, red as they
-/// rise - every block edged in black, and a raster bar falling down the screen on each beat.
-/// The bass drives the plasma, the middle brightens it. Without a graphics card it is the bars alone.
+/// Liquid particles: glossy deep-blue drops of liquid in a dark room - a box seen from its open end -
+/// running together where they touch. Quiet, they gather into one wobbling mass; the bass and the
+/// beats burst them apart to fill the room, and they swirl, bounce off its walls and gather again.
+/// Each drop swells with its band of the spectrum. The drops move here, on the processor, a little
+/// each picture; the graphics card draws them, by marching each pixel's ray into the room.
+/// Without a graphics card the drops are drawn as plain glowing circles.
 /// </summary>
 internal sealed class PixelsView : ShaderMeterView
 {
+    private const int Drops = 16;
     private static readonly SKRuntimeEffect? Shader = Compile(Source);
 
     protected override SKRuntimeEffect? Effect => Shader;
 
-    /// <summary>Without the graphics card: the bars of blocks on black, drawn as rectangles.</summary>
+    /// <summary>Marching rays is the heaviest of the meters: made at a little over half size, the
+    /// drops are smooth anyway.</summary>
+    protected override float Detail => 0.6f;
+
+    private readonly Vector3[] _at = new Vector3[Drops], _speed = new Vector3[Drops];
+    private readonly float[] _size = new float[Drops], _band = new float[Drops];
+    private readonly float[] _drops = new float[Drops * 4];
+    private readonly Random _random = new(3);
+    private double _time = double.NaN;
+    private float _lastBeat, _gather = 1, _aspect = 16 / 9f;
+    private Vector3 _centre;
+
+    // The room: the camera at z -3 looking in; walls at x ±Wide, y ±High, the back at z Back.
+    private const float High = 1.15f, Back = 1.5f, Near = -0.7f;
+    private float Wide => High * Math.Clamp(_aspect, 0.6f, 3.5f);
+
+    public PixelsView()
+    {
+        for (int i = 0; i < Drops; i++)
+        {
+            _size[i] = 0.2f + (0.22f * (float)_random.NextDouble());
+            _band[i] = i % 8;
+            _at[i] = new Vector3(Random(-0.4f, 0.4f), Random(-0.3f, 0.3f), Random(-0.3f, 0.5f));
+        }
+    }
+
+    private float Random(float from, float to) => from + ((to - from) * (float)_random.NextDouble());
+
+    protected override void Prepare(Look look, float width, float height)
+    {
+        _aspect = width / Math.Max(1, height);
+        double t = look.Time;
+        float dt = double.IsNaN(_time) || t < _time - 0.5 ? 0 : (float)Math.Clamp(t - _time, 0, 0.05);
+        _time = t;
+        float energy = (look.Bass + look.Mid + look.High) / 3;
+
+        // A beat bursts them: each drop thrown out from the middle of the mass.
+        if (look.Beat > _lastBeat + 0.3f)
+        {
+            float burst = (0.6f + (2.4f * look.Bass)) * (0.5f + look.Beat);
+            for (int i = 0; i < Drops; i++)
+            {
+                var from = _at[i] - _centre;
+                var away = from.LengthSquared() > 1e-4f ? Vector3.Normalize(from) : Vector3.Normalize(new Vector3(Random(-1, 1), Random(-1, 1), Random(-1, 1)));
+                _speed[i] += (away + new Vector3(Random(-0.4f, 0.4f), Random(-0.4f, 0.4f), Random(-0.4f, 0.4f))) * burst * Random(0.6f, 1.3f);
+            }
+            _gather = 0;
+        }
+        _lastBeat = look.Beat;
+        // Coming together again after a burst, the slower the louder the music.
+        _gather += dt * (0.5f - (0.35f * energy));
+        _gather = Math.Clamp(_gather, 0, 1);
+
+        // The mass's middle wanders about the room.
+        float ft = (float)t;
+        _centre = new Vector3(0.45f * Wide * MathF.Sin(ft * 0.21f), 0.35f * High * MathF.Sin((ft * 0.33f) + 1), 0.4f * MathF.Sin(ft * 0.17f));
+        float pull = 1.2f + (5f * _gather);
+        float wide = Wide;
+        for (int step = 0; step < 4 && dt > 0; step++)
+        {
+            float h = dt / 4;
+            for (int i = 0; i < Drops; i++)
+            {
+                var p = _at[i];
+                var toward = _centre - p;
+                // Together, a swirl about the middle, a little lift and fall: and the air holding them back.
+                var swirl = new Vector3(-toward.Z, 0.3f * MathF.Sin((ft * 0.8f) + i), toward.X) * (0.6f + (1.4f * look.Mid));
+                var force = (toward * pull) + swirl - (_speed[i] * (0.9f + (1.2f * _gather)));
+                // Drops push one another apart where they would sink into each other.
+                for (int j = 0; j < Drops; j++)
+                {
+                    if (j == i)
+                        continue;
+                    var d = p - _at[j];
+                    float l = d.Length(), touch = (_size[i] + _size[j]) * 0.75f;
+                    if (l < touch && l > 1e-4f)
+                        force += d / l * (touch - l) * 6f;
+                }
+                _speed[i] += force * h;
+                p += _speed[i] * h;
+                // Off the walls, with a little of the speed lost.
+                float r = _size[i];
+                Bounce(ref p.X, ref _speed[i].X, -wide + r, wide - r);
+                Bounce(ref p.Y, ref _speed[i].Y, -High + r, High - r);
+                Bounce(ref p.Z, ref _speed[i].Z, Near + r, Back - r);
+                _at[i] = p;
+            }
+        }
+        for (int i = 0; i < Drops; i++)
+        {
+            float band = look.Bands[(int)_band[i]];
+            _drops[(i * 4) + 0] = _at[i].X;
+            _drops[(i * 4) + 1] = _at[i].Y;
+            _drops[(i * 4) + 2] = _at[i].Z;
+            _drops[(i * 4) + 3] = _size[i] * (0.85f + (0.35f * band));
+        }
+    }
+
+    private static void Bounce(ref float at, ref float speed, float low, float high)
+    {
+        if (at < low)
+        {
+            at = low;
+            speed = Math.Abs(speed) * 0.6f;
+        }
+        else if (at > high)
+        {
+            at = high;
+            speed = -Math.Abs(speed) * 0.6f;
+        }
+    }
+
+    protected override void AddInputs(GRContext gpu, SKRuntimeEffectUniforms uniforms, SKRuntimeEffectChildren children)
+    {
+        if (uniforms.Contains("drops"))
+            uniforms["drops"] = _drops;
+        if (uniforms.Contains("room"))
+            uniforms["room"] = new[] { Wide, High, Back };
+    }
+
+    /// <summary>Without the graphics card: each drop a soft blue circle, nearer ones larger.</summary>
     protected override void Fallback(SKCanvas canvas, float width, float height, Look look)
     {
-        canvas.DrawColor(new SKColor(0x10, 0x0C, 0x40));
-        int rows = Math.Clamp((int)(height / 8), 12, 40);
-        float cell = height / rows;
-        int columns = (int)Math.Ceiling(width / cell);
-        using var block = new SKPaint();
-        for (int x = 0; x < columns; x++)
+        canvas.DrawColor(new SKColor(0x04, 0x05, 0x08));
+        using var paint = new SKPaint { IsAntialias = true };
+        for (int i = 0; i < Drops; i++)
         {
-            float u = columns > 1 ? x * 7f / (columns - 1) : 0;
-            int i = Math.Min(6, (int)u);
-            float level = look.Bands[i] + ((look.Bands[i + 1] - look.Bands[i]) * (u - i));
-            int lit = (int)(level * rows * 0.9f);
-            for (int y = 0; y < lit; y++)
-            {
-                float rise = y / (float)rows;
-                block.Color = rise < 0.45f ? new SKColor(0x9A, 0xE2, 0x9B) : rise < 0.65f ? new SKColor(0xED, 0xF1, 0x71) : rise < 0.8f ? new SKColor(0xC1, 0x81, 0x46) : new SKColor(0xC4, 0x6C, 0x71);
-                canvas.DrawRect((x * cell) + 1, height - ((y + 1) * cell) + 1, cell - 2, cell - 2, block);
-            }
+            float depth = _drops[(i * 4) + 2] + 3;
+            float scale = 1.9f / depth * height / 2;
+            float x = (width / 2) + (_drops[i * 4] * scale), y = (height / 2) - (_drops[(i * 4) + 1] * scale), r = _drops[(i * 4) + 3] * scale;
+            using var shade = SKShader.CreateRadialGradient(new SKPoint(x - (r * 0.3f), y - (r * 0.3f)), r * 1.3f,
+                [new SKColor(0x9C, 0xD4, 0xFF), new SKColor(0x10, 0x4C, 0xB8), new SKColor(0x03, 0x10, 0x38)], [0, 0.35f, 1], SKShaderTileMode.Clamp);
+            paint.Shader = shade;
+            canvas.DrawCircle(x, y, r, paint);
         }
     }
 
@@ -41,85 +159,94 @@ internal sealed class PixelsView : ShaderMeterView
     private const string Source = """
         uniform float2 resolution;
         uniform float time;
-        uniform float travel;
         uniform float bass;
-        uniform float mid;
+        uniform float high;
         uniform float beat;
-        uniform float4 lowBands;
-        uniform float4 highBands;
+        uniform float4 drops[16];
+        uniform float3 room;
 
-        float bandAt(float i) {
-            if (i < 0.5) return lowBands.x;
-            if (i < 1.5) return lowBands.y;
-            if (i < 2.5) return lowBands.z;
-            if (i < 3.5) return lowBands.w;
-            if (i < 4.5) return highBands.x;
-            if (i < 5.5) return highBands.y;
-            if (i < 6.5) return highBands.z;
-            return highBands.w;
+        float3 mirror(float3 i, float3 n) { return i - 2.0 * dot(n, i) * n; }
+
+        // Two drops run together where they meet, as liquid does.
+        float blend(float a, float b, float k) {
+            float h = clamp(0.5 + 0.5 * (b - a) / k, 0.0, 1.0);
+            return mix(b, a, h) - k * h * (1.0 - h);
         }
 
-        // The spectrum at 0-1 across, between its eight bands.
-        float band(float u) {
-            float x = clamp(u, 0.0, 1.0) * 7.0;
-            float i = floor(x);
-            return mix(bandAt(i), bandAt(min(i + 1.0, 7.0)), x - i);
+        float liquid(float3 p) {
+            float d = 10.0;
+            for (int i = 0; i < 16; i++) {
+                d = blend(d, length(p - drops[i].xyz) - drops[i].w, 0.32);
+            }
+            return d;
         }
 
-        // A round of C64-like colours, dark to light and back, so it has no seam: black, blue,
-        // purple, light blue, cyan, light blue, purple, blue.
-        float3 palette(float v) {
-            float i = floor(fract(v) * 8.0);
-            if (i < 0.5) return float3(0.0, 0.0, 0.0);
-            if (i < 1.5) return float3(0.21, 0.16, 0.47);
-            if (i < 2.5) return float3(0.44, 0.24, 0.53);
-            if (i < 3.5) return float3(0.42, 0.37, 0.71);
-            if (i < 4.5) return float3(0.44, 0.64, 0.70);
-            if (i < 5.5) return float3(0.42, 0.37, 0.71);
-            if (i < 6.5) return float3(0.44, 0.24, 0.53);
-            return float3(0.21, 0.16, 0.47);
+        // Where a ray from inside the room meets its walls; and the wall's own shade there.
+        float wallAt(float3 ro, float3 rd) {
+            float t = 100.0;
+            if (rd.x > 0.0) { t = min(t, (room.x - ro.x) / rd.x); } else if (rd.x < 0.0) { t = min(t, (-room.x - ro.x) / rd.x); }
+            if (rd.y > 0.0) { t = min(t, (room.y - ro.y) / rd.y); } else if (rd.y < 0.0) { t = min(t, (-room.y - ro.y) / rd.y); }
+            if (rd.z > 0.0) { t = min(t, (room.z - ro.z) / rd.z); }
+            return t;
+        }
+
+        float3 wallShade(float3 p) {
+            // Pale near the opening, dark deep in the room; darker still where the drops shadow it.
+            float deep = clamp((p.z + 3.0) / 4.5, 0.0, 1.0);
+            float light = mix(0.78, 0.025, pow(deep, 0.55));
+            float shadow = 0.0;
+            for (int i = 0; i < 16; i++) {
+                float3 d = p - drops[i].xyz;
+                shadow += drops[i].w * drops[i].w / (dot(d, d) + 0.05);
+            }
+            light *= 1.0 - 0.55 * clamp(shadow * 0.5, 0.0, 1.0);
+            // The corners a touch darker, as in a real box.
+            float2 edge = abs(p.xy) / room.xy;
+            light *= 0.75 + 0.25 * (1.0 - max(edge.x, edge.y) * max(edge.x, edge.y) * 0.4);
+            return float3(light * 0.92, light * 0.95, light);
         }
 
         half4 main(float2 fragCoord) {
-            // Blocks about 8 pixels high in the strip, bigger full screen - always chunky.
-            float rows = floor(clamp(resolution.y / 8.0, 12.0, 40.0));
-            float cell = resolution.y / rows;
-            float2 id = floor(fragCoord / cell);
-            float columns = ceil(resolution.x / cell);
-            float2 uv = (id + 0.5) * cell / resolution.y;
-            float aspect = resolution.x / resolution.y;
+            float2 uv = (fragCoord - 0.5 * resolution) / (0.5 * resolution.y);
+            uv.y = -uv.y;
+            float3 ro = float3(0.0, 0.0, -3.0);
+            float3 rd = normalize(float3(uv, 1.9));
+            float far = wallAt(ro, rd);
 
-            // The plasma behind, one colour per block.
-            float t = travel * 1.4;
-            float2 centre = float2(0.5 * aspect + 0.4 * aspect * sin(t * 0.21), 0.5 + 0.35 * cos(t * 0.27));
-            float v = sin(uv.x * 5.0 + t) + sin(uv.y * 6.0 - t * 0.8) + sin((uv.x + uv.y) * 4.0 + t * 0.6)
-                    + sin(length(uv - centre) * 10.0 - t * 1.5);
-            float3 col = palette(v * 0.125 + 0.5 + time * 0.02) * (0.5 + 0.4 * mid);
-
-            // The bars in front, from the bottom up.
-            float up = rows - 1.0 - id.y;
-            float level = band(columns > 1.0 ? id.x / (columns - 1.0) : 0.0) * rows * 0.9;
-            if (up < level) {
-                float rise = up / (rows * 0.9);
-                col = rise < 0.35 ? float3(0.60, 0.89, 0.61)
-                    : rise < 0.55 ? float3(0.93, 0.95, 0.44)
-                    : rise < 0.75 ? float3(0.76, 0.51, 0.27)
-                    : float3(0.86, 0.36, 0.38);
+            float t = 1.2;
+            float hit = 0.0;
+            for (int i = 0; i < 56; i++) {
+                float d = liquid(ro + rd * t);
+                if (d < 0.0015 || t > far) { break; }
+                t += d * 0.9;
             }
+            if (t < far) { hit = 1.0; }
 
-            // A raster bar falling on the beat: three blocks deep, white in the middle.
-            float barRow = (1.0 - beat) * (rows + 3.0) - 2.0;
-            float off = abs(id.y - barRow);
-            if (beat > 0.0 && off < 1.5) {
-                float3 bar = off < 0.5 ? float3(1.0) : float3(0.42, 0.37, 0.71);
-                col = mix(col, bar, 0.75 * beat);
+            float3 col;
+            if (hit > 0.5) {
+                float3 p = ro + rd * t;
+                float e = 0.003;
+                float3 n = normalize(float3(
+                    liquid(p + float3(e, 0.0, 0.0)) - liquid(p - float3(e, 0.0, 0.0)),
+                    liquid(p + float3(0.0, e, 0.0)) - liquid(p - float3(0.0, e, 0.0)),
+                    liquid(p + float3(0.0, 0.0, e)) - liquid(p - float3(0.0, 0.0, e))));
+                float3 v = -rd;
+                float3 key = normalize(float3(-0.5, 0.8, -0.6));
+                float diffuse = max(dot(n, key), 0.0);
+                float facing = max(dot(n, v), 0.0);
+                float fresnel = 0.06 + 0.94 * pow(1.0 - facing, 4.0);
+                float3 r = mirror(rd, n);
+                float3 mirrored = wallShade(p + r * wallAt(p, r));
+                float spec = pow(max(dot(mirror(-key, n), v), 0.0), 70.0);
+                float spec2 = pow(max(dot(mirror(-normalize(float3(0.7, 0.3, -0.8)), n), v), 0.0), 30.0);
+                float3 deep = float3(0.01, 0.07, 0.32);
+                float3 glow = float3(0.05, 0.35, 0.95) * pow(1.0 - facing, 2.0) * (0.45 + 0.4 * high);
+                col = deep * (0.25 + 0.9 * diffuse) + glow + mirrored * fresnel * 0.9 + float3(1.0) * (spec * (1.3 + beat) + spec2 * 0.35);
+            } else {
+                col = wallShade(ro + rd * far);
             }
-
-            // Every block edged in black.
-            float2 inside = fragCoord - id * cell;
-            float edge = max(1.0, cell * 0.1);
-            if (inside.x < edge || inside.y < edge) col *= 0.15;
-            return half4(half3(col), 1.0);
+            col = col / (1.0 + col * 0.25);
+            return half4(half3(pow(col, float3(0.85))), 1.0);
         }
         """;
 }
