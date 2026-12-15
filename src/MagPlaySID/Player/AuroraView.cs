@@ -4,8 +4,9 @@ namespace MagPlaySid.Player;
 
 /// <summary>
 /// The music as northern lights over a treeline on a starry night: curtains of green light hanging
-/// in rays from a bright lower edge, violet high up, pink under the edge. The bass lifts and
-/// brightens them, the middle swings them, the treble sets their rays drifting, and a beat flares them.
+/// in rays from a bright lower edge, violet high up, pink under the edge - sheets in the sky, winding
+/// toward and away from us, waves running along them. The bass lifts and brightens them, the middle
+/// sets the waves going faster, the treble sets their rays drifting, and a beat flares them.
 /// Without a graphics card it is a night sky with a green glow low over the ground.
 /// </summary>
 internal sealed class AuroraView : ShaderMeterView
@@ -85,26 +86,48 @@ internal sealed class AuroraView : ShaderMeterView
             float spot = max(0.0, 1.0 - length(fract(grid) - 0.5) * 3.0);
             col += reached(0.982, star) * spot * spot * (0.45 + 0.35 * sin(t * 2.3 + star * 300.0));
 
-            // Three curtains, one behind the other: a bright lower edge, light hanging up from it
-            // in rays, green where the light is low, violet high up, a pink fringe under the edge.
+            // Three curtains of light in the sky, each a sheet hanging straight down, winding toward
+            // and away from us: waves run along them, folding them, and they drift nearer and
+            // further. Seen from the ground: each pixel's ray meets the sheet where its winding
+            // allows, found by stepping toward it.
+            float u = (p.x - 0.5 * resolution.x / resolution.y) * 1.7;
+            float v = (p.y - 0.04) * 1.7;
             float3 light = float3(0.0);
+            float pace = t * (0.8 + 0.9 * mid);
             for (int i = 0; i < 3; i++) {
                 float fi = float(i);
-                float x = p.x * (0.8 + 0.3 * fi) + fi * 7.3;
-                float edge = 0.38 + 0.12 * fi + (fragCoord.x / resolution.x * 0.24 - 0.12) * (fi - 1.0) + (swing(x, t * (0.035 + 0.015 * fi) * (1.0 + mid)) - 0.5) * (0.3 + 0.2 * mid);
-                float d = p.y - edge;
-                float height = 0.12 + 0.06 * fi + 0.12 * bass;
+                float near = 3.4 + 2.4 * fi + 1.2 * sin(t * 0.13 + fi * 2.1);
+                float s = near;
+                float slope = 0.0;
+                for (int k = 0; k < 9; k++) {
+                    float x = u * s;
+                    float z = near + 1.7 * sin(0.32 * x + pace * 0.45 + fi * 1.7)
+                        + 0.6 * sin(0.85 * x - pace * 0.8 + fi * 4.0)
+                        + 0.22 * sin(2.1 * x + pace * 1.5 + fi);
+                    slope = 1.7 * 0.32 * cos(0.32 * x + pace * 0.45 + fi * 1.7) + 0.6 * 0.85 * cos(0.85 * x - pace * 0.8 + fi * 4.0)
+                        + 0.22 * 2.1 * cos(2.1 * x + pace * 1.5 + fi);
+                    s = mix(s, max(z, 1.2), 0.5);
+                }
+                float x = u * s;
+                // The lower edge in the sky, rising and falling a little along the curtain.
+                float base = 1.6 + 0.3 * fi + (noise1(x * 0.35 + pace * 0.3 + fi * 5.0) - 0.5) * 0.6 - 0.25 * bass;
+                float d = v * s - base;
+                float height = 1.4 + 0.6 * fi + 1.2 * bass;
                 float over = reached(0.0, d);
-                float glow = over * exp(-d / height) * (0.55 + 0.45 * exp(-d * 9.0)) + exp(-abs(d) * 110.0) * 0.9 + (1.0 - over) * exp(d * 120.0) * 0.5;
-                // Rays: thin and thick, drifting along the curtain, quicker with the treble.
-                float rays = 0.45 + 0.55 * noise1(x * 60.0 + t * (0.25 + 0.6 * high) + fi * 3.1);
-                rays *= 0.65 + 0.35 * noise1(x * 14.0 - t * 0.17);
-                // Brighter in some stretches than others, the stretches moving slowly.
-                float stretch = 0.3 + 0.7 * ease(0.25, 0.8, noise1(x * 1.6 + t * 0.05 + fi * 11.0));
+                float thin = 1.0 / s;
+                float glow = over * exp(-d / height) * (0.55 + 0.45 * exp(-d * 3.0)) + exp(-abs(d) * 22.0) * 0.9 + (1.0 - over) * exp(min(d, 0.0) * 25.0) * 0.5;
+                // Rays straight up the sheet: they narrow as it goes away, drift along it with the treble.
+                float rays = 0.45 + 0.55 * noise1(x * 9.0 + t * (0.3 + 0.7 * high) + fi * 3.1);
+                rays *= 0.65 + 0.35 * noise1(x * 2.2 - t * 0.25);
+                float stretch = 0.3 + 0.7 * ease(0.25, 0.8, noise1(x * 0.25 + t * 0.07 + fi * 11.0));
+                // Seen edge-on, where it folds, there is more light in the line of sight.
+                float fold = clamp(0.55 + 0.35 * abs(slope * u * 3.0 + slope * 0.4), 0.55, 2.0);
                 float up = clamp(d / (height * 2.4), 0.0, 1.0);
                 float3 c = mix(float3(0.12, 1.0, 0.42), float3(0.45, 0.16, 0.8), ease(0.35, 1.0, up) * 0.8);
                 c = mix(c, float3(1.0, 0.22, 0.5), (1.0 - over) * 0.85);
-                light += c * glow * rays * stretch * (0.65 - 0.15 * fi);
+                // Fainter far away, and none below the horizon.
+                float far = exp(-(s - 4.0) * 0.09) * reached(0.0, v);
+                light += c * glow * rays * stretch * fold * far * (0.7 - 0.12 * fi) * clamp(4.5 * thin + 0.2, 0.0, 1.2);
             }
             light *= (0.6 + 0.8 * bass + 0.45 * beat) * (1.0 - 0.75 * ease(0.7, 1.05, p.y));
             col += light;
