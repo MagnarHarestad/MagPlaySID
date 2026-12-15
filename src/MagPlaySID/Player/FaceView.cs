@@ -50,7 +50,7 @@ internal sealed class FaceView : ShaderMeterView
         if (Dancer.Shared.Value is not { } dancer)
         {
             canvas.DrawColor(new SKColor(0x10, 0x10, 0x12));
-            Say(canvas, "The dancer could not be read: " + (Dancer.Failure ?? "no Face.dancer.bin.gz in the program"));
+            Say(canvas, "The dancer could not be read: " + (Dancer.Failure ?? "no reason given"));
             return true;
         }
         try
@@ -2293,16 +2293,26 @@ internal sealed class FaceView : ShaderMeterView
         {
             try
             {
-                using var raw = typeof(Dancer).Assembly.GetManifestResourceStream("Face.dancer.bin.gz");
+                var assembly = typeof(Dancer).Assembly;
+                using var raw = assembly.GetManifestResourceStream("Face.dancer.bin.gz");
                 if (raw is null)
+                {
+                    Failure = "no Face.dancer.bin.gz among " + assembly.GetManifestResourceNames().Length + " resources ("
+                        + string.Join(", ", assembly.GetManifestResourceNames().Where(n => n.StartsWith("Face", StringComparison.OrdinalIgnoreCase))) + ")";
                     return null;
+                }
                 using var unpacked = new MemoryStream();
                 using (var gz = new GZipStream(raw, CompressionMode.Decompress))
                     gz.CopyTo(unpacked);
                 unpacked.Position = 0;
                 using var r = new BinaryReader(unpacked);
-                if (new string(r.ReadChars(4)) != "MPD1")
+                // The header as bytes: no text decoder between the file and the check.
+                var magic = r.ReadBytes(4);
+                if (magic.Length != 4 || magic[0] != 'M' || magic[1] != 'P' || magic[2] != 'D' || magic[3] != '1')
+                {
+                    Failure = $"Face.dancer.bin.gz unpacked to {unpacked.Length} bytes starting {Convert.ToHexString(magic)}, not MPD1";
                     return null;
+                }
                 Vector3 Vec() => new(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
                 var d = new Dancer();
                 int bones = r.ReadInt32();
