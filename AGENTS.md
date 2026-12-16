@@ -1,0 +1,108 @@
+# AGENTS.md - start here (Claude Code, Codex and other coding agents)
+
+Repo: **MagPlaySID**, a C64 `.sid` player (and tracker modules, recordings, HVSC/Modland online, a DJ
+voice) in C# / .NET 8 with Avalonia 11 and SkiaSharp 2.88, for Windows, macOS and Linux. Owner:
+Magnar. He works on this repo from more than one computer; this file is what travels with it. An
+agent's own memory stays on the computer it was written on, so anything every computer needs is here.
+
+## 1. Moving between computers
+
+- **Paths differ per computer** (`C:\Users\magna\GitHub\MagPlaySID` on one, `C:\Users\Magnar\GitHub\...`
+  on another). Use repo-relative paths; never write a user folder into code, scripts or docs.
+- **Start with** `git status` and `git pull` (`main` only, no branches). Work left uncommitted on
+  another computer is not here: if something you expect is missing, ask before redoing it.
+- **Git identity** may not be set on a computer. Don't set a global one; commit with the identity of the
+  earlier commits: `git -c user.name="<name>" -c user.email="<email>" commit ...`, both from
+  `git log -1 --format='%an / %ae'`.
+- **Line endings**: Git keeps LF in the repo (`core.autocrlf=true` on Windows); working files may be
+  CRLF. Git Bash's `sed -i` can drop the CRs from a whole file. Before committing, `git diff --stat`
+  must show only the lines you changed - a whole file changed means its line endings did; put them back
+  (`sed -i 's/\r*$/\r/' file` restores CRLF).
+- **Tools**: the .NET SDK (8 or newer; it targets net8.0) and `gh` (logged in to GitHub) are needed.
+  Python and Blender may be missing: don't count on them. Blender is only for re-exporting the 3D models
+  (section 5).
+
+## 2. Rules from the owner
+
+- Magnar writes English, sometimes Swedish: answer in the language he wrote in. Code, comments,
+  commits and release notes in English.
+- **Commit, push, publish or release only when he asks.** Leave finished work uncommitted until then.
+  Stage files by name, never `git add -A`.
+- **"Publish" means `publish-latest`** (section 3), not a release, and not a test build somewhere else:
+  don't make separate test builds for him to try. When a change is done and he asked for a publish,
+  publish to `publish-latest`; that is the build he runs.
+- Stop only programs you started. If MagPlaySID is running from `publish-latest`, ask him to close it.
+- Comments in the code's own style: whole sentences, plain words, British spelling (colour, normalise,
+  metres), saying what the code does and why. No debug code left behind.
+- Commit messages: a title line - `X.Y: what is new` for a release - then a body in plain words, then
+  `Co-Authored-By: <your tool> <noreply@...>`.
+
+## 3. Build, run, publish
+
+- Build: `dotnet build MagPlaySID.sln` (or `src/MagPlaySID` alone). No test projects in this repo:
+  check a change by building, and by rendering or running it.
+- Run: `dotnet run --project src/MagPlaySID -c Release -- tune.sid`.
+- **Publish to `publish-latest`** (repo root, git-ignored):
+  1. Check no `MagPlaySID.exe` is running from `publish-latest`.
+  2. Publish to a scratch folder outside the repo:
+     `dotnet publish src/MagPlaySID -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false -p:PublishReadyToRun=true -p:DebugType=none -o <scratch>`
+     (`-p:Version=X.Y.N` marks a build in between releases).
+  3. Copy every file from there (the exe and its native DLLs) into `publish-latest`.
+  4. Compare the exe's MD5 in both folders; tell him the path and the MD5.
+
+## 4. Releasing
+
+1. Raise `<Version>` in `src/MagPlaySID/MagPlaySID.csproj`. The app compares versions as .NET's
+   `System.Version` (`UpdateCheck.cs`) and shows two parts: after the dot is a whole number, so 1.99 <
+   1.100 and 2.01 is the same as 2.1. Write no leading zeros: after 2.0 comes 2.1.
+2. In `docs/index.html` (the website) change the version in `<span id="version">`, the three download
+   links (`releases/download/vX.Y/MagPlaySID-X.Y-...`) and the version in the script's comment.
+3. Commit (`X.Y: ...`), push `main`, then `git tag vX.Y` and `git push origin vX.Y`.
+4. The tag starts `.github/workflows/magplaysid-release.yml` (about 3 minutes): packages for Windows,
+   macOS (Apple Silicon and Intel) and Linux, and a **draft** release. Wait for it:
+   `gh run watch <run id> --exit-status`.
+5. Replace the draft's notes with what is new for people using the app, then publish it:
+   `gh release edit vX.Y --notes-file notes.md --draft=false`. The website's downloads and the app's
+   "update in one click" follow the latest published release. Notes as earlier releases have them:
+
+   ```markdown
+   ## MagPlaySID X.Y
+
+   **Aurora meter**
+   - What changed, in a short sentence a listener understands.
+   ```
+
+## 5. Map of the code
+
+- `src/MagPlaySID/` - the app: `PlayerWindow.cs` (the window; feeds every meter from one timer),
+  `UpdateCheck.cs` / `AppUpdate.cs` (updates), `Player/` (the meters and the tracker view).
+- `src/MagSid.*`, `src/MagPlay.*` - the C64 and SID emulation, playback, audio output, tracker modules,
+  sheet music; `README.md` has the full list. `docs/PLAN.md` - how it fits together.
+- **Shader meters** (`Player/ShaderMeterView.cs` and its subclasses, such as `AuroraView`): one SkSL
+  shader each, fed the bass, middle, treble, eight bands, a beat and the tune's time. SkiaSharp 2.88's
+  SkSL has no `smoothstep` and only fixed-length loops. Never multiply time by a music level
+  (`time * (a + b * mid)`): every change in the music then throws the picture far ahead, more the longer
+  the tune has played. Use `travel`, or sum a phase of your own in `Prepare` and pass it in `AddInputs`,
+  as `AuroraView` does.
+- **Shaders cannot run without a graphics card**: drawing one on a CPU surface crashes SkiaSharp
+  (meters draw `Fallback` there). To check what a shader does over time, port its SkSL to C# and render
+  frames from that.
+- **The Dancer meter** (`Player/FaceView.cs`, menu name Dancer, class still Face): a dancer posed by a
+  skeleton of 19 bones. Her model is `Player/Face/dancer.gz`, made from Blender's human base mesh by
+  `3d-objects/export-dancer.py` (how to run it is at its top). No embedded resource may be named
+  `name.xx.ext` with `xx` a language code: MSBuild takes it for a translation and leaves it out of the
+  program - `dancer.bin.gz` went that way.
+  - Model units are metres: x to her left, y behind her (she faces -y), z up.
+  - On loading, in this order: `HeadWhole`, `Groin`, `PartLips` (bone weights fixed), then
+    `Reshape`: `Breasts` and `Hips` reshape the skin in the model's own measures, then each bone's
+    length and thickness are changed by `Dancer.Shape`. `Dancer.Tall` is her height after that; the
+    full-body camera aims from it.
+  - Unlike the shader meters, `FaceView` draws on the CPU (only its contour lines need the graphics
+    card). So a small console app with a `ProjectReference` to `src/MagPlaySID` can make a `FaceView`
+    by reflection, set its camera fields, call `DrawSelf` on an `SKSurface` and save PNGs. That is how
+    her shape has been checked; such tools belong in a scratch folder, not the repo.
+
+## 6. State (2026-12-16)
+
+Released 2.0 (`v2.0`): the Dancer meter loads again and is reshaped, and the Aurora meter moves
+smoothly. Nothing left in progress.
