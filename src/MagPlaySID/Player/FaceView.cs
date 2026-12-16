@@ -5,12 +5,14 @@ using SkiaSharp;
 namespace MagPlaySid.Player;
 
 /// <summary>
-/// A dancer, sculpted: a dark figure lit from behind, so only her edges catch the light, with fine
-/// contour lines running over her like a fingerprint, white eyes, long hair of thousands of fine
-/// strands that the wind and her turns throw about. She dances ballet to the music - first position,
-/// fifth en haut, passé and pirouettes, arabesques, développés, pliés, a grand jeté when it is lively -
-/// a new step every few beats, slow and wide when it is calm. Dark cubes break off her on the beats
-/// and drift away; streaks run down from her; the picture glitches: bands of it jump sideways.
+/// A dark dancer lit from behind, so only her edges catch the light, fine contour lines running over
+/// her like a fingerprint; lashes and hazel eyes; her mouth opening as a singer's to the notes, dark
+/// inside; and long black hair with a white sheen, parted and combed close to her head,
+/// falling down her back, thousands of fine strands whose ends the wind and her turns throw about.
+/// She dances ballet to the music - first position, fifth en haut, passé and pirouettes, arabesques,
+/// développés, pliés, a grand jeté when it is lively - a new step every few beats, slow and wide when
+/// it is calm. Dark cubes break off her on the beats and drift away; streaks run down from
+/// her; the picture glitches: bands of it jump sideways.
 /// Behind her a halo of light, a web of thin threads and sparks; the room black when the music is
 /// dark and heavy, grey when it is light. A camera moves slowly from her face to all of her.
 /// The figure is Blender Studio's realistic female base mesh (CC0) with a skeleton of our own:
@@ -37,7 +39,7 @@ internal sealed class FaceView : ShaderMeterView
     private readonly Random _random = new(7);
     private float _energyFast, _energySlow, _energyLong, _bright, _brightLong, _bassSlow, _highSlow, _lively, _lastBeat, _beatPulse;
     private readonly Queue<double> _beats = new();
-    private float _smile, _brow, _jaw, _lid;
+    private float _smile, _brow, _jaw, _lid, _midAvg;
     private double _blinkAt = -10, _nextBlink = 2, _nextSaccade;
     private Vector2 _gaze, _gazeTarget;
     private Vector3 _headPose, _headVelocity, _headTarget;
@@ -96,7 +98,7 @@ internal sealed class FaceView : ShaderMeterView
     {
         _time = double.NaN;
         _energyFast = _energySlow = _energyLong = _bright = _brightLong = _bassSlow = _highSlow = _lively = _lastBeat = _beatPulse = 0;
-        _smile = _brow = _jaw = _lid = 0;
+        _smile = _brow = _jaw = _lid = _midAvg = 0;
         _gaze = _gazeTarget = Vector2.Zero;
         _headPose = _headVelocity = _headTarget = Vector3.Zero;
         _wind = new(0.5f, 0.3f, 0);
@@ -169,7 +171,11 @@ internal sealed class FaceView : ShaderMeterView
         float swell = Math.Clamp((_energyFast - _energySlow) * 4, 0, 1);
         float brow = swell - (0.8f * dark);
         Approach(ref _brow, brow, brow > _brow ? 0.2f : 1.1f, dt);
-        Approach(ref _jaw, Math.Clamp((0.45f * look.Mid * (0.4f + energy)) + (0.25f * look.Beat * energy), 0, 0.8f), 0.07f, dt);
+        // Her mouth as a singer's: opening as notes come in the middle of the sound, quickly, and
+        // closing between them, slower - not hanging open with it, nor shaking with every change.
+        Approach(ref _midAvg, look.Mid, 0.3f, dt);
+        float sing = Math.Clamp(0.04f + (2.2f * Math.Max(0, look.Mid - _midAvg) * (0.6f + energy)) + (0.25f * look.Mid * energy), 0, 0.6f);
+        Approach(ref _jaw, sing, sing > _jaw ? 0.05f : 0.14f, dt);
         if (t >= _nextBlink)
         {
             _blinkAt = t;
@@ -292,6 +298,11 @@ internal sealed class FaceView : ShaderMeterView
     private double _spinAt;
     private double _jumpAt = -1;
     private float _jumpLen, _jumpHeight, _lift;
+    // Leaping: how much she is off the floor (0 to 1), the height she pushed off from, the leg she
+    // lands on, and whether it has reached down for the floor yet.
+    private float _air, _groundZ;
+    private int _jumpFront;
+    private bool _landing;
 
     private float BeatInterval()
     {
@@ -340,15 +351,37 @@ internal sealed class FaceView : ShaderMeterView
         if (t >= _nextStep)
             NextStep(t);
 
-        // A leap: up and down again as a thrown thing goes.
-        _lift = 0;
+        // A leap: up and down again as a thrown thing goes, off the floor from the push to the landing;
+        // past the top her front leg reaches down for the floor and she lands on it, the other still
+        // raised behind her, as a grand jeté is landed.
+        _lift = _air = 0;
         if (_jumpAt >= 0)
         {
             float s = (float)((t - _jumpAt) / _jumpLen);
             if (s >= 1)
+            {
                 _jumpAt = -1;
+            }
             else if (s > 0)
+            {
                 _lift = 4 * _jumpHeight * s * (1 - s);
+                float up = Math.Clamp(s / 0.12f, 0, 1), down = Math.Clamp((1 - s) / 0.12f, 0, 1);
+                _air = up * up * (3 - (2 * up)) * down * down * (3 - (2 * down));
+                if (s >= 0.45f && !_landing)
+                {
+                    _landing = true;
+                    int f = _jumpFront;
+                    float x = f == 0 ? 1 : -1;
+                    int thigh = f == 0 ? IThighL : IThighR, shin = f == 0 ? IShinL : IShinR;
+                    var th = V(0.03f * x, -0.15f, -1);
+                    var sh = V(0.02f * x, -0.06f, -1);
+                    (_poseAim[thigh], _poseAim[thigh + 1], _poseAim[thigh + 2]) = (th.X, th.Y, th.Z);
+                    (_poseAim[shin], _poseAim[shin + 1], _poseAim[shin + 2]) = (sh.X, sh.Y, sh.Z);
+                    _poseAim[f == 0 ? IPointL : IPointR] = 0.3f;
+                    _poseAim[f == 0 ? IToesL : IToesR] = 1;
+                    MoveLeg(f, t, (1 - s) * _jumpLen * 0.9f);
+                }
+            }
         }
         // A pirouette: eased round once or twice.
         if (_spinLen > 0)
@@ -399,17 +432,53 @@ internal sealed class FaceView : ShaderMeterView
                 >= IUpperL and < IThighL => time * 1.18f,
                 _ => time,
             };
-            float p0 = _poseNow[i], d = _poseAim[i] - p0, v = _poseSpeed[i] * len, a = _poseAccel[i] * len * len;
-            int c = i * 6;
-            _moveFrom[c] = p0;
-            _moveFrom[c + 1] = v;
-            _moveFrom[c + 2] = a / 2;
-            _moveFrom[c + 3] = (10 * d) - (6 * v) - (1.5f * a);
-            _moveFrom[c + 4] = (-15 * d) + (8 * v) + (1.5f * a);
-            _moveFrom[c + 5] = (6 * d) - (3 * v) - (0.5f * a);
-            _moveAt[i] = t;
-            _moveLen[i] = len;
+            MoveOne(i, t, t, len);
         }
+    }
+
+    /// <summary>Starts number <paramref name="i"/> of the pose toward its aim at time
+    /// <paramref name="at"/>, taking <paramref name="len"/> seconds; one waiting for its time is still.</summary>
+    private void MoveOne(int i, double t, double at, float len)
+    {
+        bool still = at > t;
+        float p0 = _poseNow[i], d = _poseAim[i] - p0;
+        float v = still ? 0 : _poseSpeed[i] * len, a = still ? 0 : _poseAccel[i] * len * len;
+        int c = i * 6;
+        _moveFrom[c] = p0;
+        _moveFrom[c + 1] = v;
+        _moveFrom[c + 2] = a / 2;
+        _moveFrom[c + 3] = (10 * d) - (6 * v) - (1.5f * a);
+        _moveFrom[c + 4] = (-15 * d) + (8 * v) + (1.5f * a);
+        _moveFrom[c + 5] = (6 * d) - (3 * v) - (0.5f * a);
+        _moveAt[i] = at;
+        _moveLen[i] = len;
+    }
+
+    /// <summary>A leg's numbers - thigh, shin, foot - started toward their aim at <paramref name="at"/>.</summary>
+    private void MoveLeg(int side, double t, float len, double at = double.NaN)
+    {
+        if (double.IsNaN(at))
+            at = t;
+        int thigh = side == 0 ? IThighL : IThighR, shin = side == 0 ? IShinL : IShinR;
+        for (int k = 0; k < 3; k++)
+        {
+            MoveOne(thigh + k, t, at, len);
+            MoveOne(shin + k, t, at, len);
+        }
+        MoveOne(side == 0 ? IPointL : IPointR, t, at, len);
+        MoveOne(side == 0 ? IToesL : IToesR, t, at, len);
+    }
+
+    /// <summary>Whether a leg of <paramref name="pose"/> is down under her, to stand on: thigh and
+    /// shin both pointing mostly down (a deep plié still is).</summary>
+    private static bool Stands(float[] pose, int side)
+    {
+        int thigh = side == 0 ? IThighL : IThighR, shin = side == 0 ? IShinL : IShinR;
+        var a = new Vector3(pose[thigh], pose[thigh + 1], pose[thigh + 2]);
+        var b = new Vector3(pose[shin], pose[shin + 1], pose[shin + 2]);
+        if (a.LengthSquared() < 1e-6f || b.LengthSquared() < 1e-6f)
+            return false;
+        return Vector3.Normalize(a).Z + Vector3.Normalize(b).Z < -1.6f;
     }
 
     /// <summary>How far the pose has to go, in turns of a limb (radians, the most of any).</summary>
@@ -476,10 +545,33 @@ internal sealed class FaceView : ShaderMeterView
             _jumpAt = t + 0.12;
             _jumpLen = 0.62f;
             _jumpHeight = 0.22f + (0.2f * lively);
+            _jumpFront = mirror ? 1 : 0;
+            _landing = false;
             _moveTime = 0.5f;
             length = 1.1f;
         }
         Move(t, _moveTime);
+        if (step.Kind == Leaps)
+        {
+            // The front leg thrown up first; the back one pushes off the floor, then rises behind.
+            MoveLeg(1 - _jumpFront, t, 0.45f, _jumpAt);
+        }
+        else
+        {
+            for (int s = 0; s < 2; s++)
+            {
+                // A leg rising off the floor while the other is still up waits for that one to come
+                // down to stand on: she steps onto it, not sinks between the two.
+                int o = 1 - s;
+                if (Stands(_poseNow, s) && !Stands(_poseAim, s) && !Stands(_poseNow, o) && Stands(_poseAim, o))
+                {
+                    float down = _moveTime * 0.7f;
+                    MoveLeg(o, t, down);
+                    MoveLeg(s, t, _moveTime, t + (down * 0.8f));
+                    length = Math.Max(length, (down * 0.8f) + (_moveTime * 1.18f) + 0.35f);
+                }
+            }
+        }
         _nextStep = t + length;
     }
 
@@ -579,7 +671,12 @@ internal sealed class FaceView : ShaderMeterView
             if (p.Z < low.Z)
                 low = p;
         }
-        var shift = new Vector3(0, 0, _lift - low.Z);
+        // Leaping, she keeps the height she pushed off from, rising and falling from it, her legs where
+        // they like - not lowered till a foot is on the floor; and never through it.
+        float ground = -low.Z;
+        if (_air <= 0)
+            _groundZ = ground;
+        var shift = new Vector3(0, 0, Math.Max(ground, ground + ((_groundZ - ground) * _air)) + _lift);
         for (int b = 0; b < Bones; b++)
         {
             at[b] += shift;
@@ -612,7 +709,8 @@ internal sealed class FaceView : ShaderMeterView
     {
         0 => Vector3.Transform(Dancer.Shared.Value!.Map(Head, new Vector3(0, -0.05f, 1.53f)), _skin[Head]),
         1 => _at[Chest] + new Vector3(0, 0, 0.1f),
-        _ => new Vector3(_at[Pelvis].X * 0.7f, _at[Pelvis].Y * 0.7f, 1.04f + (_lift * 0.5f)),
+        // A little over halfway up her.
+        _ => new Vector3(_at[Pelvis].X * 0.7f, _at[Pelvis].Y * 0.7f, (0.524f * Dancer.Shared.Value!.Tall) + (_lift * 0.5f)),
     };
 
     private void Track(double t, float dt, float height, bool fresh)
@@ -806,9 +904,12 @@ internal sealed class FaceView : ShaderMeterView
         Backdrop(canvas, d);
         Threads(canvas);
         DrawCubes(canvas, behind: true);
+        // Her hair behind her head first, for her to cover; the rest over her.
+        LayHair();
+        _hairBehind!.Draw(canvas, SKBlendMode.SrcOver);
         Body(canvas, gpu, d);
         Eyes(canvas, d);
-        DrawHair(canvas);
+        _hairFront!.Draw(canvas, SKBlendMode.SrcOver);
         DrawDrips(canvas);
         DrawCubes(canvas, behind: false);
         Sparks(canvas);
@@ -1059,10 +1160,13 @@ internal sealed class FaceView : ShaderMeterView
                 float key = Math.Max(0, Vector3.Dot(normal, _keyLight));
                 float shine = MathF.Pow(Math.Max(0, Vector3.Dot(normal, _half)), 30);
                 float shade = Math.Clamp(0.035f + (0.06f * key) + (0.25f * shine) + (1.05f * rim), 0, 1);
+                // Inside her mouth darker, and without the lines: an opening.
+                float inside = Math.Clamp(d.MouthIn[i] / 0.003f, 0, 1);
+                shade *= 1 - (0.6f * inside);
+                _vc[i] = Grey(shade);
+                // The contour lines, brightest where she is darkest.
                 if (lines)
-                    _vt[i] = new SKPoint((Vector3.Distance(rest, centre) / period) - flow, shade);
-                else
-                    _vc[i] = Grey(shade);
+                    _vt[i] = new SKPoint((Vector3.Distance(rest, centre) / period) - flow, (1 - inside) * (0.25f + (0.75f * (1 - shade))));
             }
         });
 
@@ -1144,9 +1248,9 @@ internal sealed class FaceView : ShaderMeterView
             hash ^= hash >> 13;
             hash *= 0x5bd1e995;
             hash ^= hash >> 15;
-            if ((hash & 0xFFFF) / 65536f < patchChance)
+            if ((hash & 0xFFFF) / 65536f < patchChance && d.MouthIn[i0] + d.MouthIn[i1] + d.MouthIn[i2] <= 0)
             {
-                float lit = lines ? (_vt[i0].Y + _vt[i1].Y + _vt[i2].Y) / 3 : (_vc[i0].Red + _vc[i1].Red + _vc[i2].Red) / 765f;
+                float lit = (_vc[i0].Red + _vc[i1].Red + _vc[i2].Red) / 765f;
                 patches.Solid(_vp[i0], _vp[i1], _vp[i2], Grey(lit + 0.16f + (0.14f * ((hash >> 16) & 0xFF) / 255f), 0.85f));
             }
         }
@@ -1155,7 +1259,7 @@ internal sealed class FaceView : ShaderMeterView
         _indicesUsed = total * 3;
         if (total == 0)
             return;
-        using var vertices = SKVertices.CreateCopy(SKVertexMode.Triangles, _vp, lines ? _vt : null, lines ? null : _vc, indices);
+        using var vertices = SKVertices.CreateCopy(SKVertexMode.Triangles, _vp, lines ? _vt : null, _vc, indices);
         if (lines)
         {
             var uniforms = new SKRuntimeEffectUniforms(Lines!)
@@ -1164,7 +1268,8 @@ internal sealed class FaceView : ShaderMeterView
             };
             using var shader = Lines!.ToShader(true, uniforms, new SKRuntimeEffectChildren(Lines));
             using var paint = new SKPaint { Shader = shader };
-            canvas.DrawVertices(vertices, SKBlendMode.Modulate, paint);
+            // The lines added to her colours.
+            canvas.DrawVertices(vertices, SKBlendMode.Plus, paint);
         }
         else
         {
@@ -1204,7 +1309,11 @@ internal sealed class FaceView : ShaderMeterView
 
     // --- her eyes ------------------------------------------------------------------------------
     // The model's skin closes over the sockets, so her eyes are drawn on it: the opening between the
-    // lids, the white shaded under the upper lid, the iris and pupil turned where she looks, a glint.
+    // lids, the white shaded under the upper lid, the iris and pupil turned where she looks, a glint,
+    // her lashes.
+
+    private static SKColor Rgb(float r, float g, float b, float alpha = 1) =>
+        new((byte)Math.Clamp(r * 255, 0, 255), (byte)Math.Clamp(g * 255, 0, 255), (byte)Math.Clamp(b * 255, 0, 255), (byte)Math.Clamp(alpha * 255, 0, 255));
 
     private Vector3 OnHead(Dancer d, int e, float x, float y, float z) =>
         Vector3.Transform(d.Eyes[e] + new Vector3(x, y, z), _skin[Head]);
@@ -1262,16 +1371,16 @@ internal sealed class FaceView : ShaderMeterView
             byte alpha = (byte)(255 * a);
             canvas.Save();
             canvas.ClipPath(path, antialias: true);
-            // The white, in shadow under the upper lid and toward the corners.
+            // The white - never quite white - in shadow under the upper lid, warmer toward the corners.
             using (var shade = SKShader.CreateLinearGradient(topMid, lowMid,
-                       [Grey(0.28f, a), Grey(0.72f, a), Grey(0.62f, a)], [0, 0.55f, 1], SKShaderTileMode.Clamp))
+                       [Rgb(0.42f, 0.36f, 0.36f, a), Rgb(0.86f, 0.84f, 0.82f, a), Rgb(0.78f, 0.74f, 0.72f, a)], [0, 0.5f, 1], SKShaderTileMode.Clamp))
             {
                 white.Shader = shade;
                 canvas.DrawPath(path, white);
                 white.Shader = null;
             }
             using (var corners = SKShader.CreateRadialGradient(mid, Math.Max(1, size * 0.62f),
-                       [SKColors.Transparent, Grey(0.12f, a * 0.55f)], [0.55f, 1], SKShaderTileMode.Clamp))
+                       [SKColors.Transparent, Rgb(0.45f, 0.26f, 0.24f, a * 0.55f)], [0.5f, 1], SKShaderTileMode.Clamp))
             {
                 white.Shader = corners;
                 canvas.DrawPath(path, white);
@@ -1290,8 +1399,10 @@ internal sealed class FaceView : ShaderMeterView
                 var m = new SKMatrix(ix.X - ic.X, iy.X - ic.X, ic.X, ix.Y - ic.Y, iy.Y - ic.Y, ic.Y, 0, 0, 1);
                 canvas.Save();
                 canvas.Concat(ref m);
+                // Hazel: amber about the pupil, green out to a dark rim.
                 using (var ring = SKShader.CreateRadialGradient(SKPoint.Empty, 1,
-                           [Grey(0.1f, a), Grey(0.36f, a), Grey(0.3f, a), Grey(0.08f, a)], [0, 0.45f, 0.8f, 1], SKShaderTileMode.Clamp))
+                           [Rgb(0.36f, 0.24f, 0.1f, a), Rgb(0.56f, 0.42f, 0.2f, a), Rgb(0.3f, 0.42f, 0.28f, a), Rgb(0.2f, 0.3f, 0.2f, a), Rgb(0.06f, 0.08f, 0.06f, a)],
+                           [0, 0.42f, 0.62f, 0.84f, 1], SKShaderTileMode.Clamp))
                 {
                     iris.Shader = ring;
                     canvas.DrawCircle(0, 0, 1, iris);
@@ -1306,25 +1417,60 @@ internal sealed class FaceView : ShaderMeterView
                 canvas.DrawCircle(glint, Math.Max(0.6f, size * 0.045f), flat);
             }
             canvas.Restore();
-            // The lid's edge and lashes: a dark line along the top.
-            line.StrokeWidth = Math.Max(0.8f, size * 0.07f);
-            line.Color = new SKColor(0, 0, 0, (byte)(alpha * 0.85f));
+            // Her lashes: a full dark line along the upper lid, swept up a little past the outer
+            // corner, fine lashes curling out of it; a fainter line along the lower lid.
+            var lash = Rgb(0.07f, 0.045f, 0.04f, a * 0.95f);
+            line.StrokeCap = SKStrokeCap.Round;
+            line.Color = lash.WithAlpha((byte)(alpha * 0.4f));
+            line.StrokeWidth = Math.Max(0.5f, size * 0.03f);
+            path.Reset();
+            path.MoveTo(inner);
+            path.CubicTo(low1, low2, corner);
+            canvas.DrawPath(path, line);
+            var outward = new SKPoint(corner.X - inner.X, corner.Y - inner.Y);
+            var upward = new SKPoint(topMid.X - lowMid.X, topMid.Y - lowMid.Y);
+            float ul = Math.Max(1e-3f, MathF.Sqrt((upward.X * upward.X) + (upward.Y * upward.Y)));
+            upward = new SKPoint(upward.X / ul, upward.Y / ul);
+            var wing = new SKPoint(corner.X + (outward.X * 0.14f) + (upward.X * size * 0.07f), corner.Y + (outward.Y * 0.14f) + (upward.Y * size * 0.07f));
+            line.Color = lash;
+            line.StrokeWidth = Math.Max(0.9f, size * 0.085f);
             path.Reset();
             path.MoveTo(inner);
             path.CubicTo(top1, top2, corner);
+            path.LineTo(wing);
             canvas.DrawPath(path, line);
+            line.StrokeWidth = Math.Max(0.5f, size * 0.022f);
+            for (int k = 1; k <= 9; k++)
+            {
+                // Along the upper lid; longer toward the outer corner, and swept that way.
+                float t = k / 10f, s = 1 - t;
+                var on = new SKPoint((s * s * s * inner.X) + (3 * s * s * t * top1.X) + (3 * s * t * t * top2.X) + (t * t * t * corner.X),
+                                     (s * s * s * inner.Y) + (3 * s * s * t * top1.Y) + (3 * s * t * t * top2.Y) + (t * t * t * corner.Y));
+                float length = size * (0.07f + (0.08f * t));
+                float sweep = (t - 0.35f) * 0.6f;
+                float ox = outward.X / size, oy = outward.Y / size;
+                var end = new SKPoint(on.X + (((upward.X * 0.9f) + (ox * sweep)) * length), on.Y + (((upward.Y * 0.9f) + (oy * sweep)) * length));
+                var bend = new SKPoint(on.X + ((upward.X + (ox * sweep * 0.3f)) * length * 0.6f), on.Y + ((upward.Y + (oy * sweep * 0.3f)) * length * 0.6f));
+                path.Reset();
+                path.MoveTo(on);
+                path.QuadTo(bend, end);
+                canvas.DrawPath(path, line);
+            }
         }
     }
 
     // ---------------------------------------------------------------------------------------------
     // Her hair: guide hairs moving as hair does - weight, the air dragging on them, bumping off her
-    // head and shoulders, pulled after her as she turns - and many fine hairs following them.
+    // head and shoulders, pulled after her as she turns, held to how it is combed - and many fine hairs
+    // following them.
 
     private const int Nodes = 15;
+    // Each hair drawn as a smooth curve through its points, Fine points to each piece of it.
+    private const int Fine = 2, Drawn = ((Nodes - 1) * Fine) + 1;
     private Vector3[] _guide = [], _guideSpeed = [], _guidePred = [], _guideFix = [];
     private bool _hairFresh = true;
     private Vector3 _lastRoot;
-    private readonly (Vector3 Centre, Quaternion Back, Vector3 Radii)[] _colliders = new (Vector3, Quaternion, Vector3)[7];
+    private readonly (Vector3 Centre, Quaternion Back, Vector3 Radii)[] _colliders = new (Vector3, Quaternion, Vector3)[8];
     private int _hairCount;
 
     private void Colliders(Dancer d)
@@ -1337,20 +1483,18 @@ internal sealed class FaceView : ShaderMeterView
             (new(0, 0, 1.05f), new(0.13f, 0.1f, 0.15f), Belly),
             (new(0.17f, 0.01f, 1.29f), new(0.055f, 0.055f, 0.06f), UpperL),
             (new(-0.17f, 0.01f, 1.29f), new(0.055f, 0.055f, 0.06f), UpperR),
-            // Her face: hides the hair behind it, but nothing collides with it.
+            // Her face, and her chin, jaw and throat: hide the hair behind them, but nothing collides
+            // with them.
             (new(0, -0.06f, 1.53f), new(0.068f, 0.07f, 0.11f), Head),
+            (new(0, -0.06f, 1.44f), new(0.06f, 0.075f, 0.055f), Head),
         ];
         for (int i = 0; i < rest.Length; i++)
         {
             var (centre, radii, bone) = rest[i];
-            if (i > 0 && bone != Head)
+            if (i > 0)
             {
                 centre = d.Map(bone, centre);
-                radii *= 0.9f;
-            }
-            else if (i > 0)
-            {
-                centre = d.Map(bone, centre);
+                radii *= Dancer.Shape(bone).Wide;
             }
             _colliders[i] = (Vector3.Transform(centre, _skin[bone]), Quaternion.Conjugate(_rot[bone]), radii);
         }
@@ -1358,9 +1502,9 @@ internal sealed class FaceView : ShaderMeterView
         _faceBack = _colliders[0].Back;
     }
 
-    private Vector3 Collide(Vector3 p)
+    private Vector3 Collide(Vector3 p, float side = 0)
     {
-        p = BesideFace(p);
+        p = BesideFace(p, side);
         for (int i = 0; i < 6; i++)
         {
             var (centre, back, radii) = _colliders[i];
@@ -1374,7 +1518,7 @@ internal sealed class FaceView : ShaderMeterView
         return p;
     }
 
-    private static readonly int[] Occluders = [0, 1, 2, 3, 6];
+    private static readonly int[] Occluders = [0, 1, 2, 3, 6, 7];
 
     private bool Hidden(Vector3 p)
     {
@@ -1413,7 +1557,6 @@ internal sealed class FaceView : ShaderMeterView
         _hairCount = !gpu ? 1500 : _height is > 0 and < 400 ? 1800 : 3000;
         Colliders(d);
         var headSkin = _skin[Head];
-        var headRot = _rot[Head];
         var root0 = Vector3.Transform(d.Roots[d.Guides[0]], headSkin);
         if (Vector3.Distance(root0, _lastRoot) > 0.6f)
             _hairFresh = true;
@@ -1423,21 +1566,11 @@ internal sealed class FaceView : ShaderMeterView
         float h;
         if (_hairFresh)
         {
-            // Laid out hanging, then let fall into place.
-            for (int g = 0; g < guides; g++)
+            // As combed, then let settle.
+            for (int i = 0; i < guides * Nodes; i++)
             {
-                int r = d.Guides[g];
-                float seg = d.Lengths[r] / (Nodes - 1);
-                var root = Vector3.Transform(d.Roots[r], headSkin);
-                var dir = Vector3.Transform(d.RootDirs[r], headRot);
-                var p = root;
-                for (int k = 0; k < Nodes; k++)
-                {
-                    _guide[(g * Nodes) + k] = p;
-                    _guideSpeed[(g * Nodes) + k] = Vector3.Zero;
-                    var next = k == 0 ? dir : Vector3.Normalize((dir * 0.3f) - Vector3.UnitZ);
-                    p = Collide(p + (next * seg));
-                }
+                _guide[i] = Vector3.Transform(d.Groom[i], headSkin);
+                _guideSpeed[i] = Vector3.Zero;
             }
             steps = 120;
             h = 1 / 120f;
@@ -1455,10 +1588,15 @@ internal sealed class FaceView : ShaderMeterView
         float time = _now;
         float turbulence = 0.15f + (0.45f * _energySlow) + (0.3f * _beatPulse);
         var gravity = new Vector3(0, 0, -9.8f);
-        // Combed back off her face and behind her shoulders: a push toward the back of her head on the
-        // hair in front of it, above the shoulders.
-        var headCentre = _colliders[0].Centre;
-        var headBack = Quaternion.Conjugate(headRot);
+        // How firmly each point is held to the combed hair, a step at a time: much by the root, none
+        // from about the middle on, where the hair swings free.
+        Span<float> hold = stackalloc float[Nodes];
+        for (int k = 0; k < Nodes; k++)
+        {
+            float free = Math.Clamp(1 - ((float)k / (Nodes - 1) / 0.55f), 0, 1);
+            hold[k] = 0.45f * free * free;
+        }
+        var holds = hold.ToArray();
         Parallel.For(0, 8, part =>
         {
             int from = guides * part / 8, to = guides * (part + 1) / 8;
@@ -1468,34 +1606,25 @@ internal sealed class FaceView : ShaderMeterView
                 int o = g * Nodes;
                 float seg = d.Lengths[r] / (Nodes - 1);
                 var root = Vector3.Transform(d.Roots[r], headSkin);
-                var dir = Vector3.Transform(d.RootDirs[r], headRot);
+                var first = Vector3.Transform(d.Groom[o + 1], headSkin);
+                float side = SideOfFace(root);
                 for (int step = 0; step < steps; step++)
                 {
                     float st = time + (step * h);
                     _guide[o] = _guidePred[o] = root;
-                    _guide[o + 1] = _guidePred[o + 1] = root + (dir * seg);
+                    _guide[o + 1] = _guidePred[o + 1] = first;
                     for (int k = 2; k < Nodes; k++)
                     {
                         var p = _guide[o + k];
                         var v = _guideSpeed[o + k];
                         var air = wind + (Turbulence(p, st) * turbulence);
-                        var q = Vector3.Transform(p - headCentre, headBack);
-                        var style = Vector3.Zero;
-                        if (q.Z > -0.3f)
-                        {
-                            float front = Math.Clamp((0.06f - q.Y) / 0.08f, 0, 1) * Math.Clamp((q.Z + 0.3f) / 0.1f, 0, 1);
-                            style = Vector3.Transform(new Vector3(MathF.Sign(q.X) * 2.5f, 9f, 0) * front, headRot);
-                        }
-                        v += (gravity + style + ((air - v) * 2.2f)) * h;
+                        v += (gravity + ((air - v) * 2.2f)) * h;
                         v *= 0.998f;
-                        _guidePred[o + k] = p + (v * h);
-                    }
-                    // Stiff near the root, so it lies along her scalp before it falls.
-                    for (int k = 2; k < 5; k++)
-                    {
-                        var along = Vector3.Normalize(_guidePred[o + k - 1] - _guidePred[o + k - 2]);
-                        float stiff = k == 2 ? 0.6f : k == 3 ? 0.3f : 0.12f;
-                        _guidePred[o + k] = Vector3.Lerp(_guidePred[o + k], _guidePred[o + k - 1] + (along * seg), stiff);
+                        var next = p + (v * h);
+                        // Held to how it is combed, turning with her head.
+                        if (holds[k] > 0)
+                            next = Vector3.Lerp(next, Vector3.Transform(d.Groom[o + k], headSkin), holds[k]);
+                        _guidePred[o + k] = next;
                     }
                     // Each piece its length again, from the root out; pushed out of her.
                     for (int k = 2; k < Nodes; k++)
@@ -1503,7 +1632,7 @@ internal sealed class FaceView : ShaderMeterView
                         var want = _guidePred[o + k] - _guidePred[o + k - 1];
                         float l = want.Length();
                         var placed = _guidePred[o + k - 1] + (l > 1e-6f ? want / l * seg : -Vector3.UnitZ * seg);
-                        placed = Collide(placed);
+                        placed = Collide(placed, side);
                         _guideFix[o + k] = placed - _guidePred[o + k];
                         _guidePred[o + k] = placed;
                     }
@@ -1518,30 +1647,38 @@ internal sealed class FaceView : ShaderMeterView
         });
     }
 
-    private Strips? _hairStrips;
+    private Strips? _hairBehind, _hairFront;
 
-    private void DrawHair(SKCanvas canvas)
+    /// <summary>Her hair, each hair in two parts: where her head, neck or body hide it from the camera,
+    /// to be drawn before her - she then covers it - and the rest, drawn over her.</summary>
+    private void LayHair()
     {
         var d = Dancer.Shared.Value!;
-        var strips = _hairStrips ??= new Strips(Nodes, fibres: true);
+        var behind = _hairBehind ??= new Strips(Drawn, fibres: true);
+        var before = _hairFront ??= new Strips(Drawn, fibres: true);
         int count = _hairCount;
-        strips.Begin(count);
+        behind.Begin(count);
+        before.Begin(count);
         var headSkin = _skin[Head];
         var light = _keyLight;
         var headCentre = _colliders[0].Centre;
         float paper = _paper;
-        // Dark hair on grey; paler on black. Glints and the halo shining through are near white.
-        float baseTone = 0.05f + (0.3f * (1 - paper)), glintTone = 0.95f;
+        // Black, a shade lighter on black than on grey so it still shows; a white sheen, and the halo
+        // shining through.
+        var hairColour = new Vector3(0.055f, 0.055f, 0.06f) * (0.8f + (0.5f * (1 - paper)));
+        var glintColour = new Vector3(1f, 1f, 1f);
         float baseAlpha = 0.9f;
         var halo = _halo;
         float haloR = Math.Max(1, halo.Z);
         int every = d.Roots.Length / Math.Max(1, count);
         Parallel.For(0, 16, part =>
         {
-            Span<Vector3> pts = stackalloc Vector3[Nodes];
-            Span<SKPoint> screen = stackalloc SKPoint[Nodes];
-            Span<float> depths = stackalloc float[Nodes];
-            Span<SKColor> colours = stackalloc SKColor[Nodes];
+            Span<Vector3> node = stackalloc Vector3[Nodes];
+            Span<Vector3> pts = stackalloc Vector3[Drawn];
+            Span<SKPoint> screen = stackalloc SKPoint[Drawn];
+            Span<float> depths = stackalloc float[Drawn];
+            Span<SKColor> back = stackalloc SKColor[Drawn], front = stackalloc SKColor[Drawn];
+            Span<bool> hidden = stackalloc bool[Drawn];
             int from = count * part / 16, to = count * (part + 1) / 16;
             for (int s = from; s < to; s++)
             {
@@ -1552,11 +1689,11 @@ internal sealed class FaceView : ShaderMeterView
                 float gather = stray ? 0.1f : 0.8f;
                 float shade = 0.8f + (0.4f * own2);
                 var root = Vector3.Transform(d.Roots[r], headSkin);
+                float side = SideOfFace(root);
                 int g0 = d.GuideOf[r * 3], g1 = d.GuideOf[(r * 3) + 1], g2 = d.GuideOf[(r * 3) + 2];
                 float w0 = d.GuideWeight[r * 3], w1 = d.GuideWeight[(r * 3) + 1], w2 = d.GuideWeight[(r * 3) + 2];
                 var frizz = d.Frizz[r] * (stray ? 4 : 1);
                 var wave = frizz.LengthSquared() > 1e-10f ? Vector3.Normalize(frizz) : Vector3.UnitX;
-                bool any = false;
                 for (int k = 0; k < Nodes; k++)
                 {
                     float t = (float)k / (Nodes - 1);
@@ -1564,57 +1701,86 @@ internal sealed class FaceView : ShaderMeterView
                     var off = (a * w0) + ((_guide[(g1 * Nodes) + k] - _guide[g1 * Nodes]) * w1) + ((_guide[(g2 * Nodes) + k] - _guide[g2 * Nodes]) * w2);
                     off = Vector3.Lerp(off, a, gather * MathF.Pow(t, 0.8f));
                     // A soft wave along it, each strand its own.
-                    var p = root + off + (frizz * t * t) + (wave * (0.004f * t * MathF.Sin((k * 0.8f) + (own * 6.28f))));
-                    if (k > 0)
-                        p = BesideFace(OutOfHead(p, 1.04f + (0.03f * own2)));
-                    pts[k] = p;
-                    any |= Project(p, out float sx, out float sy, out depths[k], out _);
-                    screen[k] = new SKPoint(sx, sy);
-                    if (depths[k] < Close)
-                        depths[k] = -1;
+                    node[k] = root + off + (frizz * t * t) + (wave * (0.004f * t * MathF.Sin((k * 0.8f) + (own * 6.28f))));
+                }
+                // One smooth curve through those points, as a hair is, not pieces meeting at corners;
+                // over her head, not into it.
+                bool any = false;
+                float layer = 1.04f + (0.03f * own2);
+                for (int j = 0; j < Drawn; j++)
+                {
+                    int k = j / Fine;
+                    float f = (float)(j % Fine) / Fine;
+                    var p = f == 0 ? node[k] : CatmullRom(node[Math.Max(0, k - 1)], node[k], node[k + 1], node[Math.Min(Nodes - 1, k + 2)], f);
+                    if (j > 0)
+                        p = BesideFace(OutOfHead(p, layer), side);
+                    pts[j] = p;
+                    any |= Project(p, out float sx, out float sy, out depths[j], out _);
+                    screen[j] = new SKPoint(sx, sy);
+                    if (depths[j] < Close)
+                        depths[j] = -1;
                 }
                 if (!any || depths[0] <= 0)
-                    continue;
-                for (int k = 0; k < Nodes; k++)
                 {
-                    float t = (float)k / (Nodes - 1);
+                    // Out of sight: none of it left from the last picture.
+                    behind.Strand(s, ReadOnlySpan<SKPoint>.Empty, ReadOnlySpan<float>.Empty, (SKColor[]?)null, 0);
+                    before.Strand(s, ReadOnlySpan<SKPoint>.Empty, ReadOnlySpan<float>.Empty, (SKColor[]?)null, 0);
+                    continue;
+                }
+                for (int k = 0; k < Drawn; k++)
+                    hidden[k] = Hidden(pts[k]);
+                for (int k = 0; k < Drawn; k++)
+                {
+                    float t = (float)k / (Drawn - 1);
                     var p = pts[k];
-                    var tangent = Vector3.Normalize(pts[Math.Min(Nodes - 1, k + 1)] - pts[Math.Max(0, k - 1)]);
+                    var tangent = Vector3.Normalize(pts[Math.Min(Drawn - 1, k + 1)] - pts[Math.Max(0, k - 1)]);
                     var view = Vector3.Normalize(_eye - p);
                     var normal = Vector3.Normalize(p - headCentre);
                     var half = Vector3.Normalize(light + view);
                     // Kajiya-Kay with two shifted highlights: a white one toward the root and a broader,
-                    // dimmer one toward the tip (light gone through the hair and back), as real hair shows.
+                    // dimmer one toward the tip (light gone through the hair and back), as real hair shows -
+                    // black hair little of the second, the hair taking up the light that goes into it.
                     float tl = Vector3.Dot(tangent, light);
                     float diffuse = MathF.Sqrt(Math.Max(0, 1 - (tl * tl)));
                     float h1 = Vector3.Dot(Vector3.Normalize(tangent - (0.08f * normal)), half);
                     float h2 = Vector3.Dot(Vector3.Normalize(tangent + (0.12f * normal)), half);
-                    float spec = (0.55f * MathF.Pow(Math.Max(0, 1 - (h1 * h1)), 40)) + (0.3f * MathF.Pow(Math.Max(0, 1 - (h2 * h2)), 9));
+                    float spec = (1.3f * MathF.Pow(Math.Max(0, 1 - (h1 * h1)), 100)) + (0.08f * MathF.Pow(Math.Max(0, 1 - (h2 * h2)), 12));
                     // Shadowed inside the mass and on the side away from the light; darker at the roots.
                     float occlusion = (0.35f + (0.65f * Math.Clamp((Vector3.Dot(normal, light) * 0.5f) + 0.5f, 0, 1))) * (0.45f + (0.55f * Math.Min(1, t * 4)));
-                    // The halo behind her shines through the thin hair against it, most at the ends.
+                    // The halo behind her shines through the thin hair against it, most at the ends:
+                    // black hair little, and only at its outline.
                     float through = 0;
                     if (halo.Z > 0)
                     {
                         float hx = (screen[k].X - halo.X) / haloR, hy = (screen[k].Y - halo.Y) / haloR;
                         float edge = 1 - Math.Abs(Vector3.Dot(normal, view));
+                        edge *= edge;
                         through = MathF.Exp(-((hx * hx) + (hy * hy)) * 2.4f) * edge * edge * (0.15f + (0.85f * t * t)) * (1 - (0.5f * Math.Abs(Vector3.Dot(tangent, view))));
                     }
-                    float tone = (baseTone * shade * (0.4f + (0.6f * diffuse)) * occlusion) + (glintTone * spec * occlusion) + (0.85f * through);
-                    float fade = Hidden(p) ? 0 : Math.Min(1, 0.25f + (t * 6)) * (1 - (0.5f * t * t * t * t));
-                    colours[k] = Grey(Math.Min(1, tone), Math.Min(1, baseAlpha * fade * (1 + (0.4f * spec) + (0.6f * through))));
+                    var tone = (hairColour * (shade * (0.4f + (0.6f * diffuse)) * occlusion)) + (glintColour * (spec * occlusion)) + new Vector3(0.35f * through);
+                    // Thick at the roots, where all of it grows - her scalp shows only through the
+                    // first centimetre or so - and thinning to the ends.
+                    float fade = Math.Min(1, 0.55f + (t * 25)) * (1 - (0.5f * t * t * t * t));
+                    float alpha = Math.Min(1, baseAlpha * fade * (1 + (0.4f * spec) + (0.3f * through)));
+                    // Behind her where she hides it, and next to such a point: so the hair fades from
+                    // one part to the other outside her, not over her.
+                    bool far = hidden[k] || hidden[Math.Max(0, k - 1)] || hidden[Math.Min(Drawn - 1, k + 1)];
+                    var colour = Rgb(tone.X, tone.Y, tone.Z, alpha);
+                    back[k] = far ? colour : SKColors.Transparent;
+                    front[k] = far ? SKColors.Transparent : colour;
                 }
                 // A lock some millimetres across, so wider on the screen the nearer it is; thinning to the tip.
                 float width = Math.Clamp(0.0042f * _focal / depths[0], 0.9f, 8f) * (stray ? 0.45f : 1);
-                strips.Strand(s, screen, depths, colours, width, taper: 0.75f);
+                behind.Strand(s, screen, depths, back, width, taper: 0.75f);
+                before.Strand(s, screen, depths, front, width, taper: 0.75f);
             }
         });
-        strips.Draw(canvas, SKBlendMode.SrcOver);
     }
 
     /// <summary>Hair kept beside her face and off it: a point in front of her face, below her brow,
-    /// moved out to the side it is on.</summary>
-    private Vector3 BesideFace(Vector3 p)
+    /// moved out to the side - the side its hair grows on (side -1 her right, 1 her left), else the
+    /// side the point is on. A hair kept to its own side does not jump across her face.</summary>
+    private Vector3 BesideFace(Vector3 p, float side = 0)
     {
         var q = Vector3.Transform(p - _faceFrom, _faceBack);
         if (q.Y > 0.01f || q.Z < -0.2f || q.Z > 0.07f)
@@ -1624,7 +1790,7 @@ internal sealed class FaceView : ShaderMeterView
         float fromFront = Math.Clamp((0.01f - q.Y) / 0.03f, 0, 1) * Math.Clamp((0.07f - q.Z) / 0.03f, 0, 1);
         if (Math.Abs(q.X) >= edge)
             return p;
-        float x = q.X >= 0 ? edge : -edge;
+        float x = (side != 0 ? side : q.X >= 0 ? 1 : -1) * edge;
         q.X += (x - q.X) * fromFront;
         // And back, behind the line of her eyes.
         if (q.Y < -0.03f)
@@ -1634,6 +1800,15 @@ internal sealed class FaceView : ShaderMeterView
 
     private Vector3 _faceFrom;
     private Quaternion _faceBack = Quaternion.Identity;
+
+    /// <summary>The side of her face a point is on: -1 her right, 1 her left.</summary>
+    private float SideOfFace(Vector3 p) => Vector3.Transform(p - _faceFrom, _faceBack).X >= 0 ? 1 : -1;
+
+    private static Vector3 CatmullRom(Vector3 a, Vector3 b, Vector3 c, Vector3 d, float f)
+    {
+        float f2 = f * f, f3 = f2 * f;
+        return 0.5f * ((2 * b) + ((c - a) * f) + (((2 * a) - (5 * b) + (4 * c) - d) * f2) + (((3 * b) - a - (3 * c) + d) * f3));
+    }
 
     private Vector3 OutOfHead(Vector3 p, float layer = 1)
     {
@@ -2107,7 +2282,7 @@ internal sealed class FaceView : ShaderMeterView
                 var a = screen[Math.Max(0, k - 1)];
                 var b = screen[Math.Min(_nodes - 1, k + 1)];
                 float dx = b.X - a.X, dy = b.Y - a.Y, l = MathF.Sqrt((dx * dx) + (dy * dy));
-                float f = (float)k / (_nodes - 1), across = half * (1 - (taper * f * f)) * (taper > 0 ? 0.45f + (0.55f * Math.Min(1, f * 5)) : 1);
+                float f = (float)k / (_nodes - 1), across = half * (1 - (taper * f * f)) * (taper > 0 ? 0.75f + (0.25f * Math.Min(1, f * 20)) : 1);
                 float nx = l > 1e-4f ? -dy / l * across : 0, ny = l > 1e-4f ? dx / l * across : 0;
                 var at = screen[k];
                 bool shown = depths[k] > 0 && depths[Math.Max(0, k - 1)] > 0 && depths[Math.Min(_nodes - 1, k + 1)] > 0;
@@ -2135,25 +2310,24 @@ internal sealed class FaceView : ShaderMeterView
         }
     }
 
-    // The contour lines over her: fine bright rings on her dark skin. The coordinate's x is how far
-    // along the rings, its y how lit she is there. SkiaSharp 2.88's shading language: no smoothstep.
+    // The contour lines over her: fine bright rings, added to her dark colour. The coordinate's x is
+    // how far along the rings, its y how strong they are there - none inside her mouth.
+    // SkiaSharp 2.88's shading language: no smoothstep.
     private const string LinesSource = """
         uniform float strength;
 
         half4 main(float2 p) {
-            float shade = clamp(p.y, 0.0, 1.0);
             float f = fract(p.x);
             float d = min(f, 1.0 - f);
             float line = clamp(1.0 - d / 0.075, 0.0, 1.0);
-            line = line * line;
-            float c = shade + line * strength * (0.25 + 0.75 * (1.0 - shade));
-            return half4(half3(c * 0.97, c * 0.98, c), 1.0);
+            float c = line * line * strength * clamp(p.y, 0.0, 1.0);
+            return half4(half3(c * 0.97, c * 0.98, c), c);
         }
         """;
 
     // ---------------------------------------------------------------------------------------------
 
-    /// <summary>The dancer, from the resource Face.dancer.bin.gz (3d-objects/export-dancer.py).</summary>
+    /// <summary>The dancer, from the resource Face.dancer.gz (3d-objects/export-dancer.py).</summary>
     private sealed class Dancer
     {
         public static readonly Lazy<Dancer?> Shared = new(Load);
@@ -2175,19 +2349,23 @@ internal sealed class FaceView : ShaderMeterView
         public int[] Cells = [];
         public Vector3[] Roots = [], RootDirs = [], Frizz = [];
         public float[] Lengths = [];
+        public Vector3[] Groom = []; // each guide hair's points as combed, standing still
         public int[] Guides = [], GuideOf = [];
         public float[] GuideWeight = [];
 
         /// <summary>Her proportions: each bone's length and thickness against the model's. A grown
-        /// dancer's long line: body and limbs a quarter longer and a tenth slimmer, head as it is.</summary>
-        private static (float Long, float Wide) Shape(int bone) => bone switch
+        /// dancer's long line: body and limbs a tenth longer and a little slimmer, head as it is.</summary>
+        public static (float Long, float Wide) Shape(int bone) => bone switch
         {
             Head => (1, 1),
-            Neck => (1.12f, 0.92f),
-            HandL or HandR or FootL or FootR => (1.1f, 0.92f),
-            ToesL or ToesR => (1.05f, 0.92f),
-            _ => (1.25f, 0.9f),
+            Neck => (1f, 0.966f),
+            HandL or HandR or FootL or FootR => (0.98f, 0.966f),
+            ToesL or ToesR => (0.935f, 0.966f),
+            _ => (1.1125f, 0.945f),
         };
+
+        /// <summary>How tall she stands, in her new proportions: the soles of her feet to the top of her head.</summary>
+        public float Tall { get; private set; }
 
         /// <summary>Where each bone now starts, its proportions changed.</summary>
         private readonly Vector3[] _shapedStart = new Vector3[Bones];
@@ -2211,50 +2389,300 @@ internal sealed class FaceView : ShaderMeterView
             return (axis * a / along) + ((n - (axis * a)) / across);
         }
 
-        /// <summary>Her breasts made <paramref name="scale"/> times as large, each about a point on her
-        /// chest wall behind its tip, fading out into her chest around it; and lifted by
-        /// <paramref name="lift"/> of their height, the tips raised a little more than the base.</summary>
-        private void Bust(float scale, float lift)
+        /// <summary>The foremost point of her chest on <paramref name="side"/>: the tip of that breast.</summary>
+        private int BustTip(int side)
         {
-            for (int side = -1; side <= 1; side += 2)
+            int tip = -1;
+            for (int i = 0; i < Points.Length; i++)
             {
-                // The tip: the foremost point of her chest on this side.
-                int tip = -1;
+                var p = Points[i];
+                if (p.X * side < 0.03f || p.X * side > 0.16f || p.Z < 1.08f || p.Z > 1.36f || BoneA[i] > Chest)
+                    continue;
+                if (tip < 0 || p.Y < Points[tip].Y)
+                    tip = i;
+            }
+            return tip;
+        }
+
+        /// <summary>Her breasts made again on her chest: the model's are broad and flat, a cushion
+        /// hardly standing out from it. The skin over each, and a little round it, first laid flat as
+        /// her chest wall under it: her ribcage, as far forward at each height as her breastbone between
+        /// them, falling back to her sides as an oval does; the skin round it held still, and its small
+        /// differences from that carried in smoothly. Her chest is round, so there each faces somewhat
+        /// out to its side. Then each breast stood out on it, along the way her chest faces: a long upper
+        /// slope that her chest runs into without an edge, a full round lower curve ending in a fold
+        /// under it, the outer side round as well, swinging out to her side; its tip turned a little
+        /// more forward than her chest there, and up. Her breastbone between them flat. Her skin's
+        /// normals there found again from the new shape, for the light to fall on it as it is. In the
+        /// model's own measures.</summary>
+        private void Breasts()
+        {
+            // Its base on her chest wall, from the middle of it: across, out and in, then up and down.
+            const float rIn = 0.062f, rOut = 0.065f, rUp = 0.09f, rDown = 0.065f;
+            // How far it stands out, and how far its tip turns back toward forward and up from the way
+            // her chest faces.
+            const float height = 0.066f, forward = 0.55f, upward = 0.22f;
+            // Her ribcage across: an oval falling back from her breastbone, this wide and this deep.
+            const float ribWidth = 0.155f, ribDepth = 0.13f;
+
+            // Her breastbone: how far forward at each height, a centimetre apart - the mean of the skin
+            // over it, nearer counting more, then smoothed: her skin's points are farther apart than
+            // that, and taken one by one would ripple.
+            const float boneLow = 0.9f, boneStep = 0.01f;
+            var bone = new float[61];
+            for (int b = 0; b < bone.Length; b++)
+            {
+                float z = boneLow + (b * boneStep);
+                double sum = 0, weights = 0;
                 for (int i = 0; i < Points.Length; i++)
                 {
                     var p = Points[i];
-                    if (p.X * side < 0.03f || p.X * side > 0.16f || p.Z < 1.08f || p.Z > 1.36f || BoneA[i] > Chest)
+                    float w = (1 - (MathF.Abs(p.X) / 0.02f)) * (1 - (MathF.Abs(p.Z - z) / 0.015f));
+                    if (w <= 0 || MathF.Abs(p.Z - z) >= 0.015f || Normals[i].Y > -0.5f || p.Y > -0.03f)
                         continue;
-                    if (tip < 0 || p.Y < Points[tip].Y)
-                        tip = i;
+                    sum += w * p.Y;
+                    weights += w;
                 }
+                bone[b] = weights > 0 ? (float)(sum / weights) : b > 0 ? bone[b - 1] : 0;
+            }
+            for (int pass = 0; pass < 4; pass++)
+            {
+                var last = (float[])bone.Clone();
+                for (int b = 1; b < bone.Length - 1; b++)
+                    bone[b] = (last[b - 1] + (2 * last[b]) + last[b + 1]) / 4;
+            }
+            float Bone(float z)
+            {
+                float f = Math.Clamp((z - boneLow) / boneStep, 0, bone.Length - 1.001f);
+                int b = (int)f;
+                return float.Lerp(bone[b], bone[b + 1], f - b);
+            }
+            float Rib(float x, float z) => Bone(z) + (ribDepth * (1 - MathF.Sqrt(1 - Math.Min(0.95f, x * x / (ribWidth * ribWidth)))));
+            // The way her ribcage faces at a point: forward, out to her side and up.
+            Vector3 Facing(float x, float z)
+            {
+                float q = Math.Min(0.95f, x * x / (ribWidth * ribWidth));
+                float dx = ribDepth * x / (ribWidth * ribWidth) / MathF.Sqrt(1 - q);
+                float dz = (Bone(z + 0.01f) - Bone(z - 0.01f)) / 0.02f;
+                return Vector3.Normalize(new Vector3(dx, -1, dz));
+            }
+
+            var fresh = new float[Points.Length];
+            for (int side = -1; side <= 1; side += 2)
+            {
+                int tip = BustTip(side);
                 if (tip < 0)
                     continue;
-                var centre = Points[tip] + new Vector3(-0.004f * side, 0.065f, 0.012f);
+                var t = Points[tip];
+                float xb = t.X + (0.012f * side), zb = t.Z + 0.015f;
+
+                // The skin laid flat: round the base, wider than it, its front only.
+                var index = new Dictionary<int, int>();
+                var skin = new List<int>();
                 for (int i = 0; i < Points.Length; i++)
                 {
-                    if (BoneA[i] > Chest || (Weight[i] > 0 && BoneB[i] > Neck))
+                    var p = Points[i];
+                    if (Trunk(i) < 0.5f || p.Y > t.Y + 0.12f || Normals[i].Y > -0.15f)
                         continue;
-                    var rel = Points[i] - centre;
-                    float dist = rel.Length();
-                    float near = 1 - Math.Clamp((dist - 0.08f) / 0.045f, 0, 1);
-                    float before = Math.Clamp(((-rel.Y) / 0.03f) + 0.4f, 0, 1);
-                    float f = near * near * (3 - (2 * near)) * before;
-                    if (f > 0)
+                    float dx = (p.X - xb) * side, dz = p.Z - zb;
+                    dx /= dx >= 0 ? 0.065f : 0.07f;
+                    dz /= dz >= 0 ? 0.115f : 0.085f;
+                    float reach = MathF.Sqrt((dx * dx) + (dz * dz));
+                    if (reach >= 1)
+                        continue;
+                    // Its normals found from the new shape, the model's kept toward the edge.
+                    float inner = Math.Clamp((1 - reach) / 0.3f, 0, 1);
+                    fresh[i] = inner * inner * (3 - (2 * inner));
+                    index[i] = skin.Count;
+                    skin.Add(i);
+                }
+                var round = new List<int>[skin.Count];
+                for (int k = 0; k < skin.Count; k++)
+                    round[k] = [];
+                for (int c = 0; c < Triangles.Length; c += 3)
+                {
+                    for (int j = 0; j < 3; j++)
                     {
-                        var p = centre + (rel * (1 + ((scale - 1) * f)));
-                        // About 15 cm tall: lifted by its share of that, the front tilted up as well.
-                        p.Z += f * lift * (0.15f + (1.2f * Math.Max(0, -rel.Y)));
-                        Points[i] = p;
+                        if (!index.TryGetValue(Triangles[c + j], out int k))
+                            continue;
+                        int a = Triangles[c + ((j + 1) % 3)], b = Triangles[c + ((j + 2) % 3)];
+                        if (!round[k].Contains(a))
+                            round[k].Add(a);
+                        if (!round[k].Contains(b))
+                            round[k].Add(b);
                     }
                 }
+
+                // The skin's differences from her ribcage all round, carried in smoothly: each point
+                // the mean of those round it, again and again, so the wall meets that skin exactly.
+                var off = new float[skin.Count];
+                for (int pass = 0; pass < 400; pass++)
+                {
+                    for (int k = 0; k < skin.Count; k++)
+                    {
+                        float sum = 0;
+                        foreach (int j in round[k])
+                            sum += index.TryGetValue(j, out int kj) ? off[kj] : Points[j].Y - Rib(Points[j].X, Points[j].Z);
+                        if (round[k].Count > 0)
+                            off[k] = sum / round[k].Count;
+                    }
+                }
+
+                // The middle of the base, on the wall, and the way across and up it there.
+                var centre = new Vector3(xb, Rib(xb, zb), zb);
+                var facing = Facing(xb, zb);
+                var acrossDir = Vector3.Normalize(Vector3.Cross(Vector3.UnitZ, facing));
+                if (acrossDir.X * side < 0)
+                    acrossDir = -acrossDir;
+                var upDir = Vector3.Normalize(Vector3.Cross(facing, acrossDir));
+                if (upDir.Z < 0)
+                    upDir = -upDir;
+                var axis = Vector3.Normalize(new Vector3(facing.X * forward, facing.Y, facing.Z + upward));
+
+                for (int k = 0; k < skin.Count; k++)
+                {
+                    int i = skin[k];
+                    var p = Points[i];
+                    var onWall = new Vector3(p.X, Rib(p.X, p.Z) + off[k], p.Z);
+                    var rel = onWall - centre;
+                    float u = Vector3.Dot(rel, acrossDir), v = Vector3.Dot(rel, upDir);
+                    float shape = BreastProfile(u / (u >= 0 ? rOut : rIn), v / (v >= 0 ? rUp : rDown));
+                    float arm = Math.Clamp((Trunk(i) - 0.5f) / 0.4f, 0, 1);
+                    float h = height * shape * arm * arm * (3 - (2 * arm));
+                    var way = Vector3.Normalize(Vector3.Lerp(Facing(p.X, p.Z), axis, shape));
+                    Points[i] = onWall + (way * h);
+                }
+            }
+            Renormal(fresh);
+        }
+
+        /// <summary>A breast's height over her chest wall, from 1 at its tip to 0 at the edge of its
+        /// base, at <paramref name="u"/> across it (outward +) and <paramref name="v"/> up it, each
+        /// measured in its base's own reach that way. Above, a long slope rising from her chest without
+        /// an edge, straight in the middle and rounding over to the tip; below and at the sides, round,
+        /// falling away at the edge into the fold under it; the inner side between, softer.</summary>
+        private static float BreastProfile(float u, float v)
+        {
+            float rr = (u * u) + (v * v);
+            if (rr >= 1)
+                return 0;
+            float r = MathF.Sqrt(rr);
+            float up = r > 1e-4f ? v / r : 0, inward = r > 1e-4f ? Math.Max(0, -u / r) : 0;
+            float s = 1 - r;
+            float slope = s * s * (3 - (2 * s));
+            float full = MathF.Pow(1 - rr, 0.5f + (0.2f * (1 - Math.Max(0, -up))));
+            float a = Math.Clamp((up + 0.1f) / 0.7f, 0, 1);
+            a = Math.Max(a * a * (3 - (2 * a)), 0.6f * inward);
+            return float.Lerp(full, slope, a);
+        }
+
+        /// <summary>How much of point <paramref name="i"/> is her trunk's: all of it on her chest, none on
+        /// her arms, and between on the skin round her shoulders that goes partly with an arm - moved by
+        /// as much, so her chest's shaping fades into it, without a seam where it starts.</summary>
+        private float Trunk(int i) =>
+            BoneA[i] > Chest ? 0 : BoneB[i] > Chest && BoneB[i] != BoneA[i] ? 1 - Weight[i] : 1;
+
+        /// <summary>Normals found again from the new shape, by <paramref name="fresh"/> of each point: the
+        /// way the triangles round it face, smoothed a few times over the points round it - her skin's
+        /// triangles are coarse, and taken alone would show as facets - and blended over the model's own
+        /// by that much.</summary>
+        private void Renormal(float[] fresh)
+        {
+            var sum = new Vector3[Points.Length];
+            var near = new Dictionary<int, HashSet<int>>();
+            for (int t = 0; t < Triangles.Length; t += 3)
+            {
+                int a = Triangles[t], b = Triangles[t + 1], c = Triangles[t + 2];
+                if (fresh[a] <= 0 && fresh[b] <= 0 && fresh[c] <= 0)
+                    continue;
+                var n = Vector3.Cross(Points[b] - Points[a], Points[c] - Points[a]) * Winding;
+                sum[a] += n;
+                sum[b] += n;
+                sum[c] += n;
+                foreach (var (i, j, k) in (ReadOnlySpan<(int, int, int)>)[(a, b, c), (b, c, a), (c, a, b)])
+                {
+                    if (fresh[i] <= 0)
+                        continue;
+                    if (!near.TryGetValue(i, out var round))
+                        near[i] = round = [];
+                    round.Add(j);
+                    round.Add(k);
+                }
+            }
+            var found = new Dictionary<int, Vector3>();
+            foreach (int i in near.Keys)
+                found[i] = sum[i].LengthSquared() > 1e-14f ? Vector3.Normalize(sum[i]) : Normals[i];
+            for (int pass = 0; pass < 3; pass++)
+            {
+                var next = new Dictionary<int, Vector3>();
+                foreach (var (i, round) in near)
+                {
+                    var s = found[i];
+                    foreach (int j in round)
+                        s += found.TryGetValue(j, out var nj) ? nj : Normals[j];
+                    next[i] = Vector3.Normalize(s);
+                }
+                found = next;
+            }
+            foreach (var (i, n) in found)
+                Normals[i] = Vector3.Normalize(Vector3.Lerp(Normals[i], n, fresh[i]));
+        }
+
+        /// <summary>Her hips and bottom a tenth fuller: wider, and her bottom further back - from her
+        /// waist, which stays as it is, down to the tops of her thighs. Above her crotch her body grows
+        /// out from its middle; below it each leg from its own thigh bone, so her legs stay on their
+        /// bones. Her belly and groin not brought forward. Her skin's normals turned with the stretch,
+        /// so the light falls on it as it was. In the model's own measures.</summary>
+        private void Hips()
+        {
+            const float more = 0.1f;
+            static float Ease(float from, float to, float x)
+            {
+                float t = Math.Clamp((x - from) / (to - from), 0, 1);
+                return t * t * (3 - (2 * t));
+            }
+
+            Vector3 Grown(Vector3 p)
+            {
+                float grow = more * Ease(1.03f, 0.9f, p.Z) * Ease(0.58f, 0.74f, p.Z);
+                if (grow <= 0)
+                    return p;
+                int thigh = p.X >= 0 ? ThighL : ThighR;
+                var bone = Start[thigh] + (Rest[thigh] * ((p.Z - Start[thigh].Z) / Rest[thigh].Z));
+                float legs = Ease(0.8f, 0.7f, p.Z) * Ease(0, 0.04f, Math.Abs(p.X));
+                float cx = bone.X * legs, cy = Start[Pelvis].Y + ((bone.Y - Start[Pelvis].Y) * legs);
+                float x = p.X - cx, y = p.Y - cy;
+                float back = Ease(-0.03f, 0.03f, y);
+                return new Vector3(cx + (x * (1 + grow)), cy + (y * (1 + (grow * back))), p.Z);
+            }
+
+            static bool Body(int bone) => bone is Pelvis or Belly or ThighL or ThighR;
+            const float h = 0.001f;
+            for (int i = 0; i < Points.Length; i++)
+            {
+                if (!Body(BoneA[i]) || (Weight[i] > 0 && !Body(BoneB[i])))
+                    continue;
+                var p = Points[i];
+                var q = Grown(p);
+                if (q == p)
+                    continue;
+                // The stretch round the point, a column for each way; a normal goes by its inverse transpose.
+                var a = (Grown(p + new Vector3(h, 0, 0)) - Grown(p - new Vector3(h, 0, 0))) / (2 * h);
+                var b = (Grown(p + new Vector3(0, h, 0)) - Grown(p - new Vector3(0, h, 0))) / (2 * h);
+                var c = (Grown(p + new Vector3(0, 0, h)) - Grown(p - new Vector3(0, 0, h))) / (2 * h);
+                var n = Normals[i];
+                var turned = (Vector3.Cross(b, c) * n.X) + (Vector3.Cross(c, a) * n.Y) + (Vector3.Cross(a, b) * n.Z);
+                Points[i] = q;
+                if (turned.LengthSquared() > 1e-12f)
+                    Normals[i] = Vector3.Normalize(turned);
             }
         }
 
         /// <summary>Gives her the new proportions: bones, skin, feet, eyes, jaw and hair roots.</summary>
         private void Reshape()
         {
-            Bust(1.25f, 0.1f);
+            Breasts();
+            Hips();
             for (int b = 0; b < Bones; b++)
                 _shapedStart[b] = Parent[b] < 0 ? Start[b] : Map(Parent[b], Start[b]);
             for (int i = 0; i < Points.Length; i++)
@@ -2281,6 +2709,13 @@ internal sealed class FaceView : ShaderMeterView
             Jaw = Map(Head, Jaw);
             for (int i = 0; i < Roots.Length; i++)
                 Roots[i] = Map(Head, Roots[i]);
+            float top = float.MinValue, sole = float.MaxValue;
+            foreach (var p in Points)
+            {
+                top = Math.Max(top, p.Z);
+                sole = Math.Min(sole, p.Z);
+            }
+            Tall = top - sole;
             var moved = (Vector3[])_shapedStart.Clone();
             // Kept for Map: the model's own starts, so points given later in its terms still map.
             _modelStart = (Vector3[])Start.Clone();
@@ -2289,15 +2724,213 @@ internal sealed class FaceView : ShaderMeterView
 
         private Vector3[]? _modelStart;
 
+        /// <summary>The skin between her legs her pelvis's, going over to each thigh's away from her middle
+        /// and down the thigh. export-dancer.py gives the trunk round each hip to that side's leg, all of
+        /// it below the hip joint the thigh's: so the skin just left of her middle went with her left
+        /// thigh and the skin just right of it with her right, and as she opened her legs - à la
+        /// seconde, a grand jeté - the triangles across her crotch were torn open into a loose flap.
+        /// In the model's own measures, before her proportions change.</summary>
+        private void Groin()
+        {
+            const float crotch = 0.762f;
+            for (int i = 0; i < Points.Length; i++)
+            {
+                if (BoneA[i] != Pelvis || (BoneB[i] != ThighL && BoneB[i] != ThighR))
+                    continue;
+                var p = Points[i];
+                float m = Math.Clamp(Math.Abs(p.X) / 0.035f, 0, 1);
+                float down = Math.Clamp((crotch - p.Z) / 0.05f, 0, 1);
+                m = m * m * (3 - (2 * m));
+                down = down * down * (3 - (2 * down));
+                Weight[i] *= m + ((1 - m) * down);
+            }
+        }
+
+        /// <summary>Her face and jaw all her head's. export-dancer.py blends her trunk's bones by height,
+        /// and her neck meets her head at the height of her mouth: so her upper lip and the base of her
+        /// nose were for the most part her neck's, and stayed behind as she turned or tipped her head,
+        /// while her lower lip and chin, all her head's, went with it - her lips sheared apart. Now only
+        /// what lies over her neck - throat and nape - bends between the two; outside it, her head's.</summary>
+        private void HeadWhole()
+        {
+            for (int i = 0; i < Points.Length; i++)
+            {
+                if (BoneA[i] != Neck || BoneB[i] != Head)
+                    continue;
+                var p = Points[i];
+                float x = p.X / 0.055f, y = (p.Y + 0.03f) / 0.048f;
+                float t = Math.Clamp((MathF.Sqrt((x * x) + (y * y)) - 1) / 0.35f, 0, 1);
+                Weight[i] = Math.Max(Weight[i], t * t * (3 - (2 * t)));
+                if (Weight[i] >= 1)
+                    (BoneA[i], Weight[i]) = (Head, 0);
+            }
+        }
+
+        /// <summary>How far inside her mouth each point of her lips and mouth is, in metres: 0 on her face.</summary>
+        public float[] MouthIn = [];
+
+        /// <summary>Her lips parted where they meet, so her jaw opens her mouth: they meet in a fold
+        /// that runs back into her mouth, closed - nothing open between them - so each point near them
+        /// goes with the lower lip or stays with the upper, whichever it is nearer over her skin. The
+        /// lower lip goes with her jaw, less toward the corners, so her mouth opens to a lens shape; her
+        /// cheeks stretch. And how deep in the fold, or in her mouth behind it, each point is.</summary>
+        private void PartLips()
+        {
+            const float line = 1.466f;
+            int n = Points.Length;
+            static float Smooth(float a, float b, float x)
+            {
+                float t = Math.Clamp((x - a) / (b - a), 0, 1);
+                return t * t * (3 - (2 * t));
+            }
+
+            var near = new bool[n];
+            var region = new List<int>();
+            for (int i = 0; i < n; i++)
+            {
+                var p = Points[i];
+                if (Math.Abs(p.X) < 0.034f && Math.Abs(p.Z - line) < 0.014f && p.Y < -0.035f && (BoneA[i] == Head || BoneB[i] == Head))
+                {
+                    near[i] = true;
+                    region.Add(i);
+                }
+            }
+            var links = new List<int>[n];
+            foreach (int i in region)
+                links[i] = [];
+            for (int t = 0; t < Triangles.Length; t += 3)
+            {
+                for (int e = 0; e < 3; e++)
+                {
+                    int a = Triangles[t + e], b = Triangles[t + ((e + 1) % 3)];
+                    if (near[a] && near[b])
+                    {
+                        links[a].Add(b);
+                        links[b].Add(a);
+                    }
+                }
+            }
+            // Over her skin from below her lips and from above them at once: each point takes the side
+            // that reaches it first.
+            var dist = new float[n];
+            var lower = new bool[n];
+            var queue = new PriorityQueue<int, float>();
+            Array.Fill(dist, float.MaxValue);
+            foreach (int i in region)
+            {
+                float z = Points[i].Z;
+                if (Math.Abs(z - line) > 0.009f)
+                {
+                    dist[i] = 0;
+                    lower[i] = z < line;
+                    queue.Enqueue(i, 0);
+                }
+            }
+            while (queue.TryDequeue(out int i, out float at))
+            {
+                if (at > dist[i])
+                    continue;
+                foreach (int j in links[i])
+                {
+                    float to = at + Vector3.Distance(Points[i], Points[j]);
+                    if (to < dist[j])
+                    {
+                        dist[j] = to;
+                        lower[j] = lower[i];
+                        queue.Enqueue(j, to);
+                    }
+                }
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                var p = Points[i];
+                if (BoneA[i] != Head && BoneB[i] != Head)
+                    continue;
+                if (p.Z < 1.395f || p.Z > line + 0.03f || p.Y > -0.015f)
+                    continue;
+                float ax = Math.Abs(p.X);
+                bool below = near[i] && dist[i] < float.MaxValue ? lower[i] : p.Z < line;
+                // Not her throat, not behind her jaw, less out on her cheeks.
+                float regional = Math.Clamp((p.Z - 1.395f) / 0.03f, 0, 1) * Math.Clamp((-0.015f - p.Y) / 0.03f, 0, 1)
+                    * Math.Clamp(1 - ((ax - 0.03f) / 0.03f), 0, 1);
+                // Beside her mouth her cheeks stretch smoothly; her lips part.
+                float cheek = Math.Clamp((line + 0.006f - p.Z) / 0.02f, 0, 1);
+                float corner = 1 - (0.8f * Smooth(0.006f, 0.026f, ax));
+                float lip = below ? corner + ((1 - corner) * Math.Clamp((line - p.Z) / 0.012f, 0, 1)) : 0;
+                float mouth = 1 - Smooth(0.022f, 0.028f, ax);
+                float w = regional * (cheek + ((lip - cheek) * mouth));
+                Expression[(i * 6) + 2] = (byte)Math.Clamp(MathF.Round(w * 255), 0, 255);
+                Expressive[i] |= w > 0;
+            }
+
+            // How deep: how far behind the front of her face there - in the fold between her lips, on a
+            // surface not facing forward; deeper in, the inside of her mouth, which runs back some
+            // centimetres and up and down past her lips, any way it faces. Not under her nose, the
+            // skin there behind her nose's tip.
+            MouthIn = new float[n];
+            var box = new List<int>();
+            for (int i = 0; i < n; i++)
+            {
+                var p = Points[i];
+                if (Math.Abs(p.X) < 0.034f && Math.Abs(p.Z - line) < 0.035f && p.Y > -0.17f && p.Y < -0.035f && (BoneA[i] == Head || BoneB[i] == Head))
+                    box.Add(i);
+            }
+            foreach (int i in box)
+            {
+                var p = Points[i];
+                float close = p.Y, wide = p.Y;
+                foreach (int j in box)
+                {
+                    var q = Points[j];
+                    if (q.Y >= wide)
+                        continue;
+                    float dx = Math.Abs(q.X - p.X), dz = Math.Abs(q.Z - p.Z);
+                    if (dx < 0.003f && dz < 0.003f)
+                    {
+                        wide = q.Y;
+                        if (dx < 0.0012f && dz < 0.0012f && q.Y < close)
+                            close = q.Y;
+                    }
+                }
+                float shallow = 0;
+                if (near[i])
+                {
+                    float facing = Math.Clamp((Normals[i].Y + 0.6f) / 0.3f, 0, 1);
+                    float depth = Math.Max(0, p.Y - close - 0.0015f);
+                    shallow = depth * Math.Max(facing, Math.Clamp((depth - 0.003f) / 0.003f, 0, 1));
+                }
+                float deep = p.Y - wide;
+                float deepEnough = p.Z > line + 0.014f ? 0.025f : 0.015f;
+                MouthIn[i] = Math.Max(shallow, deep > deepEnough ? deep : 0);
+            }
+            // And the points where one side joins the other: what stretches between them as her mouth
+            // opens is its inside.
+            foreach (int i in region)
+            {
+                float mouth = 1 - Smooth(0.02f, 0.027f, Math.Abs(Points[i].X));
+                if (mouth <= 0 || dist[i] == float.MaxValue)
+                    continue;
+                foreach (int j in links[i])
+                {
+                    if (dist[j] < float.MaxValue && lower[j] != lower[i])
+                    {
+                        MouthIn[i] = Math.Max(MouthIn[i], 0.003f * mouth);
+                        break;
+                    }
+                }
+            }
+        }
+
         private static Dancer? Load()
         {
             try
             {
                 var assembly = typeof(Dancer).Assembly;
-                using var raw = assembly.GetManifestResourceStream("Face.dancer.bin.gz");
+                using var raw = assembly.GetManifestResourceStream("Face.dancer.gz");
                 if (raw is null)
                 {
-                    Failure = "no Face.dancer.bin.gz among " + assembly.GetManifestResourceNames().Length + " resources ("
+                    Failure = "no Face.dancer.gz among " + assembly.GetManifestResourceNames().Length + " resources ("
                         + string.Join(", ", assembly.GetManifestResourceNames().Where(n => n.StartsWith("Face", StringComparison.OrdinalIgnoreCase))) + ")";
                     return null;
                 }
@@ -2310,7 +2943,7 @@ internal sealed class FaceView : ShaderMeterView
                 var magic = r.ReadBytes(4);
                 if (magic.Length != 4 || magic[0] != 'M' || magic[1] != 'P' || magic[2] != 'D' || magic[3] != '1')
                 {
-                    Failure = $"Face.dancer.bin.gz unpacked to {unpacked.Length} bytes starting {Convert.ToHexString(magic)}, not MPD1";
+                    Failure = $"Face.dancer.gz unpacked to {unpacked.Length} bytes starting {Convert.ToHexString(magic)}, not MPD1";
                     return null;
                 }
                 Vector3 Vec() => new(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
@@ -2394,6 +3027,9 @@ internal sealed class FaceView : ShaderMeterView
                 d.Lengths = new float[roots];
                 for (int i = 0; i < roots; i++)
                     d.Lengths[i] = r.ReadSingle();
+                d.HeadWhole();
+                d.Groin();
+                d.PartLips();
                 d.Reshape();
                 d.Hair(normals);
                 return d;
@@ -2497,6 +3133,60 @@ internal sealed class FaceView : ShaderMeterView
                 {
                     GuideOf[(i * 3) + k] = pick[k];
                     GuideWeight[(i * 3) + k] = w[k] / total;
+                }
+            }
+            Comb();
+        }
+
+        /// <summary>Her hair combed, as it lies while she stands still: each guide hair from its root
+        /// along her scalp the way it is combed, bending down as it goes and as her head curves under
+        /// it, until it leaves her head at its widest and hangs close to her neck, shoulders and back.
+        /// Moving, the hair is held to this - firmly by the roots, less and less toward the ends - as
+        /// hair keeps its style (AMD's TressFX, and Tomb Raider's hair, hold theirs so).</summary>
+        private void Comb()
+        {
+            const float layer = 1.05f;
+            (Vector3 Centre, Vector3 Radii)[] body =
+            [
+                (Map(Neck, new(0, -0.01f, 1.43f)), new Vector3(0.055f, 0.055f, 0.08f) * Shape(Neck).Wide),
+                (Map(Chest, new(0, 0.005f, 1.25f)), new Vector3(0.15f, 0.1f, 0.15f) * Shape(Chest).Wide),
+                (Map(UpperL, new(0.17f, 0.01f, 1.29f)), new Vector3(0.055f, 0.055f, 0.06f) * Shape(UpperL).Wide),
+                (Map(UpperR, new(-0.17f, 0.01f, 1.29f)), new Vector3(0.055f, 0.055f, 0.06f) * Shape(UpperR).Wide),
+            ];
+            var head = HeadRadii * layer;
+            Groom = new Vector3[Guides.Length * Nodes];
+            for (int g = 0; g < Guides.Length; g++)
+            {
+                int r = Guides[g], o = g * Nodes;
+                float seg = Lengths[r] / (Nodes - 1);
+                var p = Roots[r];
+                var dir = RootDirs[r];
+                Groom[o] = p;
+                for (int k = 1; k < Nodes; k++)
+                {
+                    // Its weight turns it down, and a little back, piece by piece.
+                    dir = Vector3.Normalize(dir + new Vector3(0, 0.08f, -0.35f));
+                    var next = p + (dir * seg);
+                    // Over her head - down to about its widest - it lies on it; never in it.
+                    var local = (next - HeadCentre) / head;
+                    float l = local.Length();
+                    if (l > 1e-5f)
+                    {
+                        float over = Math.Clamp(((local.Z / l) + 0.25f) / 0.25f, 0, 1);
+                        var onto = HeadCentre + (local / l * head);
+                        next = l < 1 ? onto : Vector3.Lerp(next, onto, over);
+                    }
+                    foreach (var (centre, radii) in body)
+                    {
+                        var q = (next - centre) / radii;
+                        float m = q.Length();
+                        if (m < 1 && m > 1e-5f)
+                            next = centre + (q / m * radii);
+                    }
+                    var step = next - p;
+                    dir = step.LengthSquared() > 1e-12f ? Vector3.Normalize(step) : -Vector3.UnitZ;
+                    p += dir * seg;
+                    Groom[o + k] = p;
                 }
             }
         }

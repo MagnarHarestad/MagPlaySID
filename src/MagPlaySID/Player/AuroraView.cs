@@ -6,7 +6,9 @@ namespace MagPlaySid.Player;
 /// The music as northern lights over a treeline on a starry night: curtains of green light hanging
 /// in rays from a bright lower edge, violet high up, pink under the edge - sheets in the sky, winding
 /// toward and away from us, waves running along them. The bass lifts and brightens them, the middle
-/// sets the waves going faster, the treble sets their rays drifting, and a beat flares them.
+/// sets the waves going faster, the treble sets their rays drifting, and a beat flares them - each
+/// eased in over a moment, as the real ones change: the waves and rays go on from where they are,
+/// only faster or slower, and the curtains rise, fall and brighten gradually.
 /// Without a graphics card it is a night sky with a green glow low over the ground.
 /// </summary>
 internal sealed class AuroraView : ShaderMeterView
@@ -14,6 +16,41 @@ internal sealed class AuroraView : ShaderMeterView
     private static readonly SKRuntimeEffect? Shader = Compile(Source);
 
     protected override SKRuntimeEffect? Effect => Shader;
+
+    // How far the waves and the rays have gone, and the music eased: the bass as the curtains'
+    // height and as their light, the beat as a flare. On the render thread.
+    private double _last = double.NaN;
+    private float _pace, _drift, _busy, _bright, _lift, _shine, _flare;
+
+    /// <summary>On by the tune's time since the last picture: the waves and rays moved on at a speed
+    /// the middle and the treble set - so a change in the music changes only how fast they go, never
+    /// where they are - and the music followed, over a moment, not at once.</summary>
+    protected override void Prepare(Look look, float width, float height)
+    {
+        float step = double.IsNaN(_last) ? 0 : (float)Math.Clamp(look.Time - _last, 0, 0.1);
+        _last = look.Time;
+        _busy = Ease(_busy, look.Mid, step, 1.2f);
+        _bright = Ease(_bright, look.High, step, 0.8f);
+        _pace += step * (0.8f + (0.9f * _busy));
+        _drift += step * (0.3f + (0.7f * _bright));
+        _lift = Ease(_lift, look.Bass, step, look.Bass > _lift ? 0.45f : 0.9f);
+        _shine = Ease(_shine, look.Bass, step, look.Bass > _shine ? 0.15f : 0.4f);
+        _flare = Ease(_flare, look.Beat, step, look.Beat > _flare ? 0.07f : 0.3f);
+    }
+
+    /// <summary><paramref name="now"/> gone toward <paramref name="wanted"/> for <paramref name="step"/>
+    /// seconds, most of the way in <paramref name="seconds"/>.</summary>
+    private static float Ease(float now, float wanted, float step, float seconds) =>
+        now + ((wanted - now) * (1 - MathF.Exp(-step / seconds)));
+
+    protected override void AddInputs(GRContext gpu, SKRuntimeEffectUniforms uniforms, SKRuntimeEffectChildren children)
+    {
+        uniforms["pace"] = _pace;
+        uniforms["drift"] = _drift;
+        uniforms["lift"] = _lift;
+        uniforms["shine"] = _shine;
+        uniforms["flare"] = _flare;
+    }
 
     /// <summary>Without the graphics card: a night sky with a green glow low over the ground,
     /// rising with the bass.</summary>
@@ -23,9 +60,9 @@ internal sealed class AuroraView : ShaderMeterView
             [new SKColor(0x00, 0x02, 0x08), new SKColor(0x06, 0x0D, 0x18)], SKShaderTileMode.Clamp);
         using (var paint = new SKPaint { Shader = sky })
             canvas.DrawRect(0, 0, width, height, paint);
-        float lift = 0.15f + (0.25f * look.Bass) + (0.1f * look.Beat);
+        float lift = 0.15f + (0.25f * _lift) + (0.1f * _flare);
         using var glow = SKShader.CreateLinearGradient(new SKPoint(0, height * 0.9f), new SKPoint(0, height * (0.5f - lift)),
-            [new SKColor(0x20, 0xFF, 0x70, (byte)(90 + (110 * look.Bass))), new SKColor(0x80, 0x30, 0xD0, 40), SKColors.Transparent],
+            [new SKColor(0x20, 0xFF, 0x70, (byte)Math.Clamp(90 + (110 * _shine), 0, 255)), new SKColor(0x80, 0x30, 0xD0, 40), SKColors.Transparent],
             [0f, 0.6f, 1f], SKShaderTileMode.Clamp);
         using (var paint = new SKPaint { Shader = glow })
             canvas.DrawRect(0, 0, width, height * 0.9f, paint);
@@ -37,10 +74,13 @@ internal sealed class AuroraView : ShaderMeterView
     private const string Source = """
         uniform float2 resolution;
         uniform float time;
-        uniform float bass;
-        uniform float mid;
-        uniform float high;
-        uniform float beat;
+        // How far the waves and the rays have gone; the bass, eased, as the curtains' height and
+        // as their light; a beat's flare.
+        uniform float pace;
+        uniform float drift;
+        uniform float lift;
+        uniform float shine;
+        uniform float flare;
 
         float hash(float2 p) {
             p = fract(p * float2(123.34, 456.21));
@@ -93,7 +133,6 @@ internal sealed class AuroraView : ShaderMeterView
             float u = (p.x - 0.5 * resolution.x / resolution.y) * 1.7;
             float v = (p.y - 0.04) * 1.7;
             float3 light = float3(0.0);
-            float pace = t * (0.8 + 0.9 * mid);
             for (int i = 0; i < 3; i++) {
                 float fi = float(i);
                 float near = 3.4 + 2.4 * fi + 1.2 * sin(t * 0.13 + fi * 2.1);
@@ -110,14 +149,14 @@ internal sealed class AuroraView : ShaderMeterView
                 }
                 float x = u * s;
                 // The lower edge in the sky, rising and falling a little along the curtain.
-                float base = 1.6 + 0.3 * fi + (noise1(x * 0.35 + pace * 0.3 + fi * 5.0) - 0.5) * 0.6 - 0.25 * bass;
+                float base = 1.6 + 0.3 * fi + (noise1(x * 0.35 + pace * 0.3 + fi * 5.0) - 0.5) * 0.6 - 0.25 * lift;
                 float d = v * s - base;
-                float height = 1.4 + 0.6 * fi + 1.2 * bass;
+                float height = 1.4 + 0.6 * fi + 1.2 * lift;
                 float over = reached(0.0, d);
                 float thin = 1.0 / s;
                 float glow = over * exp(-d / height) * (0.55 + 0.45 * exp(-d * 3.0)) + exp(-abs(d) * 22.0) * 0.9 + (1.0 - over) * exp(min(d, 0.0) * 25.0) * 0.5;
                 // Rays straight up the sheet: they narrow as it goes away, drift along it with the treble.
-                float rays = 0.45 + 0.55 * noise1(x * 9.0 + t * (0.3 + 0.7 * high) + fi * 3.1);
+                float rays = 0.45 + 0.55 * noise1(x * 9.0 + drift + fi * 3.1);
                 rays *= 0.65 + 0.35 * noise1(x * 2.2 - t * 0.25);
                 float stretch = 0.3 + 0.7 * ease(0.25, 0.8, noise1(x * 0.25 + t * 0.07 + fi * 11.0));
                 // Seen edge-on, where it folds, there is more light in the line of sight.
@@ -129,10 +168,10 @@ internal sealed class AuroraView : ShaderMeterView
                 float far = exp(-(s - 4.0) * 0.09) * reached(0.0, v);
                 light += c * glow * rays * stretch * fold * far * (0.7 - 0.12 * fi) * clamp(4.5 * thin + 0.2, 0.0, 1.2);
             }
-            light *= (0.6 + 0.8 * bass + 0.45 * beat) * (1.0 - 0.75 * ease(0.7, 1.05, p.y));
+            light *= (0.6 + 0.8 * shine + 0.45 * flare) * (1.0 - 0.75 * ease(0.7, 1.05, p.y));
             col += light;
             // The curtains light the sky near the ground a little.
-            col += float3(0.02, 0.09, 0.05) * (0.4 + bass) * (1.0 - ease(0.0, 0.5, p.y));
+            col += float3(0.02, 0.09, 0.05) * (0.4 + shine) * (1.0 - ease(0.0, 0.5, p.y));
 
             // A treeline against it: a low ridge, spruce tips standing up from it.
             float ridge = 0.085 + 0.035 * noise1(p.x * 5.0) + 0.015 * noise1(p.x * 17.0);

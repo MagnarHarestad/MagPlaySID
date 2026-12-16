@@ -2,10 +2,10 @@
 # download.blender.org/demo/asset-bundles/human-base-meshes/), its realistic female body as a mesh
 # with a skeleton of our own: joints found where its parts meet (upper arm and forearm, thigh and
 # shin...), each vertex weighted to one or two bones, so the meter can pose her as a dancer.
-# Writes dancer.bin.gz: joints, vertices (position, normal, bones, expression weights), triangles,
+# Writes dancer.gz: joints, vertices (position, normal, bones, expression weights), triangles,
 # hair roots over her scalp, her eyes.
 #
-#   blender -b --factory-startup human_base_meshes_bundle.blend --python 3d-objects/export-dancer.py -- <dancer.bin.gz>
+#   blender -b --factory-startup human_base_meshes_bundle.blend --python 3d-objects/export-dancer.py -- <dancer.gz>
 #
 # Units are metres: x to her left (the viewer's right as she faces the viewer), y behind her
 # (she faces -y), z up; the origin on the floor under her middle.
