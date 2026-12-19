@@ -56,13 +56,17 @@ internal static class AppUpdate
     {
         if (Environment.ProcessPath is not { } exe || Path.GetDirectoryName(exe) is not { } folder)
             return null;
-        // A build has its code beside the program; a release package has it inside it.
-        if (File.Exists(Path.Combine(folder, "MagPlaySID.dll")))
-            return null;
-        if (!OperatingSystem.IsMacOS())
-            return folder;
-        string app = Path.GetFullPath(Path.Combine(folder, "..", ".."));
-        return app.EndsWith(".app", StringComparison.OrdinalIgnoreCase) ? app : null;
+        // On a Mac the package is MagPlaySID.app, its code beside the program in Contents/MacOS:
+        // running from inside one is what makes it a release copy. A build runs from no .app.
+        if (OperatingSystem.IsMacOS())
+        {
+            string app = Path.GetFullPath(Path.Combine(folder, "..", ".."));
+            return app.EndsWith(".app", StringComparison.OrdinalIgnoreCase)
+                && Path.GetFileName(folder) == "MacOS" && Path.GetFileName(Path.GetDirectoryName(folder)) == "Contents"
+                ? app : null;
+        }
+        // Elsewhere a build has its code beside the program; a release package has it inside it.
+        return File.Exists(Path.Combine(folder, "MagPlaySID.dll")) ? null : folder;
     }
 
     /// <summary>The folder the update is unpacked into and the list of what was moved aside is kept
@@ -77,6 +81,10 @@ internal static class AppUpdate
             return "there is no package for this system in the release";
         if (installed is null)
             return "this copy is not one unpacked from a release package";
+        // Opened where it was downloaded, macOS runs a copy of the app from a hidden place no one
+        // may write in, so it cannot be replaced: moved to Applications, it runs from there.
+        if (OperatingSystem.IsMacOS() && installed.Contains("/AppTranslocation/", StringComparison.Ordinal))
+            return "macOS runs this copy from a hidden, read-only place - move MagPlaySID to Applications first, open it from there, and update then";
         string probe = Path.Combine(Home(installed), ".magplaysid-write-test");
         try
         {
