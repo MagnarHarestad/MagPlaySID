@@ -242,11 +242,48 @@ public static class AudioOutput
                 }
                 if (read < count)
                     Array.Clear(buffer, offset + read, count - read);
+                Ease(turn, buffer, offset, frames);
                 if (_voice is not null || _duck < 1)
                     SayOver(buffer, offset, frames);
                 _delivered += frames;
             }
             return count;
+        }
+
+        // The last frame sent, the turn it came from, and what is left of a jump being eased.
+        private Turn? _heard;
+        private float _lastLeft, _lastRight, _jumpLeft, _jumpRight;
+
+        /// <summary>Over in about 3 ms: a jump eased out in that is heard as no click.</summary>
+        private const float EaseSeconds = 0.003f;
+
+        /// <summary>A tune started, stopped or followed by another: the sound jumps from where the
+        /// last one left it to where this one begins, and the speakers click. The jump is eased out
+        /// instead, over a few milliseconds. Called under the lock.</summary>
+        private void Ease(Turn? turn, byte[] buffer, int offset, int frames)
+        {
+            if (frames == 0)
+                return;
+            var mix = System.Runtime.InteropServices.MemoryMarshal.Cast<byte, short>(buffer.AsSpan(offset, frames * 4));
+            if (turn != _heard)
+            {
+                _heard = turn;
+                _jumpLeft = _lastLeft - mix[0];
+                _jumpRight = _lastRight - mix[1];
+            }
+            if (MathF.Abs(_jumpLeft) >= 1 || MathF.Abs(_jumpRight) >= 1)
+            {
+                float keep = MathF.Exp(-1f / (EaseSeconds * WaveFormat.SampleRate));
+                for (int f = 0; f < frames; f++)
+                {
+                    mix[2 * f] = (short)Math.Clamp(MathF.Round(mix[2 * f] + _jumpLeft), short.MinValue, short.MaxValue);
+                    mix[(2 * f) + 1] = (short)Math.Clamp(MathF.Round(mix[(2 * f) + 1] + _jumpRight), short.MinValue, short.MaxValue);
+                    _jumpLeft *= keep;
+                    _jumpRight *= keep;
+                }
+            }
+            _lastLeft = mix[^2];
+            _lastRight = mix[^1];
         }
 
         /// <summary>The voice said from now, over what plays.</summary>

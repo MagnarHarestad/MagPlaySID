@@ -50,7 +50,8 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
     private long _written;
     private readonly List<(long Device, long Tune, int Rate)> _turns = [(0, 0, 1)];
     private long _device, _tuneSample;
-    private float _applied = -1;
+    // The gain the last buffer ended on: from silence at the start, so the first sound fades in.
+    private float _applied;
     private readonly bool[] _muted = new bool[2];
 
     // The notes heard, in order of their start, and the longest of them - how far back to look.
@@ -138,6 +139,13 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
             var read = new float[4096 * channels];
             var stereo = new float[4096 * 2];
             var made = new float[16384];
+            // A steady offset taken out: some recordings' silence sits well off zero, and the step
+            // from the stream's true silence to it clicks in the speakers as a tune starts, stops and
+            // ends. A high-pass at 5 Hz, far below anything heard, started from the first sample so
+            // the start itself is silent.
+            float keep = 1 - (2 * MathF.PI * 5 / decoder.SampleRate);
+            float inL = 0, inR = 0, outL = 0, outR = 0;
+            bool first = true;
             while (!_stopping)
             {
                 int got = decoder.Read(read);
@@ -153,8 +161,13 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
                 {
                     // Mono to both sides; more than two channels, the first two.
                     float l = read[i * channels], r = channels > 1 ? read[(i * channels) + 1] : l;
-                    stereo[2 * i] = l;
-                    stereo[(2 * i) + 1] = r;
+                    if (first)
+                        (inL, inR, first) = (l, r, false);
+                    outL = l - inL + (keep * outL);
+                    outR = r - inR + (keep * outR);
+                    (inL, inR) = (l, r);
+                    stereo[2 * i] = outL;
+                    stereo[(2 * i) + 1] = outR;
                 }
                 count = resampler.Process(stereo.AsSpan(0, frames * 2), ref made);
                 Put(made.AsSpan(0, count));
@@ -202,8 +215,14 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
     public int Read(byte[] buffer, int offset, int count)
     {
         int frames = count / 4;
+        int was = _playing;
         int rate = Paused ? 0 : _speed;
         _playing = rate;
+        // Paused while sounding: this one buffer plays on at the speed it had, faded to silence, as
+        // a sound stopped dead mid-wave clicks. Started again, it fades in from silence.
+        bool fading = rate == 0 && was != 0;
+        if (fading)
+            rate = was;
         var output = MemoryMarshal.Cast<byte, short>(buffer.AsSpan(offset, frames * 4));
         if (rate == 0)
         {
@@ -211,10 +230,11 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
             lock (_turns)
                 _device += frames;
             output.Clear();
+            _applied = 0;
             return frames * 4;
         }
 
-        float volume = _volume, gain = _applied < 0 ? volume : _applied;
+        float volume = fading ? 0 : _volume, gain = _applied < 0 ? volume : _applied;
         float step = (volume - gain) / Math.Max(1, frames);
         float scale = rate == 1 ? 1 : FastForwardVolume / rate;
         Turn(rate);
