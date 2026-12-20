@@ -1395,7 +1395,7 @@ internal sealed partial class PlaylistStrip : Border
         try
         {
             // A recording is known by its start, as the window knows it: it may be an hour long.
-            bytes = MagPlay.Audio.AudioFile.IsAudioName(tune.Path) ? await Task.Run(() => Playlist.RecordingKey(tune.Path))
+            bytes = MagPlaySid.Video.Films.IsRecordingName(tune.Path) ? await Task.Run(() => Playlist.RecordingKey(tune.Path))
                 : await Task.Run(() => SidFile.ReadFile(tune.Path));
             file = SidFile.Looks(bytes) ? SidFile.Parse(bytes) : null;
         }

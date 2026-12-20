@@ -45,12 +45,19 @@ internal static class SheetMusic
         (1, _ => true),
     ];
 
-    private sealed record Clef(bool Treble, int Shift, string? Mark);
+    internal sealed record Clef(bool Treble, int Shift, string? Mark);
 
-    private readonly record struct Piece(int At, int Steps, int? Pitch, bool TiedFromBefore, bool TiedOn);
+    /// <summary>A note or rest as written: where, how many steps, its pitch or none for a rest, and
+    /// whether it is tied from the piece before and on to the next.</summary>
+    internal readonly record struct Piece(int At, int Steps, int? Pitch, bool TiedFromBefore, bool TiedOn);
+
+    /// <summary>The most staves a line of the page holds: a module of more channels is engraved with
+    /// its first so many that play notes.</summary>
+    public const int MostVoices = 12;
 
     public static void WritePdf(NoteSheet sheet, Stream stream, string product)
     {
+        sheet = sheet.FirstVoices(MostVoices);
         var metadata = new SKDocumentPdfMetadata
         {
             Title = sheet.Title,
@@ -115,7 +122,7 @@ internal static class SheetMusic
             y += SystemHeight(sheet) + SystemGap;
         }
 
-        text.Draw(canvas, $"Transcribed by {product} from the tune's own playback", Margin, PageHeight - Margin + 6, 7.5f, colour: Faint);
+        text.Draw(canvas, $"Transcribed by {product} {sheet.Origin}", Margin, PageHeight - Margin + 6, 7.5f, colour: Faint);
         string number = $"page {page + 1} of {PageCount(sheet)}";
         text.Draw(canvas, number, PageWidth - Margin - text.Width(number, 7.5f), PageHeight - Margin + 6, 7.5f, colour: Faint);
     }
@@ -269,7 +276,7 @@ internal static class SheetMusic
 
     /// <summary>A voice's notes and the rests between them, split at bar lines and into the values
     /// a beat allows; a note's pieces tied.</summary>
-    private static List<Piece> PiecesOf(IReadOnlyList<SheetNote> notes, int steps)
+    internal static List<Piece> PiecesOf(IReadOnlyList<SheetNote> notes, int steps)
     {
         var pieces = new List<Piece>();
         void Add(int from, int length, int? pitch)
@@ -307,7 +314,7 @@ internal static class SheetMusic
 
     /// <summary>The clef a voice reads best in: treble from G below middle C up, with an octave
     /// sign for a voice that lies far above it, bass below with one for far below.</summary>
-    private static Clef ClefOf(IReadOnlyList<SheetNote> notes)
+    internal static Clef ClefOf(IReadOnlyList<SheetNote> notes)
     {
         if (notes.Count == 0)
             return new Clef(true, 0, null);

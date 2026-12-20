@@ -78,6 +78,9 @@ internal sealed class PlayerWindow : Window
     /// <summary>The meter's own button, in its top right corner: the meter full screen, and back.</summary>
     private readonly TransportButton _meterFull = new(TransportGlyph.FullScreen) { Quiet = true };
 
+    /// <summary>A film's picture, over the meter while a film plays - and full screen, a film player.</summary>
+    private readonly Video.VideoView _videoView = new() { IsVisible = false };
+
     /// <summary>The window's layout, hidden while a meter is full screen, and what the meter fills then.</summary>
     private DockPanel _layout = null!;
     private readonly Panel _fullHost = new() { IsVisible = false, Background = SidPlayerPalette.Brush(SidPlayerPalette.Background) };
@@ -155,11 +158,16 @@ internal sealed class PlayerWindow : Window
     private readonly MenuItem _everySong = new();
     private readonly MenuItem _exportNotes = new();
 
-    /// <summary>The notes as text and as sheet music: a .sid's transcription only - a module's
-    /// patterns are its own, but its notes go to MIDI.</summary>
+    /// <summary>The notes as text, as sheet music, as MusicXML for a notation program and as MIDI:
+    /// a .sid's transcription, a module's notes as its player plays them, a recording's as heard.</summary>
     private readonly MenuItem _notesAsText = new() { Header = "As text..." };
     private readonly MenuItem _notesAsSheet = new() { Header = "As sheet music (PDF)..." };
+    private readonly MenuItem _notesAsMusicXml = new() { Header = "As sheet music (MusicXML)..." };
+    private readonly MenuItem _notesAsMidi = new() { Header = "As MIDI..." };
     private readonly MenuItem _exportSound = new();
+
+    /// <summary>Export sound's formats: a recording's own is left out, as there is nothing to make of it.</summary>
+    private readonly Dictionary<SoundFormat, MenuItem> _soundFormats = [];
     private readonly TextBlock _songLabel = new() { Text = "SONG", VerticalAlignment = VerticalAlignment.Center };
     private readonly StackPanel _songPills = new() { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
     private readonly ScrollViewer _songScroller = new();
@@ -667,6 +675,30 @@ internal sealed class PlayerWindow : Window
         spectrumHost.Children.Add(_landscape);
         spectrumHost.Children.Add(_empty);
         spectrumHost.Children.Add(_wordsView);
+        spectrumHost.Children.Add(_videoView);
+        _videoView.PlayPause += TogglePause;
+        _videoView.ToggleFullScreen += ToggleMeterFullScreen;
+        _videoView.LeaveFullScreen += () =>
+        {
+            if (_fullFrom is not null)
+                ToggleMeterFullScreen();
+        };
+        _videoView.SeekTo += JumpTo;
+        _videoView.Skip += seconds =>
+        {
+            if (_length is { Total.TotalSeconds: > 0 } length && _engine is { } playing)
+                JumpTo((PositionWithinSong(playing.TuneSampleAt(_output?.SamplesPlayed ?? 0)).TotalSeconds + seconds) / length.Total.TotalSeconds);
+        };
+        _videoView.VolumeChanged += volume =>
+        {
+            // The film's own volume slider turns the window's knob: one volume, kept as the knob's is.
+            _volumeKnob.Value = volume;
+            if (_engine is { } engine)
+                engine.Volume = _volumeKnob.Gain;
+            _pianoSynth.Volume = _volumeKnob.Gain;
+            _settings.Volume = _volumeKnob.Value;
+            _settings.Save();
+        };
         // Last, so the meters made later go under it.
         _meterFull.HorizontalAlignment = HorizontalAlignment.Right;
         _meterFull.VerticalAlignment = VerticalAlignment.Top;
@@ -853,19 +885,22 @@ internal sealed class PlayerWindow : Window
         _exportNotes.Header = "Export notes";
         _notesAsText.Click += (_, _) => _ = ExportNotesAsync(NotesFormat.Text);
         _notesAsSheet.Click += (_, _) => _ = ExportNotesAsync(NotesFormat.Pdf);
-        var asMidi = new MenuItem { Header = "As MIDI..." };
-        asMidi.Click += (_, _) => _ = ExportNotesAsync(NotesFormat.Midi);
+        _notesAsMusicXml.Click += (_, _) => _ = ExportNotesAsync(NotesFormat.MusicXml);
+        _notesAsMidi.Click += (_, _) => _ = ExportNotesAsync(NotesFormat.Midi);
         _exportNotes.Items.Add(_notesAsText);
         _exportNotes.Items.Add(_notesAsSheet);
-        _exportNotes.Items.Add(asMidi);
+        _exportNotes.Items.Add(_notesAsMusicXml);
+        _exportNotes.Items.Add(_notesAsMidi);
         _exportNotes.IsEnabled = false;
 
-        // The song playing's sound, once its length is known - or known not to be.
+        // The song playing's sound, once its length is known - or known not to be; a recording's
+        // in any format but its own.
         _exportSound.Header = "Export sound";
-        foreach (var format in new[] { SoundFormat.Wav, SoundFormat.Flac, SoundFormat.Mp3 })
+        foreach (var format in SoundExport.Formats)
         {
             var item = new MenuItem { Header = $"As {SoundExport.Name(format)}..." };
             item.Click += (_, _) => _ = ExportSoundAsync(format);
+            _soundFormats[format] = item;
             _exportSound.Items.Add(item);
         }
         _exportSound.IsEnabled = false;
@@ -1338,6 +1373,7 @@ internal sealed class PlayerWindow : Window
             WindowState = from.State;
             _meterFull.Glyph = TransportGlyph.FullScreen;
             ToolTip.SetTip(_meterFull, "Full screen - Esc leaves it");
+            _videoView.FullScreen = false;
             return;
         }
         int index = _layout.Children.IndexOf(_spectrumHost);
@@ -1351,6 +1387,8 @@ internal sealed class PlayerWindow : Window
         WindowState = WindowState.FullScreen;
         _meterFull.Glyph = TransportGlyph.LeaveFullScreen;
         ToolTip.SetTip(_meterFull, "Leave full screen (Esc)");
+        // A film full screen is a film player: its controls come with the mouse.
+        _videoView.FullScreen = _videoView.IsVisible;
     }
 
     /// <summary>A meter made the first time it is chosen, put under the empty window's text.</summary>
@@ -1447,6 +1485,31 @@ internal sealed class PlayerWindow : Window
                 $"This is the latest MagPlaySID, {UpdateCheck.Describe(UpdateCheck.Current)}.");
         else
             await OfferUpdateAsync(latest);
+    }
+
+    /// <summary>Set while VLC's engine is offered: a playlist of films asks once, not for each.</summary>
+    private bool _offeringVideo;
+
+    /// <summary>VLC's engine offered for download, a film waiting for it - played once it is in place.</summary>
+    private async Task OfferVideoEngineAsync(string film)
+    {
+        if (_offeringVideo)
+            return;
+        _offeringVideo = true;
+        try
+        {
+            if (!Video.VideoFiles.Available)
+            {
+                await MessageWindow.ShowAsync(this, "Cannot play this film", "There is no VLC engine for this computer's system and processor.");
+                return;
+            }
+            if (await Video.VideoDownloadWindow.ShowAsync(this))
+                Load(film);
+        }
+        finally
+        {
+            _offeringVideo = false;
+        }
     }
 
     /// <summary>A newer release offered - updated in place on Update, then this copy closed as the
@@ -1610,45 +1673,61 @@ internal sealed class PlayerWindow : Window
     {
         Text,
         Pdf,
+        MusicXml,
         Midi,
     }
 
-    /// <summary>The song playing's notes saved where the user says: a .sid's transcription as text,
-    /// engraved as sheet music in a PDF, or as MIDI; a module's as MIDI. Made off the UI thread - a
-    /// long tune is many pages.</summary>
+    /// <summary>The song playing's notes saved where the user says: as text, engraved as sheet music
+    /// in a PDF, as MusicXML or as MIDI - a .sid's transcription, a module's notes as its player
+    /// plays them, a recording's as heard in it. Made off the UI thread - a long tune is many pages,
+    /// and a module is played through for its notes.</summary>
     private async Task ExportNotesAsync(NotesFormat format)
     {
         string product = UpdateCheck.Product;
         string suggested;
-        Action<Stream> write;
-        if (_module is { } module && _path is { } modulePath && format == NotesFormat.Midi)
+        Func<NoteSheet> sheetOf;
+        Func<MidiFile> midiOf;
+        if (_module is { } module && _path is { } modulePath)
         {
             var length = _length?.Total ?? UnmeasuredLength;
             suggested = SoundExport.FileName(module, modulePath);
-            write = stream => MidiExport.FromModule(module, modulePath, length, product).Write(stream);
+            sheetOf = () => NoteSheets.FromModule(module, modulePath, length);
+            midiOf = () => MidiExport.FromModule(module, modulePath, length, product);
         }
         else if (_file is { } file && _transcription is { } transcription && _wholeTranscribed)
         {
             var sheet = NoteSheet.Of(file, _song, transcription.Score, transcription.Timeline);
             suggested = sheet.FileName;
             int song = _song;
-            write = format switch
-            {
-                NotesFormat.Pdf => stream => SheetMusic.WritePdf(sheet, stream, product),
-                NotesFormat.Midi => stream => MidiExport.FromSid(file, song, transcription.Score, transcription.Timeline, product).Write(stream),
-                _ => stream =>
-                {
-                    using var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false), leaveOpen: true);
-                    writer.Write(sheet.ToText(product));
-                },
-            };
+            sheetOf = () => sheet;
+            midiOf = () => MidiExport.FromSid(file, song, transcription.Score, transcription.Timeline, product);
+        }
+        else if (_recording is { } recording && _heardNotes.TryGetValue(recording, out var heard))
+        {
+            var tags = _recordingTags ?? new AudioTags(null, null, null, null);
+            suggested = Path.GetFileNameWithoutExtension(recording);
+            string name = string.IsNullOrWhiteSpace(tags.Title) ? suggested : tags.Title.Trim();
+            sheetOf = () => NoteSheets.FromRecording(heard, recording, tags);
+            midiOf = () => MidiExport.FromRecording(heard, name, product);
         }
         else
             return;
+        Action<Stream> write = format switch
+        {
+            NotesFormat.Pdf => stream => SheetMusic.WritePdf(sheetOf(), stream, product),
+            NotesFormat.MusicXml => stream => MusicXml.Write(sheetOf(), stream, product),
+            NotesFormat.Midi => stream => midiOf().Write(stream),
+            _ => stream =>
+            {
+                using var writer = new StreamWriter(stream, new System.Text.UTF8Encoding(false), leaveOpen: true);
+                writer.Write(sheetOf().ToText(product));
+            },
+        };
 
         var (title, extension, kind) = format switch
         {
             NotesFormat.Pdf => ("Export the notes as sheet music", "pdf", "PDF"),
+            NotesFormat.MusicXml => ("Export the notes as MusicXML", "musicxml", "MusicXML"),
             NotesFormat.Midi => ("Export the notes as MIDI", "mid", "MIDI"),
             _ => ("Export the notes as text", "txt", "Text"),
         };
@@ -1676,28 +1755,48 @@ internal sealed class PlayerWindow : Window
         }
     }
 
-    /// <summary>The song playing's sound saved where the user says, as WAV, FLAC or MP3: played
-    /// apart from what is heard, as fast as it goes, a window showing how far with a Cancel.</summary>
+    /// <summary>The song playing's sound saved where the user says, in any of the formats - a
+    /// recording's in any but its own: played apart from what is heard, as fast as it goes - or a
+    /// recording read through - a window showing how far with a Cancel.</summary>
     private async Task ExportSoundAsync(SoundFormat format)
     {
         // What plays now, taken before asking: the playlist may move on while the user chooses.
         int song = _song;
-        var (playingModule, playingFile, playingPath) = (_module, _file, _path);
-        if (playingModule is null && (playingFile is null || !(_wholeTranscribed || _lengthUnknown)))
+        var (playingModule, playingFile, playingPath, playingRecording) = (_module, _file, _path, _recording);
+        if (playingModule is null && playingRecording is null && (playingFile is null || !(_wholeTranscribed || _lengthUnknown)))
             return;
         var muted = _muted.ToArray();
         var chip = ChosenChip;
         double width = _stereo.Value;
-        // The song's length and a fade after it, unless it ends in silence of its own - as asked.
         string name = SoundExport.Name(format), extension = SoundExport.Extension(format);
-        if (await MessageWindow.ExportLengthAsync(this, $"Export the sound as {name}", _length?.Total ?? UnmeasuredLength,
-                _length is { EndsQuiet: true } ? 0 : SoundExport.FadeSeconds) is not var (length, fadeSeconds))
-            return;
+        // The song's length and a fade after it, unless it ends in silence of its own - as asked; a
+        // recording's is all of it.
+        var length = _length?.Total ?? UnmeasuredLength;
+        double fadeSeconds = 0;
+        if (playingRecording is null)
+        {
+            if (await MessageWindow.ExportLengthAsync(this, $"Export the sound as {name}", length,
+                    _length is { EndsQuiet: true } ? 0 : SoundExport.FadeSeconds) is not var (asked, fade))
+                return;
+            (length, fadeSeconds) = (asked, fade);
+        }
         bool fadeOut = fadeSeconds > 0;
         string title;
         Func<IProgress<double>, CancellationToken, short[]> render;
         Action<Stream, short[]> write;
-        if (playingModule is { } module && playingPath is { } modulePath)
+        if (playingRecording is { } recording)
+        {
+            title = Path.GetFileNameWithoutExtension(recording);
+            int rate = 0, channels = 0;
+            render = (progress, cancel) =>
+            {
+                var (samples, r, c) = SoundExport.Render(recording, progress, cancel);
+                (rate, channels) = (r, c);
+                return samples;
+            };
+            write = (stream, samples) => SoundExport.Write(stream, format, samples, rate, channels, recording);
+        }
+        else if (playingModule is { } module && playingPath is { } modulePath)
         {
             title = SoundExport.FileName(module, modulePath);
             render = (progress, cancel) => SoundExport.Render(module, length, fadeOut, muted, width, progress, cancel, fadeSeconds);
@@ -1724,7 +1823,7 @@ internal sealed class PlayerWindow : Window
 
         using var cancel = new CancellationTokenSource();
         var bar = new ProgressBar { Minimum = 0, Maximum = 1, Height = 6 };
-        var status = new TextBlock { Text = $"Playing {Clock(length)} of {title}...", TextWrapping = TextWrapping.Wrap };
+        var status = new TextBlock { Text = playingRecording is null ? $"Playing {Clock(length)} of {title}..." : $"Reading {title}...", TextWrapping = TextWrapping.Wrap };
         var stop = new Button { Content = "Cancel", MinWidth = 80, IsCancel = true, HorizontalAlignment = HorizontalAlignment.Right };
         bool done = false;
         var dialog = new Window
@@ -1779,7 +1878,7 @@ internal sealed class PlayerWindow : Window
         {
             Title = "Open a tune",
             AllowMultiple = false,
-            FileTypeFilter = [new FilePickerFileType("SID tunes, tracker modules and recordings") { Patterns = ["*.sid", "*.mus", "*.str", "*.mod", "mod.*", "*.s3m", "*.xm", "*.it", "*.mptm", "*.wav", "*.flac", "*.mp3", "*.ogg", "*.oga", "*.m4a", "*.aac"] }, new FilePickerFileType("M3U playlists") { Patterns = ["*.m3u", "*.m3u8"] }, FilePickerFileTypes.All],
+            FileTypeFilter = [new FilePickerFileType("SID tunes, tracker modules, recordings and films") { Patterns = ["*.sid", "*.mus", "*.str", "*.mod", "mod.*", "*.s3m", "*.xm", "*.it", "*.mptm", "*.wav", "*.flac", "*.mp3", "*.ogg", "*.oga", "*.m4a", "*.aac", .. Video.Films.Patterns] }, new FilePickerFileType("Films") { Patterns = [.. Video.Films.Patterns] }, new FilePickerFileType("M3U playlists") { Patterns = ["*.m3u", "*.m3u8"] }, FilePickerFileTypes.All],
         });
 
         if (files.Count > 0 && files[0].TryGetLocalPath() is { } path)
@@ -2334,7 +2433,7 @@ internal sealed class PlayerWindow : Window
             using (var stream = File.OpenRead(path))
                 head = head[..stream.Read(head)];
             bool sid = head.Length >= 4 && head[1] == 'S' && head[2] == 'I' && head[3] == 'D';
-            return !sid && (AudioFile.Looks(head) || AudioFile.IsAudioName(path) && !path.EndsWith(".sid", StringComparison.OrdinalIgnoreCase));
+            return !sid && (AudioFile.Looks(head) || Video.Films.IsRecordingName(path) && !path.EndsWith(".sid", StringComparison.OrdinalIgnoreCase));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -2349,15 +2448,22 @@ internal sealed class PlayerWindow : Window
         string kind;
         TimeSpan? length;
         AudioDecoder? opened = null;
+        // A film needs VLC's engine: offered for download the first time, and the film played once it is.
+        if (Video.Films.IsFilmName(path) && Video.VideoFiles.NeedsDownload)
+        {
+            _ = OfferVideoEngineAsync(path);
+            return false;
+        }
         try
         {
-            var decoder = opened = AudioFile.Open(path);
+            var decoder = opened = Video.Films.Open(path);
             string channels = decoder.Channels switch { 1 => "mono", 2 => "stereo", var n => $"{n} channels" };
-            kind = string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{decoder.Description}   ·   {decoder.SampleRate / 1000.0:0.#} kHz {channels}");
+            kind = decoder is Video.VideoDecoder ? decoder.Description
+                : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{decoder.Description}   ·   {decoder.SampleRate / 1000.0:0.#} kHz {channels}");
             length = decoder.Duration;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or EndOfStreamException
-                                       or ArgumentException or NotSupportedException or IndexOutOfRangeException)
+                                       or ArgumentException or NotSupportedException or IndexOutOfRangeException or Video.VideoException)
         {
             opened?.Dispose();
             if (!quiet)
@@ -2368,7 +2474,7 @@ internal sealed class PlayerWindow : Window
         // Played from the decoder just opened, at its start: not opened again a moment later.
         _openedDecoder?.Decoder.Dispose();
         _openedDecoder = (path, opened!);
-        var tags = AudioFile.ReadTags(path);
+        var tags = Video.Films.ReadTags(path);
         _file = null;
         _module = null;
         _recording = path;
@@ -2689,7 +2795,7 @@ internal sealed class PlayerWindow : Window
                 return opened.Decoder;
             opened.Decoder.Dispose();
         }
-        return AudioFile.Open(path);
+        return Video.Films.Open(path);
     }
 
     /// <summary>Set while the window goes on to the next tune by itself, the crossfade on.</summary>
@@ -2744,8 +2850,10 @@ internal sealed class PlayerWindow : Window
         _transcribing?.Cancel();
         _transcription = null;
         _wholeTranscribed = false;
-        // A recording is its own sound: there is nothing to export but what it is.
-        _exportNotes.IsEnabled = _exportSound.IsEnabled = false;
+        // A recording's sound goes to any format but its own; its notes once they are all heard.
+        _exportNotes.IsEnabled = false;
+        ShowSoundFormats(SoundExport.FormatOf(path));
+        _exportSound.IsEnabled = true;
         _view.IsVisible = false;
         _moduleView.IsVisible = false;
         _moduleView.SetModule(null);
@@ -2789,7 +2897,7 @@ internal sealed class PlayerWindow : Window
                 }
                 if (heard is null && cancel.Token.WaitHandle.WaitOne(ListenAfter))
                     return;
-                using var decoder = AudioFile.Open(path);
+                using var decoder = Video.Films.OpenForListening(path, cancel.Token);
                 var notes = NoteTranscriber.Transcribe(decoder, (so, far) => Show(so, far, complete: false), cancel.Token);
                 Dispatcher.UIThread.Post(() =>
                 {
@@ -2806,7 +2914,7 @@ internal sealed class PlayerWindow : Window
             {
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or EndOfStreamException
-                                           or ArgumentException or NotSupportedException or IndexOutOfRangeException)
+                                           or ArgumentException or NotSupportedException or IndexOutOfRangeException or Video.VideoException)
             {
                 Dispatcher.UIThread.Post(() =>
                 {
@@ -2829,6 +2937,7 @@ internal sealed class PlayerWindow : Window
     private void Heard(IReadOnlyList<HeardNote> notes, double seconds, bool complete)
     {
         _audioView.SetNotes(notes, seconds, complete);
+        _exportNotes.IsEnabled = complete;
         if (_engine is AudioTune audio)
             audio.SetNotes(notes);
         int most = MostAtOnce(notes);
@@ -2860,16 +2969,23 @@ internal sealed class PlayerWindow : Window
         _retroStatus.Text = said >= 0 ? text + _retroStatus.Text![said..] : text;
     }
 
+    /// <summary>Export sound's formats, all but <paramref name="own"/>: the format a recording is already in.</summary>
+    private void ShowSoundFormats(SoundFormat? own)
+    {
+        foreach (var (format, item) in _soundFormats)
+            item.IsVisible = format != own;
+    }
+
     private void ShowModule(ITrackerModule module)
     {
         _audioView.IsVisible = false;
         _transcribing?.Cancel();
         _transcription = null;
         _wholeTranscribed = false;
-        // Its sound can be saved - in stereo, as wide as it is heard - and its notes as MIDI; as
-        // text or sheet music there is nothing to add to the patterns, which are the module's own.
+        // Its sound can be saved - in stereo, as wide as it is heard - and its notes as its player
+        // plays them.
         _exportNotes.IsEnabled = true;
-        _notesAsText.IsEnabled = _notesAsSheet.IsEnabled = false;
+        ShowSoundFormats(null);
         _exportSound.IsEnabled = true;
         _view.IsVisible = false;
         _moduleView.IsVisible = true;
@@ -2908,6 +3024,7 @@ internal sealed class PlayerWindow : Window
         _wholeTranscribed = false;
         _exportNotes.IsEnabled = false;
         _exportSound.IsEnabled = false;
+        ShowSoundFormats(null);
         _length = _measured = null;
         _lengthUnknown = _lengthsChosen = false;
         _view.SetScore(null, null);
@@ -2948,7 +3065,6 @@ internal sealed class PlayerWindow : Window
                     (_transcription, _measured) = (whole, length);
                     _wholeTranscribed = true;
                     _exportNotes.IsEnabled = true;
-                    _notesAsText.IsEnabled = _notesAsSheet.IsEnabled = true;
                     _exportSound.IsEnabled = true;
                     _view.ContinueWith(whole.Score, whole.Timeline);
                     _view.ShowSamples(whole.Samples);
@@ -3228,12 +3344,37 @@ internal sealed class PlayerWindow : Window
         _songOn.IsEnabled = _file is { } file && _song < file.Songs;
     }
 
+    /// <summary>A film's picture for the sound heard now, over the meter - or the picture put away
+    /// when what plays is not a film.</summary>
+    private void ShowFilm(ITunePlayback engine, long at)
+    {
+        if (engine is AudioTune { Decoder: Video.VideoDecoder film } tune)
+        {
+            if (!_videoView.IsVisible || _videoView.Decoder != film)
+            {
+                _videoView.Decoder = film;
+                _videoView.IsVisible = true;
+                _videoView.Volume = (float)_volumeKnob.Value;
+                if (_fullFrom is not null && !_videoView.FullScreen)
+                    _videoView.FullScreen = true;
+            }
+            _videoView.Update(at, PositionWithinSong(at), _length?.Total ?? tune.Duration, engine.Paused);
+        }
+        else if (_videoView.IsVisible)
+        {
+            _videoView.Clear();
+            _videoView.IsVisible = false;
+            _videoView.FullScreen = false;
+        }
+    }
+
     private void Refresh()
     {
         if (_engine is not { } engine || _output is not { } output)
             return;
 
         long at = engine.TuneSampleAt(output.SamplesPlayed);
+        ShowFilm(engine, at);
         // The words of a Singalong song, moved on by its FLGs as they are heard.
         if (_words is not null && engine is C64Tune sung)
             _wordsView.ShowLine(sung.Engine.FlagsBy(at));
@@ -3594,7 +3735,7 @@ internal sealed class PlayerWindow : Window
             ready = await Task.Run<ITunePlayback>(() =>
             {
                 if (recording is not null)
-                    return new AudioTune(recording, AudioFile.Open(recording), sample);
+                    return new AudioTune(recording, Video.Films.Open(recording), sample);
                 if (module is not null)
                 {
                     var moduleTune = new ModuleTune(module) { StereoWidth = stereo };
@@ -3607,7 +3748,7 @@ internal sealed class PlayerWindow : Window
             }, cancel.Token);
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidDataException
-                                       or SidPlaybackException or InvalidOperationException or UnauthorizedAccessException)
+                                       or SidPlaybackException or InvalidOperationException or UnauthorizedAccessException or Video.VideoException)
         {
             ready = null;
         }

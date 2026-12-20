@@ -46,7 +46,9 @@ dotnet run --project src/MagPlaySID -c Release -- tune.sid
 - **HVSC and Modland online:** browse and search all of the High Voltage SID Collection and Modland's
   modules, fetched as they play; download a folder as a playlist; keep a copy of HVSC on your computer
   and update it with HVSC's own small updates (**Music archives** in the menu).
-- **Export:** a tune's notes as sheet music (PDF), text or MIDI, and its sound as WAV, FLAC or MP3.
+- **Export:** the notes of a tune, module or recording as sheet music (PDF or MusicXML), text or
+  MIDI, and its sound as WAV, AIFF, FLAC, MP3, Ogg Vorbis, Opus or AAC (M4A) - a recording's in
+  any format but its own.
 - **To look at:** six meters, a scope per voice or channel, and a piano; every format played at about
   the same loudness. **Menu > Graphics** draws the window another way where the graphics card will
   not.

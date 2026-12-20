@@ -1,4 +1,5 @@
 using MagPlay.Amiga;
+using MagPlay.Audio;
 using MagPlay.Score;
 using MagSid.Playback;
 
@@ -154,6 +155,35 @@ internal static class MidiExport
         foreach (var voice in voices)
             voice.Stop(sample, pending);
         EndRow(sample);
+        return midi;
+    }
+
+    /// <summary>A recording's notes as heard, a track and a channel for each of the parts the sheet
+    /// music shares them among: at the times they were heard, not moved to the grid, on the beat
+    /// found for them - so a sequencer's bars line up - and as loud as they were.</summary>
+    public static MidiFile FromRecording(IReadOnlyList<HeardNote> notes, string title, string product)
+    {
+        const int TicksPerBeat = 480;
+        var beat = NoteSheets.BeatOf(notes);
+        var midi = new MidiFile(TicksPerBeat);
+        var conductor = midi.AddTrack(title);
+        conductor.Text(0, 0x01, $"Transcribed by {product} from the notes heard in the recording");
+        conductor.TimeSignature(0, 4);
+        conductor.Tempo(0, (int)Math.Round(beat.Seconds * 1e6));
+        long Tick(double seconds) => (long)Math.Round((seconds - beat.Origin) / beat.Seconds * TicksPerBeat);
+
+        var parts = NoteSheets.Parts(notes, beat);
+        for (int p = 0; p < parts.Count; p++)
+        {
+            var track = midi.AddTrack($"Part {p + 1}");
+            int channel = ChannelOf(p);
+            foreach (var (note, _, _) in parts[p])
+            {
+                long on = Tick(note.Start);
+                track.NoteOn(on, channel, note.Pitch, 20 + (int)Math.Round(note.Strength * 107));
+                track.NoteOff(Math.Max(on + 1, Tick(note.End)), channel, note.Pitch);
+            }
+        }
         return midi;
     }
 

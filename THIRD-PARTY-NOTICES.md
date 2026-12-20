@@ -101,7 +101,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 MagPlaySID uses SharpJaad 0.2.0 and SharpJaad.AAC 0.2.0 (https://github.com/jimm98y/SharpJaad) to
 read MP4 (.m4a) and ADTS (.aac) files and decode their AAC sound. SharpJaad is a C# port of JAAD
-(https://sourceforge.net/projects/jaadec). It is included in the MagPlaySID executable.
+(https://sourceforge.net/projects/jaadec). It is included in the MagPlaySID executable. Its AAC
+Huffman code books are also copied into `src/MagPlaySID/Export/AacTables.cs`, for the AAC encoder
+behind **Export sound as AAC (M4A)**.
 
 ```
 MIT License
@@ -113,6 +115,89 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+## OggVorbisEncoder
+
+MagPlaySID uses OggVorbisEncoder 1.2.2 (https://github.com/SteveLillis/.NET-Ogg-Vorbis-Encoder) to
+write Ogg Vorbis files for **Export sound as Ogg Vorbis**, and its Ogg pages for Opus. It is a C# port
+of the encoder in libvorbis, by the Xiph.Org Foundation. It is included in the MagPlaySID executable.
+
+```
+MIT License
+
+Copyright (c) Steve Lillis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+libvorbis, from which it was ported:
+
+```
+Copyright (c) 2002-2020 Xiph.org Foundation
+
+Redistribution and use in source and binary forms, with or without modification, are permitted
+provided that the following conditions are met:
+
+- Redistributions of source code must retain the above copyright notice, this list of conditions
+  and the following disclaimer.
+- Redistributions in binary form must reproduce the above copyright notice, this list of conditions
+  and the following disclaimer in the documentation and/or other materials provided with the
+  distribution.
+- Neither the name of the Xiph.org Foundation nor the names of its contributors may be used to
+  endorse or promote products derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY EXPRESS OR
+IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE FOUNDATION OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING,
+BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+## Concentus
+
+MagPlaySID uses Concentus 2.2.2 (https://github.com/lostromb/concentus), a C# port of the Opus codec
+(https://opus-codec.org), to encode **Export sound as Opus**. Only its C# encoder is used, not the
+native libopus it can also load. It is included in the MagPlaySID executable.
+
+```
+Copyright (c) by various holding parties, including (but not limited to):
+Skype Limited, Xiph.Org Foundation, CSIRO, Microsoft Corporation,
+Jean-Marc Valin, Gregory Maxwell, Mark Borgerding, Timothy B. Terriberry,
+Logan Stromberg. All rights are reserved by their respective holders.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+* Neither the name of Internet Society, IETF or IETF Trust, nor the
+   names of specific contributors, may be used to endorse or promote
+   products derived from this software without specific prior written
+   permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ## SharpCompress
@@ -260,6 +345,13 @@ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 ```
 
+## LibVLCSharp
+
+MagPlaySID uses LibVLCSharp 3.10.2 (https://code.videolan.org/videolan/LibVLCSharp), by VideoLAN and
+its contributors, to play films through VLC's engine. It is included in the MagPlaySID executable,
+under the GNU Lesser General Public License, version 2.1 or later
+(https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html); its source is at the address above.
+
 ## Downloaded only for the DJ voice
 
 None of the following comes with MagPlaySID. They are downloaded when the user switches the DJ voice
@@ -287,3 +379,15 @@ functions; no code of theirs is built into MagPlaySID.
   of them is first chosen, as packed by sherpa-onnx (`kokoro-int8-multi-lang-v1_0.tar.bz2`: the model
   in 8 bits, with espeak-ng's data, GPL version 3 or later), into the folder `VoiceKokoro` with its
   licence; its Chinese files are not kept.
+
+## Downloaded only for films
+
+VLC's engine does not come with MagPlaySID. It is downloaded the first time a film is played, checked
+against a SHA-256 checksum kept in `src/MagPlaySID/Video/VideoFiles.cs`, into the folder `Video`
+beside MagPlaySID's settings, with a note of its licence; MagPlaySID loads it through LibVLCSharp.
+
+- **libVLC 3.0** (https://www.videolan.org/vlc/libvlc.html), by VideoLAN and the VLC authors - GNU
+  Lesser General Public License, version 2.1 or later; some of its plug-ins are under the GNU General
+  Public License, version 2 or later. VideoLAN's own builds, from the NuGet packages
+  `VideoLAN.LibVLC.Windows` 3.0.24 and `VideoLAN.LibVLC.Mac` 3.1.3.2; on Linux the system's own
+  libVLC is used. Its source is at https://code.videolan.org/videolan/vlc.

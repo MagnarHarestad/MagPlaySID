@@ -59,7 +59,7 @@ internal sealed class InfoSheet
     public static InfoSheet Read(string path)
     {
         var sheet = new InfoSheet { Title = Path.GetFileNameWithoutExtension(path) };
-        if (AudioFile.IsAudioName(path))
+        if (MagPlaySid.Video.Films.IsRecordingName(path))
             sheet.ReadRecording(path);
         else
         {
@@ -83,7 +83,7 @@ internal sealed class InfoSheet
         byte[] key = Playlist.RecordingKey(path);
         LengthKey = SongLengths.KeyOf(key);
         HistoryKey = TuneHistory.KeyOf(key);
-        var tags = AudioFile.ReadTags(path);
+        var tags = MagPlaySid.Video.Films.ReadTags(path);
         IsRecording = true;
         Title = string.IsNullOrWhiteSpace(tags.Title) ? Title : tags.Title.Trim();
         Subtitle = tags.Artist?.Trim() ?? "";
@@ -93,7 +93,14 @@ internal sealed class InfoSheet
         Add(rows, "Artist", tags.Artist);
         Add(rows, "Album", tags.Album);
         Add(rows, "Year", tags.Year);
-        using (var decoder = AudioFile.Open(path))
+        // A film's format is VLC's to say: before its engine is downloaded, the file alone.
+        if (MagPlaySid.Video.Films.IsFilmName(path) && MagPlaySid.Video.VideoFiles.NeedsDownload)
+        {
+            Sections.Add(new InfoSection("Recording", rows));
+            Sections.Add(new InfoSection("File", FileRows(path, null)));
+            return;
+        }
+        using (var decoder = MagPlaySid.Video.Films.Open(path))
         {
             Add(rows, "Format", decoder.Description);
             Tags.Add(decoder.Description);

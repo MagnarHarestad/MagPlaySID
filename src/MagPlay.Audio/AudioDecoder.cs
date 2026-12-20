@@ -36,6 +36,12 @@ public abstract class AudioDecoder : IDisposable
         }
     }
 
+    /// <summary>Told when what plays it pauses or goes on: a decoder that runs on a clock of its own
+    /// - a film's, its picture beside the sound - stops that clock too. Nothing to the others.</summary>
+    public virtual void SetPaused(bool paused)
+    {
+    }
+
     public virtual void Dispose() => GC.SuppressFinalize(this);
 }
 

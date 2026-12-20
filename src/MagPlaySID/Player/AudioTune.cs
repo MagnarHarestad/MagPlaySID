@@ -69,6 +69,7 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
             _turns[0] = (0, start, 1);
             _tuneSample = _written = start;
         }
+        Decoder = decoder;
         SourceRate = decoder.SampleRate;
         SourceChannels = decoder.Channels;
         Duration = decoder.Duration;
@@ -93,7 +94,23 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
 
     public int Voices => 2;
     public string? Failure => _failure;
-    public bool Paused { get; set; }
+    /// <summary>What the sound is read from - a film's, its picture too.</summary>
+    public AudioDecoder Decoder { get; }
+
+    /// <summary>Paused or going on - its decoder told, so a film's picture stops with its sound.</summary>
+    public bool Paused
+    {
+        get => _paused;
+        set
+        {
+            if (_paused == value)
+                return;
+            _paused = value;
+            Decoder.SetPaused(value);
+        }
+    }
+
+    private volatile bool _paused;
 
     public int Speed
     {

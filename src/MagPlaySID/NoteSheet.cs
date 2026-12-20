@@ -49,7 +49,28 @@ internal sealed class NoteSheet
     /// <summary>Quarter notes a minute: four rows a beat.</summary>
     public double BeatsPerMinute => 60 * CallsPerSecond / CallsPerStep / StepsPerBeat;
 
-    public string VoiceName(int voice) => Voices <= 3 ? $"Voice {voice + 1}" : $"SID{voice / 3 + 1} voice {voice % 3 + 1}";
+    /// <summary>Each voice's name, when it is not a SID's voice: a module's channel, a recording's part.</summary>
+    public IReadOnlyList<string>? Names { get; init; }
+
+    /// <summary>Where the notes came from, after "Transcribed by MagPlaySID".</summary>
+    public string Origin { get; init; } = "from the tune's own playback";
+
+    public string VoiceName(int voice) => Names is { } names ? names[voice]
+        : Voices <= 3 ? $"Voice {voice + 1}" : $"SID{voice / 3 + 1} voice {voice % 3 + 1}";
+
+    /// <summary>The sheet with only its first <paramref name="count"/> voices, or itself when it has no more.</summary>
+    public NoteSheet FirstVoices(int count)
+    {
+        if (Voices <= count)
+            return this;
+        var names = Enumerable.Range(0, count).Select(VoiceName).ToArray();
+        return new NoteSheet
+        {
+            Title = Title, Author = Author, Released = Released, Song = Song, Songs = Songs, Grid = Grid,
+            CallsPerStep = CallsPerStep, CallsPerSecond = CallsPerSecond, Steps = Steps, Origin = Origin,
+            Rows = Rows[..count], Notes = Notes[..count], Names = names,
+        };
+    }
 
     /// <summary>What a file of it is called by default: the tune's name, and its song when it has several.</summary>
     public string FileName
@@ -144,7 +165,8 @@ internal sealed class NoteSheet
             about.Add($"song {Song} of {Songs}");
         if (about.Count > 0)
             text.AppendLine(string.Join(" · ", about));
-        text.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Transcribed by {product} - rows of {Grid} calls; a row is a sixteenth note, four a beat, sixteen a bar: {BeatsPerMinute:0} beats a minute."));
+        string how = Grid.Length > 0 ? $"- rows of {Grid} calls" : Origin;
+        text.AppendLine(string.Create(CultureInfo.InvariantCulture, $"Transcribed by {product} {how}; a row is a sixteenth note, four a beat, sixteen a bar: {BeatsPerMinute:0} beats a minute."));
         text.AppendLine("Notes are tracker notes: C-4 is middle C, === a release, +++ the gate on again; instruments and effects in hex.");
 
         for (int voice = 0; voice < Voices; voice++)

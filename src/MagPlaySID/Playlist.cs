@@ -106,9 +106,9 @@ internal sealed class PlaylistTune : Observable
         try
         {
             // A recording: its tags, and its key from its start - it may be an hour long.
-            if (MagPlay.Audio.AudioFile.IsAudioName(Path))
+            if (MagPlaySid.Video.Films.IsRecordingName(Path))
             {
-                var tags = MagPlay.Audio.AudioFile.ReadTags(Path);
+                var tags = MagPlaySid.Video.Films.ReadTags(Path);
                 return new TuneHeader(tags.Title ?? System.IO.Path.GetFileNameWithoutExtension(Path), tags.Artist ?? "", 1, tags.Year ?? "",
                                       TuneHistory.KeyOf(Playlist.RecordingKey(Path)), File.GetLastWriteTimeUtc(Path));
             }
@@ -305,7 +305,7 @@ internal sealed class Playlist : Observable
         if (name.EndsWith(".str", StringComparison.OrdinalIgnoreCase))
             return SidplayerMus.Partner(path, ".mus") is null;
         return name.EndsWith(".sid", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".mus", StringComparison.OrdinalIgnoreCase)
-            || MagPlay.Amiga.TrackerModules.IsModuleName(path) || MagPlay.Audio.AudioFile.IsAudioName(path);
+            || MagPlay.Amiga.TrackerModules.IsModuleName(path) || MagPlaySid.Video.Films.IsRecordingName(path);
     }
 
     /// <summary>What a recording is known by: its first megabyte and its length in bytes - the same
