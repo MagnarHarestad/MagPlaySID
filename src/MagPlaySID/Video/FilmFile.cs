@@ -5,8 +5,9 @@ using SkiaSharp;
 namespace MagPlaySid.Video;
 
 /// <summary>
-/// A film as the computer's own engine reads it - Windows' Media Foundation, or ffmpeg where that
-/// is installed - what is in it, and its sound and picture opened from where it is to play.
+/// A film as the computer's own engine reads it - Windows' Media Foundation, macOS's AVFoundation,
+/// or ffmpeg where that is installed - what is in it, and its sound and picture opened from where it
+/// is to play.
 /// </summary>
 internal abstract class FilmFile
 {
@@ -24,9 +25,9 @@ internal abstract class FilmFile
 
     public abstract FilmPicture OpenPicture(TimeSpan start);
 
-    /// <summary>The film at <paramref name="path"/> - read by Windows on Windows, else by ffmpeg if
-    /// it is installed, as it is on most Linux computers. An <see cref="InvalidDataException"/>
-    /// saying why when neither can.</summary>
+    /// <summary>The film at <paramref name="path"/> - read by Windows on Windows and by macOS on a
+    /// Mac, else by ffmpeg if it is installed, as it is on most Linux computers. An
+    /// <see cref="InvalidDataException"/> saying why when none can.</summary>
     public static FilmFile Open(string path)
     {
         if (!File.Exists(path))
@@ -44,14 +45,17 @@ internal abstract class FilmFile
                 windows = ex;
             }
         }
+        if (AppleFilm.TryOpen(path) is { } mac)
+            return mac;
         if (FfmpegFilm.TryOpen(path) is { } other)
             return other;
         if (windows is not null)
             throw windows;
         throw new InvalidDataException(OperatingSystem.IsWindows()
             ? "Windows cannot read this film's format"
-            : "Films are played by ffmpeg, which is not installed on this computer - "
-              + (OperatingSystem.IsMacOS() ? "brew install ffmpeg" : "install the ffmpeg package") + " to play them");
+            : OperatingSystem.IsMacOS()
+                ? "macOS cannot read this film's format - with ffmpeg installed (brew install ffmpeg) more films play"
+                : "Films are played by ffmpeg, which is not installed on this computer - install the ffmpeg package to play them");
     }
 }
 
