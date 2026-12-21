@@ -197,7 +197,10 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
         }
         finally
         {
-            decoder.Dispose();
+            // A film's decoder is kept to its end: its picture is still being shown while the last of
+            // its sound, read ahead, plays. Let go of with the tune.
+            if (decoder is not MagPlaySid.Video.VideoDecoder || _stopping)
+                decoder.Dispose();
             _ended = true;
         }
     }
@@ -442,5 +445,7 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
         _wanted.Set();
         _reader.Join(1000);
         _wanted.Dispose();
+        if (Decoder is MagPlaySid.Video.VideoDecoder film)
+            film.Dispose();
     }
 }

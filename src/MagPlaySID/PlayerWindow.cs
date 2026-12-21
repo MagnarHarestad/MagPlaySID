@@ -689,6 +689,12 @@ internal sealed class PlayerWindow : Window
             if (_length is { Total.TotalSeconds: > 0 } length && _engine is { } playing)
                 JumpTo((PositionWithinSong(playing.TuneSampleAt(_output?.SamplesPlayed ?? 0)).TotalSeconds + seconds) / length.Total.TotalSeconds);
         };
+        // Another soundtrack: the film made again with it, from where it is.
+        _videoView.SoundtrackChosen += () =>
+        {
+            if (_length is { Total.TotalSeconds: > 0 } length && _engine is { } playing)
+                JumpTo(PositionWithinSong(playing.TuneSampleAt(_output?.SamplesPlayed ?? 0)).TotalSeconds / length.Total.TotalSeconds);
+        };
         _videoView.VolumeChanged += volume =>
         {
             // The film's own volume slider turns the window's knob: one volume, kept as the knob's is.
@@ -1485,31 +1491,6 @@ internal sealed class PlayerWindow : Window
                 $"This is the latest MagPlaySID, {UpdateCheck.Describe(UpdateCheck.Current)}.");
         else
             await OfferUpdateAsync(latest);
-    }
-
-    /// <summary>Set while VLC's engine is offered: a playlist of films asks once, not for each.</summary>
-    private bool _offeringVideo;
-
-    /// <summary>VLC's engine offered for download, a film waiting for it - played once it is in place.</summary>
-    private async Task OfferVideoEngineAsync(string film)
-    {
-        if (_offeringVideo)
-            return;
-        _offeringVideo = true;
-        try
-        {
-            if (!Video.VideoFiles.Available)
-            {
-                await MessageWindow.ShowAsync(this, "Cannot play this film", "There is no VLC engine for this computer's system and processor.");
-                return;
-            }
-            if (await Video.VideoDownloadWindow.ShowAsync(this))
-                Load(film);
-        }
-        finally
-        {
-            _offeringVideo = false;
-        }
     }
 
     /// <summary>A newer release offered - updated in place on Update, then this copy closed as the
@@ -2448,12 +2429,6 @@ internal sealed class PlayerWindow : Window
         string kind;
         TimeSpan? length;
         AudioDecoder? opened = null;
-        // A film needs VLC's engine: offered for download the first time, and the film played once it is.
-        if (Video.Films.IsFilmName(path) && Video.VideoFiles.NeedsDownload)
-        {
-            _ = OfferVideoEngineAsync(path);
-            return false;
-        }
         try
         {
             var decoder = opened = Video.Films.Open(path);
@@ -2463,7 +2438,7 @@ internal sealed class PlayerWindow : Window
             length = decoder.Duration;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or EndOfStreamException
-                                       or ArgumentException or NotSupportedException or IndexOutOfRangeException or Video.VideoException)
+                                       or ArgumentException or NotSupportedException or IndexOutOfRangeException)
         {
             opened?.Dispose();
             if (!quiet)
@@ -2914,7 +2889,7 @@ internal sealed class PlayerWindow : Window
             {
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or EndOfStreamException
-                                           or ArgumentException or NotSupportedException or IndexOutOfRangeException or Video.VideoException)
+                                           or ArgumentException or NotSupportedException or IndexOutOfRangeException)
             {
                 Dispatcher.UIThread.Post(() =>
                 {
@@ -3748,7 +3723,7 @@ internal sealed class PlayerWindow : Window
             }, cancel.Token);
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidDataException
-                                       or SidPlaybackException or InvalidOperationException or UnauthorizedAccessException or Video.VideoException)
+                                       or SidPlaybackException or InvalidOperationException or UnauthorizedAccessException)
         {
             ready = null;
         }

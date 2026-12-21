@@ -48,9 +48,6 @@
     <PackageReference Include="SharpCompress" Version="0.48.0" />
     <PackageReference Include="Concentus" Version="2.2.2" />
     <PackageReference Include="OggVorbisEncoder" Version="1.2.2" />
-    <!-- Films: VLC's engine, driven through LibVLCSharp (LGPL 2.1). The engine itself is not part of
-         MagPlaySID: it is downloaded when a film is first opened (Video/VideoFiles.cs). -->
-    <PackageReference Include="LibVLCSharp" Version="3.10.2" />
   </ItemGroup>
 
   <ItemGroup>

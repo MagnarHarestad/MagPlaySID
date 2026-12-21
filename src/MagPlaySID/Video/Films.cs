@@ -1,15 +1,15 @@
-using LibVLCSharp.Shared;
 using MagPlay.Audio;
 
 namespace MagPlaySid.Video;
 
 /// <summary>
-/// Films among the recordings: which files are one, and their sound opened for playing - by VLC,
-/// with the picture - or for its notes to be heard.
+/// Films among the recordings: which files are one, and their sound opened for playing - with the
+/// picture - or for its notes to be heard.
 /// </summary>
 internal static class Films
 {
-    /// <summary>The names films go by - every container VLC plays that is mostly used for pictures.</summary>
+    /// <summary>The names films go by: containers mostly used for pictures. Which of them play depends on
+    /// the computer's engine - see <see cref="FilmFile"/>.</summary>
     private static readonly HashSet<string> Names = new(StringComparer.OrdinalIgnoreCase)
     {
         ".mp4", ".m4v", ".mkv", ".webm", ".avi", ".mov", ".qt", ".wmv", ".asf", ".flv", ".f4v",
@@ -30,98 +30,12 @@ internal static class Films
     /// <summary>The extensions, for the file dialog: "*.mp4" and so on.</summary>
     public static IEnumerable<string> Patterns => Names.Select(n => "*" + n);
 
-    /// <summary>A recording's sound to play: a film's from VLC, its picture with it; any other from
-    /// MagPlaySID's own decoders.</summary>
+    /// <summary>A recording's sound to play: a film's read by the computer's own engine, its
+    /// picture with it; any other by MagPlaySID's own decoders.</summary>
     public static AudioDecoder Open(string path) => IsFilmName(path) ? new VideoDecoder(path) : AudioFile.Open(path);
 
-    /// <summary>
-    /// A recording's sound to hear its notes in, read as fast as it can be. A film's soundtrack is
-    /// first taken out of it by VLC, whole, into a WAV file at the rate the notes are heard at -
-    /// one channel, 22,050 a second, 300 MB for two hours - deleted again when the decoder is.
-    /// </summary>
-    public static AudioDecoder OpenForListening(string path, CancellationToken cancel)
-    {
-        if (!IsFilmName(path))
-            return AudioFile.Open(path);
-        string wav = Path.Combine(Path.GetTempPath(), $"MagPlaySID-film-{Guid.NewGuid():N}.wav");
-        try
-        {
-            Extract(path, wav, cancel);
-            return new Temporary(AudioFile.Open(wav), wav);
-        }
-        catch
-        {
-            TryDelete(wav);
-            throw;
-        }
-    }
-
-    /// <summary>The soundtrack VLC plays first written to <paramref name="wav"/>, the picture left out.</summary>
-    private static void Extract(string film, string wav, CancellationToken cancel)
-    {
-        var engine = VideoFiles.Engine;
-        string destination = wav.Replace('\\', '/');
-        using var media = new Media(engine, new Uri(Path.GetFullPath(film)),
-            $":sout=#transcode{{vcodec=none,scodec=none,acodec=s16l,channels=1,samplerate={NoteTranscriber.Rate}}}:std{{access=file,mux=wav,dst=\"{destination}\"}}",
-            ":no-sout-video", ":no-sout-spu", ":sout-keep");
-        using var player = new MediaPlayer(media);
-        using var done = new ManualResetEventSlim();
-        bool failed = false;
-        player.EndReached += (_, _) => done.Set();
-        player.EncounteredError += (_, _) =>
-        {
-            failed = true;
-            done.Set();
-        };
-        player.Play();
-        try
-        {
-            done.Wait(cancel);
-        }
-        finally
-        {
-            // Stopped off VLC's own thread, which told the end: stopping waits for it.
-            player.Stop();
-        }
-        if (failed || !File.Exists(wav) || new FileInfo(wav).Length <= 44)
-            throw new InvalidDataException("VLC could not take the film's sound out");
-    }
-
-    private static void TryDelete(string file)
-    {
-        try
-        {
-            File.Delete(file);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-        }
-    }
-
-    /// <summary>A decoder read from a file made for it, the file deleted with it.</summary>
-    private sealed class Temporary : AudioDecoder
-    {
-        private readonly AudioDecoder _inner;
-        private readonly string _file;
-
-        public Temporary(AudioDecoder inner, string file)
-        {
-            (_inner, _file) = (inner, file);
-            SampleRate = inner.SampleRate;
-            Channels = inner.Channels;
-            Duration = inner.Duration;
-            Description = inner.Description;
-        }
-
-        public override int Read(Span<float> interleaved) => _inner.Read(interleaved);
-
-        public override void Skip(long frames) => _inner.Skip(frames);
-
-        public override void Dispose()
-        {
-            _inner.Dispose();
-            TryDelete(_file);
-            base.Dispose();
-        }
-    }
+    /// <summary>A recording's sound to hear its notes in, read as fast as it can be: a film's
+    /// soundtrack alone, its picture left unread.</summary>
+    public static AudioDecoder OpenForListening(string path, CancellationToken cancel) =>
+        IsFilmName(path) ? new VideoDecoder(path, soundOnly: true) : AudioFile.Open(path);
 }

@@ -144,6 +144,9 @@ internal sealed class VideoView : Grid
     public event Action? LeaveFullScreen;
     public event Action? ToggleFullScreen;
 
+    /// <summary>Another soundtrack chosen: the film to be played on with it from where it is.</summary>
+    public event Action? SoundtrackChosen;
+
     /// <summary>The film shown: its frames and its tracks.</summary>
     public VideoDecoder? Decoder { get; set; }
 
@@ -151,7 +154,9 @@ internal sealed class VideoView : Grid
     /// and where it is in the film, for the controls.</summary>
     public void Update(long heard, TimeSpan position, TimeSpan? length, bool paused)
     {
-        if (Decoder is { } decoder && _picture.Take(decoder, heard))
+        // The subtitles risen above the controls while they show.
+        float lift = _bar.IsVisible && _bar.Opacity > 0 ? (float)_bar.Bounds.Height : 0;
+        if (Decoder is { } decoder && _picture.Take(decoder, heard / (double)AudioTune.SampleRate, lift))
             _picture.InvalidateVisual();
         if (!_bar.IsVisible)
             return;
@@ -274,7 +279,8 @@ internal sealed class VideoView : Grid
         menu.ShowAt(at);
     }
 
-    /// <summary>The film's soundtracks - its languages - the one playing checked.</summary>
+    /// <summary>The film's soundtracks - its languages - the one playing checked. Another chosen
+    /// plays on from where the film is, made again with it.</summary>
     private MenuFlyout SoundMenu()
     {
         var menu = new MenuFlyout { Placement = PlacementMode.Top };
@@ -286,26 +292,33 @@ internal sealed class VideoView : Grid
         foreach (var (id, name) in sound)
         {
             var item = new MenuItem { Header = name, ToggleType = MenuItemToggleType.Radio, IsChecked = id == chosen };
-            item.Click += (_, _) => decoder.ChooseSound(id);
+            item.Click += (_, _) =>
+            {
+                if (id == chosen)
+                    return;
+                decoder.ChooseSound(id);
+                SoundtrackChosen?.Invoke();
+            };
             menu.Items.Add(item);
         }
         return menu;
     }
 
-    /// <summary>The film's subtitles and any added from a file, none, one added, and shown sooner or later.</summary>
+    /// <summary>The film's subtitles and any beside it or added from a file, none, one added, and
+    /// shown sooner or later.</summary>
     private MenuFlyout SubtitleMenu()
     {
         var menu = new MenuFlyout { Placement = PlacementMode.Top };
         if (Decoder is not { } decoder)
             return menu;
         var (_, _, subtitles, chosen) = decoder.Tracks;
-        var off = new MenuItem { Header = "None", ToggleType = MenuItemToggleType.Radio, IsChecked = chosen < 0 };
-        off.Click += (_, _) => decoder.ChooseSubtitles(-1);
+        var off = new MenuItem { Header = "None", ToggleType = MenuItemToggleType.Radio, IsChecked = chosen.Length == 0 };
+        off.Click += (_, _) => decoder.ChooseSubtitles("");
         menu.Items.Add(off);
-        foreach (var (id, name) in subtitles)
+        foreach (var (key, name) in subtitles)
         {
-            var item = new MenuItem { Header = name, ToggleType = MenuItemToggleType.Radio, IsChecked = id == chosen };
-            item.Click += (_, _) => decoder.ChooseSubtitles(id);
+            var item = new MenuItem { Header = name, ToggleType = MenuItemToggleType.Radio, IsChecked = key == chosen };
+            item.Click += (_, _) => decoder.ChooseSubtitles(key);
             menu.Items.Add(item);
         }
         menu.Items.Add(new Separator());
@@ -341,12 +354,12 @@ internal sealed class VideoView : Grid
                 AllowMultiple = false,
                 FileTypeFilter =
                 [
-                    new FilePickerFileType("Subtitles") { Patterns = ["*.srt", "*.ass", "*.ssa", "*.sub", "*.vtt", "*.idx", "*.smi", "*.txt"] },
+                    new FilePickerFileType("Subtitles") { Patterns = ["*.srt", "*.vtt", "*.ass", "*.ssa"] },
                     new FilePickerFileType("Every file") { Patterns = ["*"] },
                 ],
             });
-            if (files.Count > 0 && files[0].TryGetLocalPath() is { } path)
-                decoder.AddSubtitles(path);
+            if (files.Count > 0 && files[0].TryGetLocalPath() is { } path && !decoder.AddSubtitles(path))
+                _picture.Say("These subtitles could not be read");
         }
         finally
         {
@@ -355,21 +368,31 @@ internal sealed class VideoView : Grid
         }
     }
 
-    /// <summary>The frame drawn, fitted into the view with black beside it.</summary>
+    /// <summary>
+    /// The frame drawn, fitted into the view with black beside it, and the subtitles over it - white
+    /// edged in black, near its foot, risen above the controls while they show.
+    /// </summary>
     private sealed class Picture : Control
     {
         private SKImage? _image;
+        private string? _words;
+        private double _aspect = 1;
+        private float _lift;
         private readonly object _lock = new();
 
         // Images replaced are let go of a few frames later: one may still be drawing on the render thread.
         private readonly Queue<SKImage> _retired = new();
 
-        public bool Take(VideoDecoder decoder, long heard)
+        /// <summary>The frame and words for <paramref name="seconds"/> into the film: true when either changed.</summary>
+        public bool Take(VideoDecoder decoder, double seconds, float lift)
         {
+            string? words = decoder.SubtitleAt(seconds);
             lock (_lock)
             {
-                if (decoder.FrameAt(heard) is not { } frame)
-                    return false;
+                bool changed = words != _words || lift != _lift;
+                (_words, _lift, _aspect) = (words, lift, decoder.PixelAspect);
+                if (decoder.FrameAt(seconds) is not { } frame)
+                    return changed;
                 if (_image is not null)
                     _retired.Enqueue(_image);
                 _image = frame;
@@ -379,6 +402,14 @@ internal sealed class VideoView : Grid
             }
         }
 
+        /// <summary>A few words shown where the subtitles go, for a moment.</summary>
+        public void Say(string words)
+        {
+            lock (_lock)
+                _words = words;
+            InvalidateVisual();
+        }
+
         public void Clear()
         {
             lock (_lock)
@@ -386,20 +417,24 @@ internal sealed class VideoView : Grid
                 if (_image is not null)
                     _retired.Enqueue(_image);
                 _image = null;
+                _words = null;
             }
         }
 
         public override void Render(DrawingContext context)
         {
             SKImage? image;
+            string? words;
             lock (_lock)
-                image = _image;
-            if (image is not null)
-                context.Custom(new Paint(new Rect(Bounds.Size), image, _lock));
+                (image, words) = (_image, _words);
+            if (image is not null || words is not null)
+                context.Custom(new Paint(new Rect(Bounds.Size), image, words, _aspect, _lift, _lock));
         }
 
-        private sealed class Paint(Rect bounds, SKImage image, object guard) : ICustomDrawOperation
+        private sealed class Paint(Rect bounds, SKImage? image, string? words, double aspect, float lift, object guard) : ICustomDrawOperation
         {
+            private static readonly SKTypeface Face = SKTypeface.FromFamilyName(null, SKFontStyle.Bold) ?? SKTypeface.Default;
+
             public Rect Bounds => bounds;
 
             public bool HitTest(Point p) => false;
@@ -413,16 +448,72 @@ internal sealed class VideoView : Grid
                 if (context.TryGetFeature<ISkiaSharpApiLeaseFeature>() is not { } feature)
                     return;
                 using var lease = feature.Lease();
+                var canvas = lease.SkCanvas;
                 float width = (float)bounds.Width, height = (float)bounds.Height;
-                float scale = Math.Min(width / image.Width, height / image.Height);
-                float w = image.Width * scale, h = image.Height * scale;
-                var to = SKRect.Create((width - w) / 2, (height - h) / 2, w, h);
-                using var paint = new SKPaint { FilterQuality = SKFilterQuality.Medium, IsAntialias = false };
+                var to = SKRect.Create(0, 0, width, height);
                 lock (guard)
                 {
-                    if (image.Handle != IntPtr.Zero)
-                        lease.SkCanvas.DrawImage(image, to, paint);
+                    if (image is not null && image.Handle != IntPtr.Zero)
+                    {
+                        float shown = (float)(image.Width * aspect);
+                        float scale = Math.Min(width / shown, height / image.Height);
+                        float w = shown * scale, h = image.Height * scale;
+                        to = SKRect.Create((width - w) / 2, (height - h) / 2, w, h);
+                        using var paint = new SKPaint { FilterQuality = SKFilterQuality.Medium, IsAntialias = false };
+                        canvas.DrawImage(image, to, paint);
+                    }
                 }
+                if (!string.IsNullOrWhiteSpace(words))
+                    DrawWords(canvas, words, to, height, lift);
+            }
+
+            /// <summary>The words wrapped to the picture's width, each line centred, the last near its foot.</summary>
+            private static void DrawWords(SKCanvas canvas, string words, SKRect picture, float height, float lift)
+            {
+                float size = Math.Clamp(picture.Height * 0.055f, 13, 54);
+                using var fill = new SKPaint { Typeface = Face, TextSize = size, IsAntialias = true, Color = SKColors.White };
+                using var edge = new SKPaint
+                {
+                    Typeface = Face, TextSize = size, IsAntialias = true, Color = new SKColor(0, 0, 0, 230),
+                    Style = SKPaintStyle.Stroke, StrokeWidth = size * 0.16f, StrokeJoin = SKStrokeJoin.Round,
+                };
+                float most = picture.Width * 0.9f;
+                var lines = new List<string>();
+                foreach (string line in words.Split('\n'))
+                    Wrap(line.Trim(), fill, most, lines);
+                float spacing = size * 1.25f;
+                float bottom = Math.Min(picture.Bottom, height - lift) - (size * 0.7f);
+                float y = bottom - ((lines.Count - 1) * spacing);
+                foreach (string line in lines)
+                {
+                    float x = picture.MidX - (fill.MeasureText(line) / 2);
+                    canvas.DrawText(line, x, y, edge);
+                    canvas.DrawText(line, x, y, fill);
+                    y += spacing;
+                }
+            }
+
+            private static void Wrap(string line, SKPaint paint, float most, List<string> lines)
+            {
+                if (paint.MeasureText(line) <= most)
+                {
+                    lines.Add(line);
+                    return;
+                }
+                var current = "";
+                foreach (string word in line.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                {
+                    string longer = current.Length == 0 ? word : current + " " + word;
+                    if (current.Length > 0 && paint.MeasureText(longer) > most)
+                    {
+                        lines.Add(current);
+                        current = word;
+                    }
+                    else
+                        current = longer;
+                }
+                if (current.Length > 0)
+                    lines.Add(current);
             }
         }
     }

@@ -93,13 +93,6 @@ internal sealed class InfoSheet
         Add(rows, "Artist", tags.Artist);
         Add(rows, "Album", tags.Album);
         Add(rows, "Year", tags.Year);
-        // A film's format is VLC's to say: before its engine is downloaded, the file alone.
-        if (MagPlaySid.Video.Films.IsFilmName(path) && MagPlaySid.Video.VideoFiles.NeedsDownload)
-        {
-            Sections.Add(new InfoSection("Recording", rows));
-            Sections.Add(new InfoSection("File", FileRows(path, null)));
-            return;
-        }
         using (var decoder = MagPlaySid.Video.Films.Open(path))
         {
             Add(rows, "Format", decoder.Description);

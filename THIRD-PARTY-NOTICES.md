@@ -345,13 +345,6 @@ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## LibVLCSharp
-
-MagPlaySID uses LibVLCSharp 3.10.2 (https://code.videolan.org/videolan/LibVLCSharp), by VideoLAN and
-its contributors, to play films through VLC's engine. It is included in the MagPlaySID executable,
-under the GNU Lesser General Public License, version 2.1 or later
-(https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html); its source is at the address above.
-
 ## Downloaded only for the DJ voice
 
 None of the following comes with MagPlaySID. They are downloaded when the user switches the DJ voice
@@ -380,14 +373,10 @@ functions; no code of theirs is built into MagPlaySID.
   in 8 bits, with espeak-ng's data, GPL version 3 or later), into the folder `VoiceKokoro` with its
   licence; its Chinese files are not kept.
 
-## Downloaded only for films
+## Used from the computer for films
 
-VLC's engine does not come with MagPlaySID. It is downloaded the first time a film is played, checked
-against a SHA-256 checksum kept in `src/MagPlaySID/Video/VideoFiles.cs`, into the folder `Video`
-beside MagPlaySID's settings, with a note of its licence; MagPlaySID loads it through LibVLCSharp.
-
-- **libVLC 3.0** (https://www.videolan.org/vlc/libvlc.html), by VideoLAN and the VLC authors - GNU
-  Lesser General Public License, version 2.1 or later; some of its plug-ins are under the GNU General
-  Public License, version 2 or later. VideoLAN's own builds, from the NuGet packages
-  `VideoLAN.LibVLC.Windows` 3.0.24 and `VideoLAN.LibVLC.Mac` 3.1.3.2; on Linux the system's own
-  libVLC is used. Its source is at https://code.videolan.org/videolan/vlc.
+No film decoder comes with MagPlaySID or is downloaded by it. On Windows, films are decoded by
+Windows' own Media Foundation, through MagPlaySID's own declarations of its functions. Where Windows
+cannot decode a film, and on macOS and Linux, MagPlaySID runs **FFmpeg** (https://ffmpeg.org), when
+it is installed on the computer, as a program of its own (`ffmpeg` and `ffprobe`) and reads what it
+writes out; no FFmpeg code is built into MagPlaySID or shipped with it.
