@@ -78,6 +78,12 @@ agent's own memory stays on the computer it was written on, so anything every co
   `UpdateCheck.cs` / `AppUpdate.cs` (updates), `Player/` (the meters and the tracker view).
 - `src/MagSid.*`, `src/MagPlay.*` - the C64 and SID emulation, playback, audio output, tracker modules,
   sheet music; `README.md` has the full list. `docs/PLAN.md` - how it fits together.
+- **Films** (`Video/`): `FilmFile.Open` tries the computer's own engine - `MediaFoundation.cs` on
+  Windows, `AppleFilm.cs` (AVFoundation) on a Mac - then `FfmpegFilm.cs`, which runs an installed
+  ffmpeg. `VideoDecoder` lays sound and picture on the film's clock; `FilmTiming.cs` puts right the
+  moments Media Foundation gets wrong; `Subtitles.cs` reads subtitle files and MKV text tracks;
+  `VideoView.cs` draws the picture, the subtitles and the full-screen controls. `AppleFilm` has only
+  been compiled, never run on a Mac.
 - **Shader meters** (`Player/ShaderMeterView.cs` and its subclasses, such as `AuroraView`): one SkSL
   shader each, fed the bass, middle, treble, eight bands, a beat and the tune's time. SkiaSharp 2.88's
   SkSL has no `smoothstep` and only fixed-length loops. Never multiply time by a music level
@@ -102,7 +108,7 @@ agent's own memory stays on the computer it was written on, so anything every co
     by reflection, set its camera fields, call `DrawSelf` on an `SKSurface` and save PNGs. That is how
     her shape has been checked; such tools belong in a scratch folder, not the repo.
 
-## 6. State (2026-12-16)
+## 6. State (2026-12-23)
 
-Released 2.0 (`v2.0`): the Dancer meter loads again and is reshaped, and the Aurora meter moves
-smoothly. Nothing left in progress.
+Released 2.5 (`v2.5`): films play on the computer's own decoders, on Windows and on a Mac, with no
+VLC to download. The website (`docs/index.html`, `style.css`, `site.js`) has been redesigned.

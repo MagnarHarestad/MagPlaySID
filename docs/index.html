@@ -3,289 +3,362 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>MagPlaySID - plays C64 .sid tunes, Amiga modules and recordings, shows how they are built, and a DJ introduces them</title>
-<meta name="description" content="MagPlaySID - plays any Commodore 64 .sid tune on an emulated C64, and shows it as tracker rows - notes, instruments and effects - scrolling with the music. Drop a folder to play it as a playlist, keep your favourites, browse and play all of the High Voltage SID Collection and Modland's modules online, open and save M3U playlists, and save a tune's notes as text, sheet music or MIDI, or its sound as WAV, FLAC or MP3. Plays Amiga ProTracker modules and S3M, XM and IT modules too, and WAV, FLAC, MP3, OGG and AAC recordings with their notes heard as they play. Shuffle one playlist or all of them, crossfade from tune to tune, and let an offline DJ voice introduce each tune - calm or as at a party.">
+<title>MagPlaySID - a music and video player for C64 tunes, tracker modules, recordings and films</title>
+<meta name="description" content="MagPlaySID is a free music and video player for Windows, macOS and Linux. It plays Commodore 64 .sid tunes, tracker modules (MOD, XM, IT, S3M), recordings (MP3, WAV, FLAC, OGG, AAC) and films, shows the notes on a piano and as a transcription, plays from HVSC and Modland online, exports sound and sheet music, and has a DJ voice that introduces the tunes.">
+<meta name="theme-color" content="#07070b">
 <link rel="icon" href="favicon.png">
-<link rel="stylesheet" href="style.css?v=4">
+<link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
-<header><div class="wrap"><img src="favicon.png" alt=""><a class="brand" href="./">MagPlaySID</a>
-  <nav><a href="#highlights">Highlights</a><a href="#features">Features</a><a href="#start">Get started</a><a href="#how">How it works</a><a href="#license">License</a><a href="https://magnarharestad.github.io/MagSID/">MagSID Editor</a><a href="https://github.com/MagnarHarestad/MagPlaySID">Source</a></nav></div></header>
 
-<main class="wrap">
+<header class="bar">
+  <div class="wrap">
+    <a class="brand" href="./"><img src="favicon.png" alt="">MagPlaySID</a>
+    <span class="pill" id="version">v2.5</span>
+    <nav>
+      <a href="#films">Films</a><a href="#highlights">Highlights</a><a href="#features">Features</a><a href="#start">Get started</a><a href="#how">How it works</a><a href="https://github.com/MagnarHarestad/MagPlaySID">Source</a>
+    </nav>
+    <a class="get" href="#download">Download</a>
+  </div>
+</header>
+
+<main>
   <section class="hero">
-    <img src="logo.png" alt="MagPlaySID logo">
-    <h1>MagPlaySID <span id="version">v2.5</span></h1>
-    <p class="released">Release date: <time id="released" datetime="2026-12-16">2026-12-16</time></p>
-    <p>A player for Commodore 64 music that shows how a tune is built. Drop any <code>.sid</code> on it:
-      it plays on an emulated C64, and you see it as a tracker would - its notes, instruments and effects
-      in rows that scroll with the music. Drop a whole folder and it becomes a playlist; keep the tunes
-      you love in playlists of your own, or browse all of HVSC's tunes and Modland's modules. Amiga ProTracker modules play too, and Scream Tracker, FastTracker and Impulse Tracker modules, each shown as its tracker shows it - and so do WAV, FLAC, MP3, OGG and AAC recordings, their notes heard and shown as they play. Shuffle, crossfade from tune to tune, and let a DJ introduce each one - a voice made on your own computer, calm or as at a party.</p>
-    <div class="download">
-      <a class="button" id="windows" href="https://github.com/MagnarHarestad/MagPlaySID/releases/latest">Download for Windows</a>
-      <small>Free and open source · Windows 10/11, 64-bit · nothing to install, .NET is inside</small>
-      <p class="also">Also for
-        <a id="macos-arm64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v2.5/MagPlaySID-2.5-macos-arm64.zip">macOS · Apple Silicon</a>
-        <a id="macos-x64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v2.5/MagPlaySID-2.5-macos-x64.zip">macOS · Intel</a>
-        <a id="linux-x64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v2.5/MagPlaySID-2.5-linux-x64.tar.gz">Linux · x64</a>
-        <a class="plain" id="notes" href="https://github.com/MagnarHarestad/MagPlaySID/releases/latest">release notes</a>
-        <a class="plain" href="#mac">opening it on a Mac</a></p>
+    <canvas id="scope" aria-hidden="true"></canvas>
+    <div class="wrap">
+      <p class="eyebrow"><span>C64 SID</span><span>Tracker modules</span><span>Recordings</span><span>Films</span></p>
+      <h1>Play anything. <span class="raster">See it played.</span></h1>
+      <p class="lead"><b>A universal music and video player for Windows, macOS and Linux.</b> It plays the retro tracker
+        formats - SID, MOD, XM, IT and S3M - beside MP3, WAV, FLAC, OGG and AAC, and films too.</p>
+      <div class="cta" id="download">
+        <a class="btn main" id="windows" href="https://github.com/MagnarHarestad/MagPlaySID/releases/latest">
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.5 10.5 4.5v7H3zM11.5 4.3 21 3v8.5h-9.5zM3 12.5h7.5v7L3 18.5zM11.5 12.5H21V21l-9.5-1.3z"/></svg>
+          Download for Windows</a>
+        <a class="btn ghost" id="macos-arm64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v2.5/MagPlaySID-2.5-macos-arm64.zip">macOS · Apple Silicon</a>
+        <a class="btn ghost" id="macos-x64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v2.5/MagPlaySID-2.5-macos-x64.zip">macOS · Intel</a>
+        <a class="btn ghost" id="linux-x64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v2.5/MagPlaySID-2.5-linux-x64.tar.gz">Linux · x64</a>
+      </div>
+      <p class="meta">Free and open source · nothing to install, .NET is inside · released <time id="released" datetime="2026-12-21">2026-12-21</time> · <a id="notes" href="https://github.com/MagnarHarestad/MagPlaySID/releases/latest">release notes</a> · <a href="#mac">opening it on a Mac</a></p>
+      <ul class="hero-list">
+        <li>Build and shuffle your own playlists, or play favourites straight from the <b>HVSC</b> and <b>Modland</b> libraries online.</li>
+        <li>For a quick listen, drop any file on the window or open it from your file manager: it plays at once.</li>
+        <li>Switch on <b>DJ mode</b> and a calm or party voice introduces each tune.</li>
+        <li>Watch the music on the piano keys and in a note transcription of any source - and export the notes as sheet music or MIDI.</li>
+        <li>Export any music to the file format you choose, and enjoy twelve meters while you listen. And much more.</li>
+      </ul>
+    </div>
+
+    <figure class="stage wrap">
+      <div class="tilt" id="tilt">
+        <img src="screenshots/player.png?v=6" width="1180" height="900" alt="MagPlaySID playing MSI-Lost Souls from a favourites playlist: the playlists down the left with a search box and HVSC and Modland above them, the tune's eight songs as round buttons, the Outrun meter - a red convertible driving into a neon night - a scope for each voice, the play controls and time bar, the tune's tracker rows beside the instrument playing, and a piano along the bottom">
+      </div>
+      <figcaption>A .sid from a playlist: the Outrun meter, a scope for each voice, the tune's rows scrolling beside the instrument playing, and each voice's key lit on the piano.</figcaption>
+    </figure>
+  </section>
+
+  <div class="marquee" aria-label="Formats it plays">
+    <div class="row">
+      <span class="c1">.sid</span><span class="c1">.mus</span><span class="c2">.mod</span><span class="c2">.xm</span><span class="c2">.it</span><span class="c2">.s3m</span><span class="c2">.mptm</span><span class="c3">.mp3</span><span class="c3">.wav</span><span class="c3">.flac</span><span class="c3">.ogg</span><span class="c3">.m4a</span><span class="c4">.mp4</span><span class="c4">.mkv</span><span class="c4">.mov</span><span class="c4">.webm</span><span class="c4">.avi</span><span class="c4">.wmv</span><span class="c1">.m3u</span>
+      <span class="c1" aria-hidden="true">.sid</span><span class="c1" aria-hidden="true">.mus</span><span class="c2" aria-hidden="true">.mod</span><span class="c2" aria-hidden="true">.xm</span><span class="c2" aria-hidden="true">.it</span><span class="c2" aria-hidden="true">.s3m</span><span class="c2" aria-hidden="true">.mptm</span><span class="c3" aria-hidden="true">.mp3</span><span class="c3" aria-hidden="true">.wav</span><span class="c3" aria-hidden="true">.flac</span><span class="c3" aria-hidden="true">.ogg</span><span class="c3" aria-hidden="true">.m4a</span><span class="c4" aria-hidden="true">.mp4</span><span class="c4" aria-hidden="true">.mkv</span><span class="c4" aria-hidden="true">.mov</span><span class="c4" aria-hidden="true">.webm</span><span class="c4" aria-hidden="true">.avi</span><span class="c4" aria-hidden="true">.wmv</span><span class="c1" aria-hidden="true">.m3u</span>
+    </div>
+    <div class="row back" aria-hidden="true">
+      <span>HVSC · 61,000 tunes</span><span class="c2">Modland · 166,000 modules</span><span>6581 / 8580</span><span class="c1">2SID · 3SID</span><span>PSID · RSID</span><span class="c3">Sheet music</span><span>MIDI</span><span class="c4">Subtitles</span><span>FLAC · Opus · AAC</span><span class="c1">DJ voice</span><span>Crossfade</span><span class="c2">Shuffle</span>
+      <span>HVSC · 61,000 tunes</span><span class="c2">Modland · 166,000 modules</span><span>6581 / 8580</span><span class="c1">2SID · 3SID</span><span>PSID · RSID</span><span class="c3">Sheet music</span><span>MIDI</span><span class="c4">Subtitles</span><span>FLAC · Opus · AAC</span><span class="c1">DJ voice</span><span>Crossfade</span><span class="c2">Shuffle</span>
+    </div>
+  </div>
+
+  <section id="films" class="films">
+    <div class="wrap">
+      <div class="head reveal">
+        <span class="no">01 · NEW</span>
+        <h2>Films, right where the meters are.</h2>
+        <p>Drop a film on the window and it plays in the meter's place, its picture in step with its sound. Go full screen and it becomes a film player.</p>
+      </div>
+    </div>
+    <div class="screen" id="screen">
+      <span class="tag"><i></i>FULL SCREEN</span>
+      <img src="screenshots/film-full.webp?v=1" width="1280" height="720" loading="lazy" alt="A film full screen in MagPlaySID, its subtitle over the picture, and along the bottom a bar with play and pause, ten seconds back and on, the volume, the time bar, and buttons for the soundtrack and the subtitles">
+    </div>
+    <div class="wrap">
+      <div class="filmgrid">
+        <figure class="reveal">
+          <img src="screenshots/film.png?v=1" width="1180" height="900" loading="lazy" alt="MagPlaySID playing a film in a playlist: the film's picture where the meter usually is, its subtitle over it, a scope for each side of its sound, and its notes heard below">
+          <figcaption>In the window, a film is one more thing in a playlist - and its soundtrack's notes are heard and shown like any recording's.</figcaption>
+        </figure>
+        <ul class="points reveal">
+          <li><h3>Nothing to download</h3><p>Films play on the computer's own decoders: Windows' on Windows, macOS's on a Mac. Where those cannot, and on Linux, ffmpeg plays them, when it is installed.</p></li>
+          <li><h3>A film player, full screen</h3><p>Play and pause, ten seconds back or on, the volume and the time bar on a bar that fades when the mouse rests. Space pauses, the left and right arrows change film, and Esc leaves.</p></li>
+          <li><h3>Subtitles and soundtracks</h3><p>The text tracks inside an MKV, or <code>.srt</code>, <code>.vtt</code>, <code>.ass</code> and <code>.ssa</code> files beside it or added from the menu - sooner or later in half-second steps. Choose any of its soundtracks.</p></li>
+          <li><h3>The formats films come in</h3>
+            <div class="formats"><span>MP4</span><span>M4V</span><span>MOV</span><span>MKV</span><span>WebM</span><span>AVI</span><span>WMV</span><span>FLV</span><span>MPG</span><span>VOB</span><span>TS</span><span>M2TS</span><span>3GP</span><span>OGV</span></div>
+            <p style="margin-top:10px">Which codecs play depends on the computer; with ffmpeg installed, nearly all do.</p></li>
+        </ul>
+      </div>
     </div>
   </section>
 
-  <figure class="shot">
-    <img src="screenshots/player.png?v=5" width="1180" height="900" alt="MagPlaySID playing MSI-Lost Souls from a favourites playlist: a search box and HVSC and Modland above the playlists, the playlist down the left with an info button on each tune, the tune's eight songs beside Add to playlist with the third playing, the Outrun meter - a red convertible driving into a neon night, past palms toward a striped sun - a scope per voice, the controls with shuffle, crossfade, repeat and the DJ beside them and a time bar under them, the tune's rows with the selected voice's instrument beside them, and a piano along the bottom">
-    <figcaption>Your favourites as a playlist down the left, a search over every playlist and HVSC and Modland online above them, an ⓘ on each tune to read about it; a tune's songs as buttons, a ring showing how far the one playing has got; the Outrun meter driving into a neon night - one of twelve meters - and a scope per voice; the controls together, shuffle, crossfade, repeat and the DJ beside them, a time bar under them to jump; the tracker rows scrolling beside the instrument sounding and its wave, pulse and filter programs; and a piano lighting each voice's key.</figcaption>
-  </figure>
+  <section id="highlights">
+    <div class="wrap">
+      <div class="head reveal">
+        <span class="no">02</span>
+        <h2>Keep it open while the music plays.</h2>
+        <p>Every tune, module, recording and film is read as it plays - and shown.</p>
+      </div>
 
-  <section class="highlights" aria-labelledby="highlights">
-  <h2 id="highlights">Highlights</h2>
-  <p class="lead">Eleven reasons to keep it open while the music plays.</p>
-  <div class="bento">
+      <article class="spread reveal">
+        <div class="pic"><img src="screenshots/hl-notes.webp?v=3" width="754" height="407" loading="lazy" alt="A recording's notes heard as it plays: a piano roll of every note found over a piano with the notes sounding lit"></div>
+        <div>
+          <span class="label">Every format</span>
+          <h3>Any song, with its notes</h3>
+          <p>A <code>.sid</code> is transcribed into notes, instruments and effects; a tracker module shows its own patterns; a recording, or a film's soundtrack, has its notes heard as it plays - chords and all.</p>
+          <ul class="chips" aria-label="Formats it plays"><li>SID</li><li>MOD</li><li>XM</li><li>IT</li><li>S3M</li><li>MP3</li><li>WAV</li><li>FLAC</li><li>OGG</li><li>AAC</li><li>MP4</li><li>MKV</li></ul>
+        </div>
+      </article>
 
-    <article class="hl wide">
-      <div class="media"><img src="screenshots/hl-notes.webp?v=2" width="754" height="407" loading="lazy" alt="A recording's notes heard as it plays: a piano roll of every note found, coloured by how sure they are, over a piano with the notes sounding lit"></div>
-      <div class="body">
-        <span class="tag">Every format</span>
-        <h3>Any song, with its notes</h3>
-        <p>A <code>.sid</code> is transcribed into notes, instruments and effects; a tracker module shows its own patterns; a recording has its notes heard as it plays, chords and all.</p>
-        <ul class="chips" aria-label="Formats it plays">
-          <li>SID</li><li>MOD</li><li>XM</li><li>IT</li><li>S3M</li><li>MP3</li><li>WAV</li><li>FLAC</li><li>OGG</li><li>AAC</li><li>M4A</li><li>MP4</li>
-        </ul>
-      </div>
-    </article>
+      <article class="spread flip reveal">
+        <div class="pic stack">
+          <img src="screenshots/hl-meters.webp?v=3" width="854" height="272" loading="lazy" alt="The Dire Guys dancing to a FastTracker module, and under them a scope for each of its channels">
+          <img src="screenshots/hl-instrument.webp?v=3" width="772" height="327" loading="lazy" alt="A .sid's rows for its three voices, and beside them how the instrument playing is built: its envelope, hard restart, and its wave, pulse and filter programs">
+        </div>
+        <div>
+          <span class="label">Visuals</span>
+          <h3>Watch the music being made</h3>
+          <p>Twelve meters, each one full screen if you like; a scope for every voice or channel; a piano lighting each note. For a SID voice, see how its instrument is built - envelope, hard restart, and its wave, pulse and filter programs, step by step.</p>
+        </div>
+      </article>
 
-    <article class="hl">
-      <div class="media paper"><img src="screenshots/hl-sheet.webp" width="860" height="420" loading="lazy" alt="Sheet music exported from MSI-Lost Souls: a staff for each of the three voices, in 4/4"></div>
-      <div class="body">
-        <span class="tag">Sheet music</span>
-        <h3>Notes on paper</h3>
-        <p>Save a <code>.sid</code>'s transcription as a PDF score - a staff for each voice, in bars of 4/4 - to print or play from.</p>
+      <div class="cells">
+        <article class="cell reveal">
+          <div class="art paper"><img src="screenshots/hl-sheet.webp" width="860" height="420" loading="lazy" alt="Sheet music exported from a .sid: a staff for each of its three voices"></div>
+          <span class="label">Sheet music</span>
+          <h3>Notes on paper</h3>
+          <p>Save the notes of a tune, a module or a recording as a PDF score, MusicXML, text or MIDI - a staff or track for each voice.</p>
+        </article>
+        <article class="cell reveal">
+          <div class="art"><div class="convert" aria-hidden="true">
+            <div class="from"><span>.sid</span><span>.mod</span><span>.xm</span><span>.flac</span></div>
+            <svg viewBox="0 0 48 24"><path d="M2 12h38M32 4l10 8-10 8" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            <div class="to"><span>MP3</span><span>FLAC</span><span>WAV</span><span>AIFF</span></div>
+            <div class="to"><span>Ogg</span><span>Opus</span><span>AAC</span><span>MIDI</span></div>
+          </div></div>
+          <span class="label">Export</span>
+          <h3>Save the sound</h3>
+          <p>WAV, AIFF, FLAC, MP3, Ogg Vorbis, Opus or AAC, made many times faster than it plays - a recording in any format but its own.</p>
+        </article>
+        <article class="cell reveal">
+          <div class="art top"><img src="screenshots/hl-search.webp?v=4" width="290" height="202" loading="lazy" alt="A search for comaland: tunes found in three playlists, each saying which playlist it is in"></div>
+          <span class="label">Search</span>
+          <h3>Find it in every playlist</h3>
+          <p>A name, composer, group or year: hits from all your playlists, each saying where it lives. <kbd>Ctrl</kbd>+<kbd>F</kbd> takes you there.</p>
+        </article>
+        <article class="cell reveal">
+          <div class="art"><div class="drop" aria-hidden="true"><span class="file">tune.sid</span><span class="file">song.xm</span><span class="file">mix.flac</span><span class="file">film.mkv</span>Drop to play</div></div>
+          <span class="label">Drag and drop</span>
+          <h3>Drop it, and it plays</h3>
+          <p>A tune, a module, a recording or a film starts at once. Drop a whole folder and it becomes a playlist.</p>
+        </article>
+        <article class="cell reveal">
+          <div class="art top"><img src="screenshots/hl-playlists.webp?v=3" width="290" height="470" loading="lazy" alt="Playlists with hearts in their own colours, and a playlist's tunes in its own order"></div>
+          <span class="label">Playlists</span>
+          <h3>Playlists your way</h3>
+          <p>A heart in its own colour for each, sorted by year, title, composer, length or plays - or shuffled - and open or save M3U.</p>
+        </article>
+        <article class="cell reveal">
+          <div class="art"><img src="screenshots/hl-jump.webp?v=3" width="640" height="80" loading="lazy" alt="The play controls, shuffle, crossfade, repeat and the DJ beside them, and the time bar under them" style="width:92%;height:auto"></div>
+          <span class="label">Jump</span>
+          <h3>Go anywhere in a song</h3>
+          <p>Click or drag the time bar - the notes, scopes and piano follow. Hold <kbd>F</kbd> to wind on.</p>
+        </article>
+        <article class="cell reveal">
+          <div class="art"><div class="dj" id="dj" aria-hidden="true"></div></div>
+          <span class="label">DJ mode</span>
+          <h3>A DJ who knows the tunes</h3>
+          <p>Title, composer, year and the player it was made with - seventeen voices, calm or party, spoken on your own computer.</p>
+        </article>
+        <article class="cell reveal">
+          <div class="art chart" id="chart">
+            <div style="width:92%">
+            <svg viewBox="0 0 520 168" role="img" aria-labelledby="lufs-title">
+              <title id="lufs-title">Loudness before and after: .sid tunes from -15.3 to -10.8 LUFS, modules from -18.8 to -11.5 LUFS, MP3s left as mastered at -9.4 LUFS</title>
+              <g class="axis"><line x1="70" y1="150" x2="510" y2="150"/><text x="70" y="165">-24</text><text x="216" y="165">-18</text><text x="363" y="165">-12</text><text x="446" y="165">-6 LUFS</text></g>
+              <line class="target" x1="388" y1="6" x2="388" y2="150"/><text class="target-label" x="392" y="16">-11 LUFS</text>
+              <g class="row"><text x="0" y="36">.sid</text><rect class="before" x="70" y="24" width="213" height="10" rx="3"/><rect class="after" x="70" y="37" width="323" height="10" rx="3"/></g>
+              <g class="row"><text x="0" y="80">modules</text><rect class="before" x="70" y="68" width="127" height="10" rx="3"/><rect class="after" x="70" y="81" width="306" height="10" rx="3"/></g>
+              <g class="row"><text x="0" y="124">MP3</text><rect class="before" x="70" y="112" width="357" height="10" rx="3"/><rect class="after mastered" x="70" y="125" width="357" height="10" rx="3"/></g>
+            </svg>
+            <p class="legend"><span class="b">before</span> <span class="a">now</span> <span class="m">as mastered</span></p>
+            </div>
+          </div>
+          <span class="label">Loudness</span>
+          <h3>Every format as loud as the next</h3>
+          <p>SID tunes and modules come up to about -11 LUFS through a true-peak limiter, so a <code>.sid</code> after an MP3 is no jump in volume.</p>
+        </article>
+        <article class="cell reveal">
+          <div class="art"><div class="convert" aria-hidden="true"><div class="to"><span>Windows 10/11</span><span>macOS · Apple Silicon</span><span>macOS · Intel</span><span>Linux x64</span></div></div></div>
+          <span class="label">Everywhere</span>
+          <h3>Fast on every system</h3>
+          <p>Opens in about a second, light on the processor, smooth however fast you move the mouse. Nothing to install.</p>
+        </article>
       </div>
-    </article>
-
-    <article class="hl">
-      <div class="media convert" aria-hidden="true">
-        <div class="from"><span>.sid</span><span>.mod</span><span>.xm</span><span>.it</span></div>
-        <svg class="arrow" viewBox="0 0 48 24"><path d="M2 12h38M32 4l10 8-10 8" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        <div class="to"><span>MP3</span><span>FLAC</span><span>WAV</span><span class="midi">MIDI</span></div>
-      </div>
-      <div class="body">
-        <span class="tag">Export</span>
-        <h3>Save it as MP3, FLAC, WAV or MIDI</h3>
-        <p>Turn a <code>.sid</code> or a module into MP3, FLAC or WAV, made many times faster than it plays - or its notes into a MIDI file, a track for each voice.</p>
-      </div>
-    </article>
-
-    <article class="hl tall">
-      <div class="media fill"><img src="screenshots/hl-search.webp?v=2" width="290" height="620" loading="lazy" alt="A search for comaland: five tunes found in three playlists, each saying which playlist it is in, one of them playing"></div>
-      <div class="body">
-        <span class="tag">Search</span>
-        <h3>Find it in every playlist</h3>
-        <p>Type a name, composer, group or year: hits from all your playlists, each saying where it lives. Play one and the next hits follow. <kbd>Ctrl</kbd>+<kbd>F</kbd> takes you there.</p>
-      </div>
-    </article>
-
-    <article class="hl">
-      <div class="media dark"><img class="pad" src="screenshots/hl-jump.webp?v=2" width="640" height="80" loading="lazy" alt="The play controls together, the round play button in the middle, shuffle, crossfade, repeat and the DJ beside them, and under them the time bar with the pointer over it"></div>
-      <div class="body">
-        <span class="tag">Jump</span>
-        <h3>Go anywhere in a song</h3>
-        <p>Click or drag the time bar. A recording or a module jumps at once, a <code>.sid</code> as soon as it is transcribed - and the notes, scopes and piano follow.</p>
-      </div>
-    </article>
-
-    <article class="hl">
-      <div class="media drop" aria-hidden="true">
-        <div class="window"><span class="file f1">tune.sid</span><span class="file f2">song.xm</span><span class="file f3">mix.flac</span><span class="zone">Drop to play</span></div>
-      </div>
-      <div class="body">
-        <span class="tag">Drag and drop</span>
-        <h3>Drop it, and it plays</h3>
-        <p>Drag a tune, a module or a recording onto the window and it starts at once. Drop a whole folder and it becomes a playlist.</p>
-      </div>
-    </article>
-
-    <article class="hl full">
-      <div class="media split">
-        <img src="screenshots/hl-meters.webp?v=2" width="854" height="272" loading="lazy" alt="The Dire Guys dancing to a FastTracker module, and under them a scope for each of its 24 channels">
-        <img src="screenshots/hl-instrument.webp?v=2" width="772" height="327" loading="lazy" alt="A .sid's rows for its three voices, and beside them how the instrument playing is built: its envelope, hard restart, and its wave, pulse and filter programs, the step playing lit">
-      </div>
-      <div class="body">
-        <span class="tag">Visuals</span>
-        <h3>Watch the music being made</h3>
-        <p>Twelve meters to choose from, each one full screen if you like, a scope for every voice or channel, a piano lighting each note and the instruments playing lit up. For a SID voice, see how its instrument is built: envelope, hard restart, and its wave, pulse and filter programs, step by step.</p>
-      </div>
-    </article>
-
-    <article class="hl">
-      <div class="media fill"><img src="screenshots/hl-playlists.webp?v=2" width="290" height="470" loading="lazy" alt="Playlists with hearts in their own colours - orange, blue, green, yellow and violet - and a playlist's tunes in its own order"></div>
-      <div class="body">
-        <span class="tag">Playlists</span>
-        <h3>Playlists your way</h3>
-        <p>Give each playlist a heart in its own colour, sort by year, title, composer, length or plays - or shuffle - and drag tunes into your own order.</p>
-      </div>
-    </article>
-
-    <article class="hl wide">
-      <div class="media chart">
-        <svg viewBox="0 0 520 168" role="img" aria-labelledby="lufs-title">
-          <title id="lufs-title">Loudness before and after: .sid tunes from -15.3 to -10.8 LUFS, modules from -18.8 to -11.5 LUFS, MP3s left as mastered at -9.4 LUFS</title>
-          <g class="axis">
-            <line x1="70" y1="150" x2="510" y2="150"/>
-            <text x="70" y="165">-24</text><text x="216" y="165">-18</text><text x="363" y="165">-12</text><text x="490" y="165">-6 LUFS</text>
-          </g>
-          <line class="target" x1="388" y1="6" x2="388" y2="150"/>
-          <text class="target-label" x="392" y="16">-11 LUFS</text>
-          <g class="row"><text x="0" y="36">.sid</text>
-            <rect class="before" x="70" y="24" width="213" height="10" rx="3"/><rect class="after" x="70" y="37" width="323" height="10" rx="3"/></g>
-          <g class="row"><text x="0" y="80">modules</text>
-            <rect class="before" x="70" y="68" width="127" height="10" rx="3"/><rect class="after" x="70" y="81" width="306" height="10" rx="3"/></g>
-          <g class="row"><text x="0" y="124">MP3</text>
-            <rect class="before" x="70" y="112" width="357" height="10" rx="3"/><rect class="after mastered" x="70" y="125" width="357" height="10" rx="3"/></g>
-        </svg>
-        <p class="legend"><span class="b">before</span> <span class="a">now</span> <span class="m">as mastered</span></p>
-      </div>
-      <div class="body">
-        <span class="tag">Loudness</span>
-        <h3>Every format as loud as the next</h3>
-        <p>SID tunes and tracker modules are brought up to about -11 LUFS, like modern masters, through a true-peak limiter that keeps peaks under -0.3 dBTP - so a <code>.sid</code> after an MP3 is no longer a jump in volume. Recordings play as they were mastered.</p>
-      </div>
-    </article>
-
-    <article class="hl">
-      <div class="media platforms" aria-hidden="true">
-        <span>Windows 10/11</span><span>macOS · Apple Silicon</span><span>macOS · Intel</span><span>Linux x64</span>
-      </div>
-      <div class="body">
-        <span class="tag">Everywhere</span>
-        <h3>Fast on Windows, macOS and Linux</h3>
-        <p>Opens in about a second, plays light on the processor, and stays smooth however fast you move the mouse. Nothing to install - .NET is inside.</p>
-      </div>
-    </article>
-
-    <article class="hl full">
-      <div class="media platforms dj" aria-hidden="true">
-        <span>"Make some noise for Commando, by Rob Hubbard!"</span><span>LJ</span><span>Heart</span><span>Puck</span><span>George</span><span>Calm · Party</span>
-      </div>
-      <div class="body">
-        <span class="tag">DJ voice</span>
-        <h3>A DJ who knows the tunes</h3>
-        <p>A voice introduces each tune by title, composer, year and the player it was made with - as the playlist goes on, and when you pick one. Seventeen voices, calm or party, spoken on your computer.</p>
-      </div>
-    </article>
-
-  </div>
+    </div>
   </section>
 
-  <h2 id="features">What it does</h2>
-  <p class="lead">Any tune, played as the C64 plays it, and read back as a score.</p>
-  <div class="grid">
-    <div class="card"><div class="i">💾</div><h3>Any .sid</h3><p>PSID and RSID, PAL and NTSC, on the raster or a CIA timer - even tunes written in BASIC - up to format version 5: up to 15 SIDs in stereo, and the SFX Sound Expander's FM chip. Every write reaches the SID on the cycle it was made.</p></div>
-    <div class="card"><div class="i">🎤</div><h3>Sidplayer music</h3><p>Compute!'s Sidplayer songs play too: a <code>.mus</code>, with the <code>.str</code> beside it for stereo. Their credits show under the meter in C64 colours, and a Singalong song's <code>.wds</code> words line by line.</p></div>
-    <div class="card"><div class="i">🔊</div><h3>Digis</h3><p>Samples streamed from an NMI play as they are written, thousands of times a second - the drums and voices a player that calls a tune once a frame never hears. A digi gets a scope of its own.</p></div>
-    <div class="card"><div class="i">🎼</div><h3>Transcribed as you listen</h3><p>The tune becomes a score - notes, instruments, filter, patterns and order lists - ready in a moment. Its length is measured on the C64 and agrees with HVSC's for more than four songs in five.</p></div>
-    <div class="card"><div class="i">🕹️</div><h3>Tracker modules</h3><p>Amiga <code>.mod</code> files play as an Amiga 500 plays them, and <code>.s3m</code>, <code>.xm</code> and <code>.it</code> as their trackers do, each shown as its tracker shows it, the samples sounding lit. A slider brings the stereo in toward mono.</p></div>
-    <div class="card"><div class="i">🎧</div><h3>Recordings and notes</h3><p>WAV, FLAC, MP3, OGG and AAC files play too, and their notes are heard as they play - chords as well as melodies - shown as a piano roll with the chord's name. It hears most on a single instrument.</p></div>
-    <div class="card"><div class="i">🏷️</div><h3>Its music player</h3><p>Beside the timer: the editor or player a tune was made with - GoatTracker, CheeseCutter, SID Factory and hundreds more, named by SIDId - and if it plays 1x, 2x or 8x a frame. Its ⓘ tells the player's story.</p></div>
-    <div class="card"><div class="i">📜</div><h3>Rows that scroll</h3><p>Each voice's rows - note, instrument, effects - go past as they sound. Click a voice to see its instrument: envelope, hard restart, and the wave, pulse and filter programs.</p></div>
-    <div class="card"><div class="i">🎹</div><h3>A piano</h3><p>Eight octaves along the bottom, each voice's key lit in its colour as loud as its envelope - an arpeggio, a slide or a drum shows as it plays. For a recording, every note heard is lit.</p></div>
-    <div class="card"><div class="i">🎛️</div><h3>2SID and 3SID</h3><p>Tunes for two or three SID chips play on all of them, each the model its header names, with a scope and score columns for every voice - six or nine voices side by side.</p></div>
-    <div class="card"><div class="i">📝</div><h3>Sheet music, text, MIDI</h3><p><b>Export notes</b> saves the song as the rows read it: as <b>sheet music</b>, a PDF with a staff for each voice, as <b>text</b>, or as <b>MIDI</b>, a track for each voice - for modules too.</p></div>
-    <div class="card"><div class="i">💿</div><h3>Save the sound</h3><p><b>Export sound</b> saves the song as <b>WAV</b>, <b>FLAC</b> or <b>MP3</b>, made many times faster than it plays, as long as you choose, fading out over the seconds you choose and leaving out muted voices. Modules are saved in stereo.</p></div>
-    <div class="card"><div class="i">📂</div><h3>Drop and play</h3><p>Drag a <code>.sid</code>, a module or a recording onto the window, open one, or name it on the command line. MagPlaySID opens where you left it; Space pauses, and the arrow keys change tune.</p></div>
-    <div class="card"><div class="i">🎶</div><h3>Playlists</h3><p>Drop a folder on the window and it becomes a playlist, or make your own with <b>♥ Add to playlist</b>. Drag tunes into your order or onto another playlist, search them all from the box at the top, and click ⓘ for all about a tune.</p></div>
-    <div class="card"><div class="i">🎙️</div><h3>DJ voice</h3><p>Click the DJ's face: a voice introduces each tune - title, composer, now and then the year and its player - over the end of the last. Seventeen voices, <b>Calm</b> or <b>Party</b>, made on your computer: nothing is sent anywhere.</p></div>
-    <div class="card"><div class="i">🔀</div><h3>Shuffle and crossfade</h3><p>Shuffle this playlist, or all of them: every tune once a round, in a new order each time, and previous goes back the way it came. Crossfade, on from the start, fades a tune into the next over four seconds, from where it would start again.</p></div>
-    <div class="card"><div class="i">🌐</div><h3>HVSC online</h3><p>Click <b>HVSC</b> above the playlists to browse or search all 61,000 tunes of the High Voltage SID Collection. Each is fetched as it starts and kept, with its STIL notes. Right-click a folder to download it as a playlist.</p></div>
-    <div class="card"><div class="i">🛰️</div><h3>Modland's modules</h3><p>Click <b>Modland</b> above the playlists for its 166,000 ProTracker, FastTracker, Scream Tracker, Impulse Tracker and OpenMPT modules, to browse or search. Each is kept once played, and a folder downloads as a playlist.</p></div>
-    <div class="card"><div class="i">🗄️</div><h3>Music archives</h3><p><b>Music archives</b> in the menu puts HVSC on your computer - or uses a copy you have - and tells you when a newer one is out. HVSC's own small update brings it up to date: 3 MB, not the whole 81.</p></div>
-    <div class="card"><div class="i">📋</div><h3>M3U playlists</h3><p>Open <code>.m3u</code> and <code>.m3u8</code> playlists from Winamp, VLC, foobar2000 and others, and save any playlist as one. Tunes from HVSC or Modland in someone else's folders play from there.</p></div>
-    <div class="card"><div class="i">↕️</div><h3>Sort a playlist</h3><p>Sort by year, title, composer, group, file date, songs, length, recently or most played - or shuffle. Your own order is always there to go back to, and nothing needs measuring first.</p></div>
-    <div class="card"><div class="i">🌄</div><h3>Twelve meters</h3><p>Spectrum, Landscape, Neon, <b>Last Ninja</b>, <b>Dire Guys</b>, <b>Outrun</b>, <b>Aurora</b>, Particles, Liquid particles, Fluid, Molten logo and <b>Dancer</b> - every move on the music. Click for the next; the corner button fills the screen.</p></div>
-    <div class="card"><div class="i">🔢</div><h3>Every song</h3><p>A tune's songs are round buttons: click one or press 1-9. Choose which song plays first, repeat a tune up to ten times or forever, or play every song of it before the next tune - and play a playlist round again from the top.</p></div>
-    <div class="card"><div class="i">⏩</div><h3>Wind on, or jump</h3><p>Hold fast-forward - or the F key - and the tune runs four times as fast, then faster. Or click the time bar to jump there: a recording or a module at once, a .sid once it is read.</p></div>
-    <div class="card"><div class="i">⚙️</div><h3>Yours to set</h3><p>Drag or scroll the volume knob, click to mute. Choose the SID chip, 6581 or 8580 - or click the chip under the title to swap it as it plays. <b>Big font</b> enlarges the text, and a new version installs in one click.</p></div>
-  </div>
+  <div class="piano" id="piano" aria-hidden="true"></div>
 
-  <figure class="shot">
-    <img src="screenshots/playlist.png?v=4" width="1180" height="900" alt="MagPlaySID playing Golf Dash Extended from a folder dropped on the window: the folder as a playlist below the favourites, its seven tunes listed with how many songs each has and the length of the tune played, a sort button above them, the neon meter's waves, and the tune's four songs beside Add to playlist">
-    <figcaption>A folder dropped on the window, as a playlist of its own: its tunes in order, played one after another; the one playing lit; a badge on each tune that has several songs, and the length of each once played; a button to sort them; a round button that plays the playlist from the top - and pauses it; and here the neon meter's waves.</figcaption>
-  </figure>
-
-  <div class="shots">
-    <figure class="shot">
-      <img src="screenshots/module.png?v=3" width="1180" height="900" alt="MagPlaySID playing the Amiga module magnar - ignition: its patterns as ProTracker shows them, its sample names with the composer's greetings, a scope for each of its four channels, the stereo slider beside the volume, and the Last Ninja meter">
-      <figcaption>An Amiga module: its own patterns as ProTracker shows them, its sample names - here the composer's greetings - lit as they play, a scope per channel, the stereo slider beside the volume, and the Last Ninja meter.</figcaption>
-    </figure>
-    <figure class="shot">
-      <img src="screenshots/recording.png?v=3" width="1180" height="900" alt="MagPlaySID playing a FLAC recording: its notes heard as a piano roll rising to the line where they sound, the keys heard lit on the piano, a scope for each side, and the Dire Guys meter">
-      <figcaption>A recording: its notes heard, rising as a piano roll to the line where they sound, every key heard lit on the piano, a scope for each side, and the Dire Guys dancing on the beat.</figcaption>
-    </figure>
-  </div>
-
-  <h2 id="start">Get started</h2>
-  <ol class="steps">
-    <li>Download the package for your system from the <a href="https://github.com/MagnarHarestad/MagPlaySID/releases/latest">latest release</a>. .NET is inside - there is nothing else to install.</li>
-    <li><b>Windows:</b> unzip it anywhere and run <code>MagPlaySID.exe</code>. <b>Linux:</b> unpack it and run <code>./MagPlaySID</code>. <b>Mac:</b> unzip it and move MagPlaySID to Applications.</li>
-    <li>Drop a <code>.sid</code>, a tracker module or a recording on the window, or choose <b>Open tune...</b> - or drop a whole folder to play it as a playlist, or choose <b>Open folder as playlist</b> in the menu. Or click <b>HVSC</b> above the playlists to play from the <a href="https://www.hvsc.c64.org">High Voltage SID Collection</a>'s 61,000 <code>.sid</code> tunes, or <b>Modland</b> for <a href="https://modland.com">Modland</a>'s 166,000 modules; <b>Music archives</b> in the menu puts HVSC on your computer.</li>
-    <li>Click a scope to mute its voice; click a voice's rows to see its instrument; click the meter to change it, or its corner button to fill the screen with it; click a tune's ⓘ in a playlist to read all about it. Beside the play controls: shuffle, crossfade, repeat - and the DJ's face, to have a voice introduce the tunes.</li>
-    <li>Keep the tunes you like: <b>♥ Add to playlist</b> while one plays - and their notes: <b>Export notes</b> in the menu, as sheet music or text - or their sound: <b>Export sound</b>, as WAV, FLAC or MP3. Keys: Space pauses, ← and → change tune in a playlist, 1-9, + and - pick a song, and F held fast-forwards; full screen, ↑ and ↓ change the meter and Esc goes back. Change your speakers while it plays and the sound follows them.</li>
-  </ol>
-  <div class="note">The Windows exe is not code-signed, so Windows SmartScreen may say it comes from an unknown publisher. Choose <b>More info → Run anyway</b>.</div>
-  <div class="note mac" id="mac">
-    <p><b>On a Mac</b>, the app is not notarised by Apple yet, so macOS stops it the first time it is opened:</p>
-    <ul>
-      <li><b>macOS 15 Sequoia and later:</b> try to open MagPlaySID once and close the warning. Then go to <b>System Settings → Privacy &amp; Security</b>, scroll down to the line about MagPlaySID and choose <b>Open Anyway</b>.</li>
-      <li><b>macOS 14 and earlier:</b> right-click MagPlaySID, choose <b>Open</b>, then <b>Open</b> again.</li>
-      <li>If macOS says MagPlaySID <i>is damaged and can't be opened</i>, it is the mark macOS puts on everything downloaded from the internet, not the app. Remove it in Terminal:</li>
-    </ul>
-    <pre><code>xattr -dr com.apple.quarantine /Applications/MagPlaySID.app</code></pre>
-    <p class="small">That tells macOS to stop checking this one app, so only do it for software you trust. Either way it is needed once, not every time.</p>
-  </div>
-
-  <h2 id="how">How it works</h2>
-  <p class="lead">The sound is the tune's own; the score is a reading of it, checked against it.</p>
-  <div class="grid">
-    <div class="card"><h3>A C64, cycle by cycle</h3><p>CIA timers, the raster interrupt, NMIs, banked memory and the cycles the VIC takes for sprites and the screen, with a 6510 that makes each memory access on the cycle the real chip does.</p></div>
-    <div class="card"><h3>A score that plays back</h3><p>The transcription is played as it is made, and every register it gets wrong is written as the tune wrote it. On average its notes and instruments make 96.5% of a tune's register changes.</p></div>
-    <div class="card"><h3>An Amiga 500, and PC trackers</h3><p>ProTracker 2's effects, the CIA's timing, Paula's stereo and the A500's filter; for the PC, envelopes, new note actions and IT's filter. Lengths agree with libopenmpt's to 0.3 s.</p></div>
-    <div class="card"><h3>A recording's notes</h3><p>Each moment's sound is searched for the harmonics of every key, the strongest notes taken out one by one. On test pieces it scores 66% for notes and their starts, and 87% on piano - on every core at once.</p></div>
-  </div>
-
-  <section class="legal">
-    <h2 id="license">License and credits</h2>
-    <p>MagPlaySID is by Magnar Harestad of Censor Design, built on the engine of the
-      <a href="https://magnarharestad.github.io/MagSID/">MagSID Editor</a>. A big thanks and shoutout to my fellow
-      Censor Design members: Krikkit, Slaygon, Bob and Swallow.</p>
-    <p>The amazing 3D models of the two dancers in the <b>Dire Guys</b> meter are by <b>Grasstust/Hoaxers</b> - thank you!
-      The <b>Dancer</b> meter's dancer is made from Blender Studio's <b>Human Base Meshes</b> (CC0).</p>
-    <p>A very special thank you and shoutout to <b>Wilfred Bos</b> of the High Voltage SID Collection for his great support:
-      for the new version 5 of the SID file format and his examples of it, for HVSC's own API that lets MagPlaySID download
-      and update the collection without leaning on HVSC's site, and for his help with FM tunes for the SFX Sound Expander, their digis too.
-      MagPlaySID is a better player for it - thank you, Wilfred!</p>
-    <p>My highest gratitude to <b>Grasstust/Hoaxers</b>, <b>emoon/TBL</b>, <b>Carrion/Censor Design</b>, <b>commodore-64-music-maker-composer</b>, <b>DnP</b>, <b>d0c</b> and many more
-      for testing MagPlaySID, reporting back any issues and asking for new features. MagPlaySID would not be what it is today
-      without you. Many thanks!</p>
-    <p>It is free software under the <a href="https://github.com/MagnarHarestad/MagPlaySID/blob/main/LICENSE">GNU General Public License, version 2 or later</a>,
-      and comes with no warranty. Its SID emulation is a C# translation of <b>reSID</b> by Dag Lem; sound goes through
-      <b>PortAudio</b>, and the window is <b>Avalonia</b>. Tunes written in BASIC run on Microsoft's open-source 6502 BASIC (MIT
-      license), and songs it cannot measure take their length from HVSC's song-length list. MP3s are decoded by <b>NLayer</b>, Ogg Vorbis by <b>NVorbis</b> and AAC by <b>SharpJaad</b>, and HVSC's archive is unpacked by <b>SharpCompress</b> (all MIT license). The FM chip of the SFX Sound Expander is <b>Nuked OPL3</b> by Nuke.YKT (LGPL); digis through it are played as <b>SIDKick-Pico</b> and Wilfred Bos's <b>SID-Device</b> play them. The music player a tune was made with is named by <b>SIDId</b>'s signatures, by Cadaver and contributors (BSD license), with the HVSC crew's notes on each player. The DJ voice, downloaded only when it is switched on, speaks with <b>sherpa-onnx</b> (Apache 2.0) and <b>ONNX Runtime</b> (MIT), <b>piper-phonemize</b> with <b>espeak-ng</b> (GPL 3), Piper's <b>LJ Speech</b> voice (public domain) and <b>Kokoro</b>'s voices (Apache 2.0). Compute!'s Sidplayer music (<code>.mus</code>, <code>.str</code>) plays on Craig Chamberlain's player as <b>libsidplayfp</b> carries it (GPL). Tunes come from the <b>High Voltage SID Collection</b> and modules from <b>Modland</b> - thank you to everyone who keeps them. See <a href="https://github.com/MagnarHarestad/MagPlaySID/blob/main/THIRD-PARTY-NOTICES.md">third-party notices</a>.
-      The tunes belong to their composers - MagPlaySID only plays and reads them.</p>
+  <section id="features">
+    <div class="wrap">
+      <div class="head reveal">
+        <span class="no">03</span>
+        <h2>Everything it does.</h2>
+        <p>Any tune played as its machine plays it, and read back as a score.</p>
+      </div>
+      <div class="spec">
+        <div class="col reveal">
+          <h3>Plays</h3>
+          <dl>
+            <dt data-n="01">Any .sid</dt><dd>PSID and RSID, PAL and NTSC, tunes in BASIC, 2SID and 3SID, up to format version 5 - 15 SIDs in stereo and the SFX Sound Expander's FM chip. Every write on the cycle it was made.</dd>
+            <dt data-n="02">Digis</dt><dd>Samples streamed from an NMI, thousands of times a second, with a scope of their own.</dd>
+            <dt data-n="03">Sidplayer music</dt><dd>Compute!'s <code>.mus</code> and <code>.str</code>, their credits in C64 colours and a Singalong song's words line by line.</dd>
+            <dt data-n="04">Tracker modules</dt><dd><code>.mod</code> as an Amiga 500 plays it; <code>.s3m</code>, <code>.xm</code>, <code>.it</code> and <code>.mptm</code> as their trackers do, each shown as its tracker shows it.</dd>
+            <dt data-n="05">Recordings</dt><dd>WAV, FLAC, MP3, OGG and AAC, their notes heard - chords as well as melodies - as a piano roll with the chord's name.</dd>
+            <dt data-n="06">Films</dt><dd>In the meter's place or full screen, with subtitles and every soundtrack, on the computer's own decoders.</dd>
+          </dl>
+        </div>
+        <div class="col reveal">
+          <h3>Shows</h3>
+          <dl>
+            <dt data-n="07">Rows that scroll</dt><dd>Each voice's notes, instruments and effects as they sound; click a voice for its instrument.</dd>
+            <dt data-n="08">A piano</dt><dd>Eight octaves, each voice's key lit in its colour as loud as its envelope.</dd>
+            <dt data-n="09">Twelve meters</dt><dd>Spectrum, Landscape, Neon, Last Ninja, Dire Guys, Outrun, Aurora, Particles, Liquid particles, Fluid, Molten logo and Dancer.</dd>
+            <dt data-n="10">Its music player</dt><dd>GoatTracker, CheeseCutter, SID Factory and hundreds more, named by SIDId, and how many times a frame it plays.</dd>
+            <dt data-n="11">All about a tune</dt><dd>An ⓘ on each tune: its STIL notes, its player's story, its songs and lengths.</dd>
+          </dl>
+        </div>
+        <div class="col reveal">
+          <h3>Keeps</h3>
+          <dl>
+            <dt data-n="12">Playlists</dt><dd>Drop a folder, or <b>♥ Add to playlist</b>. Drag tunes into your order, sort, search them all, open and save M3U.</dd>
+            <dt data-n="13">HVSC online</dt><dd>All 61,000 tunes of the High Voltage SID Collection to browse and search, fetched as they play.</dd>
+            <dt data-n="14">Modland</dt><dd>166,000 modules to browse or search; a folder downloads as a playlist.</dd>
+            <dt data-n="15">Music archives</dt><dd>HVSC on your computer, kept up to date with its own small updates.</dd>
+            <dt data-n="16">Export</dt><dd>Sound as WAV, AIFF, FLAC, MP3, Ogg, Opus or AAC; notes as sheet music, MusicXML, text or MIDI.</dd>
+          </dl>
+        </div>
+        <div class="col reveal">
+          <h3>Around it</h3>
+          <dl>
+            <dt data-n="17">Shuffle and crossfade</dt><dd>One playlist or all of them, every tune once a round; a tune fades into the next over four seconds.</dd>
+            <dt data-n="18">DJ mode</dt><dd>Seventeen voices, calm or party, made on your computer - nothing is sent anywhere.</dd>
+            <dt data-n="19">Every song</dt><dd>A tune's songs as round buttons or 1-9; repeat a tune or play every song of it.</dd>
+            <dt data-n="20">Yours to set</dt><dd>6581 or 8580 swapped as it plays, a volume knob, big text, and updates in one click.</dd>
+            <dt data-n="21">Follows your speakers</dt><dd>Change the sound device while it plays and the music moves with it.</dd>
+          </dl>
+        </div>
+      </div>
+    </div>
   </section>
 
-  <section class="feedback">
-    <h2 id="feedback">Leave feedback</h2>
-    <p class="lead">One line is enough. It opens as an issue on GitHub, filled in and ready for you to press <b>Create</b>. You need a free GitHub account, and the issue is public.</p>
-    <form id="feedback-form" action="https://github.com/MagnarHarestad/MagPlaySID/issues/new" method="get" target="_blank">
-      <input id="feedback-text" name="title" type="text" maxlength="140" required autocomplete="off" aria-label="Your feedback, in one line" placeholder="What works, what doesn't, what you'd like next">
-      <button class="button" type="submit">Open on GitHub</button>
-    </form>
-    <p class="sent" id="feedback-sent" role="status"></p>
+  <section>
+    <div class="wrap">
+      <div class="head reveal">
+        <span class="no">04</span>
+        <h2>More of the window.</h2>
+        <p>Scroll sideways.</p>
+      </div>
+    </div>
+    <div class="rail">
+      <figure><img src="screenshots/playlist.png?v=5" width="1180" height="900" loading="lazy" alt="A folder dropped on the window as a playlist, its tunes in order with how many songs each has, and the neon meter"><figcaption><b>A folder, as a playlist</b>Its tunes in order, the one playing lit, a badge on each with several songs, and the neon meter's waves.</figcaption></figure>
+      <figure><img src="screenshots/module.png?v=4" width="1180" height="900" loading="lazy" alt="An Amiga module: its patterns as ProTracker shows them, its sample names, a scope for each channel and the Last Ninja meter"><figcaption><b>An Amiga module</b>Its own patterns as ProTracker shows them, its sample names lit as they play, and the Last Ninja meter.</figcaption></figure>
+      <figure><img src="screenshots/recording.png?v=4" width="1180" height="900" loading="lazy" alt="A FLAC recording: its notes heard as a piano roll, the keys heard lit on the piano, and the Dire Guys meter"><figcaption><b>A recording</b>Its notes heard, rising as a piano roll to the line where they sound, and the Dire Guys dancing on the beat.</figcaption></figure>
+      <figure><img src="screenshots/film.png?v=1" width="1180" height="900" loading="lazy" alt="A film playing in the window with its subtitle"><figcaption><b>A film</b>Its picture where the meter was, its subtitles over it, and its soundtrack's notes below.</figcaption></figure>
+    </div>
+  </section>
+
+  <section id="start">
+    <div class="wrap">
+      <div class="head reveal">
+        <span class="no">05</span>
+        <h2>Get started.</h2>
+        <p>Download, unpack, play. There is nothing to install.</p>
+      </div>
+      <ol class="steps reveal">
+        <li>Download the package for your system from the <a href="https://github.com/MagnarHarestad/MagPlaySID/releases/latest">latest release</a>. .NET is inside.</li>
+        <li><b>Windows:</b> unzip it anywhere and run <code>MagPlaySID.exe</code>. <b>Mac:</b> unzip it and move MagPlaySID to Applications. <b>Linux:</b> unpack it and run <code>./MagPlaySID</code>.</li>
+        <li>Drop a tune, a module, a recording or a film on the window - or a whole folder for a playlist. Or click <b>HVSC</b> or <b>Modland</b> above the playlists to play from them online.</li>
+        <li>Click a scope to mute its voice, the meter to change it, a tune's ⓘ to read about it. <b>Space</b> pauses, <b>←</b> <b>→</b> change tune, <b>1-9</b> pick a song, <b>F</b> held winds on.</li>
+      </ol>
+      <div class="notes reveal">
+        <div class="note"><p><b>On Windows</b>, the exe is not code-signed, so SmartScreen may say it comes from an unknown publisher. Choose <b>More info → Run anyway</b>.</p>
+          <p class="small">Films need nothing more. A few codecs - HEVC without Microsoft's extension - play through ffmpeg if it is installed.</p></div>
+        <div class="note" id="mac">
+          <p><b>On a Mac</b>, the app is not notarised by Apple yet, so macOS stops it the first time:</p>
+          <ul>
+            <li><b>macOS 15 and later:</b> open MagPlaySID once and close the warning, then <b>System Settings → Privacy &amp; Security → Open Anyway</b>.</li>
+            <li><b>macOS 14 and earlier:</b> right-click MagPlaySID, choose <b>Open</b>, then <b>Open</b> again.</li>
+            <li>If macOS says it <i>is damaged and can't be opened</i>, that is the mark put on everything downloaded. Remove it in Terminal:</li>
+          </ul>
+          <pre><code>xattr -dr com.apple.quarantine /Applications/MagPlaySID.app</code></pre>
+          <p class="small">Needed once, not every time. MP4 and MOV films play on macOS's own decoders; MKV, WebM and AVI need ffmpeg (<code>brew install ffmpeg</code>).</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="how">
+    <div class="wrap">
+      <div class="head reveal">
+        <span class="no">06</span>
+        <h2>How it works.</h2>
+        <p>The sound is the tune's own; the score is a reading of it, checked against it.</p>
+      </div>
+      <div class="how reveal">
+        <div><div class="big">1<small>cycle</small></div><h3>A C64, cycle by cycle</h3><p>CIA timers, the raster interrupt, NMIs, banked memory and the cycles the VIC takes, with a 6510 that makes each memory access on the cycle the real chip does.</p></div>
+        <div><div class="big">96.5<small>%</small></div><h3>A score that plays back</h3><p>The transcription is played as it is made; on average its notes and instruments make 96.5% of a tune's register changes.</p></div>
+        <div><div class="big">0.3<small>s</small></div><h3>An Amiga 500, and PC trackers</h3><p>ProTracker 2's effects, Paula's stereo and the A500's filter; envelopes and IT's filter for the PC. Lengths agree with libopenmpt's to 0.3 s.</p></div>
+        <div><div class="big">87<small>%</small></div><h3>A recording's notes</h3><p>Each moment is searched for the harmonics of every key, the strongest notes taken out one by one: 66% on test pieces, 87% on piano.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="license">
+    <div class="wrap">
+      <div class="head reveal">
+        <span class="no">07</span>
+        <h2>License and credits.</h2>
+      </div>
+      <div class="credits">
+        <p>MagPlaySID is by Magnar Harestad of Censor Design, built on the engine of the <a href="https://magnarharestad.github.io/MagSID/">MagSID Editor</a>. A big thanks and shoutout to my fellow Censor Design members: Krikkit, Slaygon, Bob and Swallow.</p>
+        <p>The amazing 3D models of the two dancers in the <b>Dire Guys</b> meter are by <b>Grasstust/Hoaxers</b> - thank you! The <b>Dancer</b> meter's dancer is made from Blender Studio's <b>Human Base Meshes</b> (CC0).</p>
+        <p>A very special thank you and shoutout to <b>Wilfred Bos</b> of the High Voltage SID Collection for his great support: for the new version 5 of the SID file format and his examples of it, for HVSC's own API that lets MagPlaySID download and update the collection without leaning on HVSC's site, and for his help with FM tunes for the SFX Sound Expander, their digis too. MagPlaySID is a better player for it - thank you, Wilfred!</p>
+        <p>My highest gratitude to <b>Grasstust/Hoaxers</b>, <b>emoon/TBL</b>, <b>Carrion/Censor Design</b>, <b>commodore-64-music-maker-composer</b>, <b>DnP</b>, <b>d0c</b> and many more for testing MagPlaySID, reporting back any issues and asking for new features. MagPlaySID would not be what it is today without you. Many thanks!</p>
+        <p>It is free software under the <a href="https://github.com/MagnarHarestad/MagPlaySID/blob/main/LICENSE">GNU General Public License, version 2 or later</a>, and comes with no warranty. Its SID emulation is a C# translation of <b>reSID</b> by Dag Lem; sound goes through <b>PortAudio</b>, and the window is <b>Avalonia</b>. Tunes written in BASIC run on Microsoft's open-source 6502 BASIC (MIT license), and songs it cannot measure take their length from HVSC's song-length list. MP3s are decoded by <b>NLayer</b>, Ogg Vorbis by <b>NVorbis</b> and AAC by <b>SharpJaad</b>, and HVSC's archive is unpacked by <b>SharpCompress</b> (all MIT license); Opus and Ogg Vorbis are written by <b>Concentus</b> and <b>OggVorbisEncoder</b>. Films are decoded by the computer's own Windows Media Foundation or AVFoundation, or by <b>FFmpeg</b> where it is installed.</p>
+        <p>The FM chip of the SFX Sound Expander is <b>Nuked OPL3</b> by Nuke.YKT (LGPL); digis through it are played as <b>SIDKick-Pico</b> and Wilfred Bos's <b>SID-Device</b> play them. The music player a tune was made with is named by <b>SIDId</b>'s signatures, by Cadaver and contributors (BSD license). The DJ voice, downloaded only when it is switched on, speaks with <b>sherpa-onnx</b> (Apache 2.0) and <b>ONNX Runtime</b> (MIT), <b>piper-phonemize</b> with <b>espeak-ng</b> (GPL 3), Piper's <b>LJ Speech</b> voice (public domain) and <b>Kokoro</b>'s voices (Apache 2.0). Compute!'s Sidplayer music plays on Craig Chamberlain's player as <b>libsidplayfp</b> carries it (GPL). Tunes come from the <b>High Voltage SID Collection</b> and modules from <b>Modland</b> - thank you to everyone who keeps them. See the <a href="https://github.com/MagnarHarestad/MagPlaySID/blob/main/THIRD-PARTY-NOTICES.md">third-party notices</a>. The tunes belong to their composers - MagPlaySID only plays and reads them.</p>
+      </div>
+
+      <div class="feedback reveal">
+        <h2 id="feedback">Leave feedback.</h2>
+        <p>One line is enough. It opens as an issue on GitHub, filled in and ready for you to press <b>Create</b>. You need a free GitHub account, and the issue is public.</p>
+        <form id="feedback-form" action="https://github.com/MagnarHarestad/MagPlaySID/issues/new" method="get" target="_blank">
+          <input id="feedback-text" name="title" type="text" maxlength="140" required autocomplete="off" aria-label="Your feedback, in one line" placeholder="What works, what doesn't, what you'd like next">
+          <button class="btn main" type="submit">Open on GitHub</button>
+        </form>
+        <p class="sent" id="feedback-sent" role="status"></p>
+      </div>
+    </div>
   </section>
 </main>
 
-<footer><div class="wrap"><span>© 2026 Magnar Harestad · Censor Design</span><a href="https://github.com/MagnarHarestad/MagPlaySID">Source on GitHub</a><a href="https://github.com/MagnarHarestad/MagPlaySID/releases">Releases</a><a href="https://github.com/MagnarHarestad/MagPlaySID/issues">Report a problem</a><a href="https://magnarharestad.github.io/MagSID/">MagSID Editor</a></div></footer>
+<footer>
+  <div class="wrap">
+    <div class="big" aria-hidden="true">MagPlaySID</div>
+    <span>© 2026 Magnar Harestad · Censor Design</span>
+    <a href="https://github.com/MagnarHarestad/MagPlaySID">Source on GitHub</a>
+    <a href="https://github.com/MagnarHarestad/MagPlaySID/releases">Releases</a>
+    <a href="https://github.com/MagnarHarestad/MagPlaySID/issues">Report a problem</a>
+    <a href="https://magnarharestad.github.io/MagSID/">MagSID Editor</a>
+  </div>
+</footer>
+
 <script>
 // The version, the release date and the downloads follow the latest release; v2.5 stands until
 // GitHub answers, or if it does not.
@@ -330,5 +403,6 @@ document.getElementById('feedback-form').addEventListener('submit', event => {
   document.getElementById('feedback-sent').textContent = 'Opened on GitHub in a new tab - press Create there to send it.';
 });
 </script>
+<script src="site.js?v=1" defer></script>
 </body>
 </html>

@@ -1,10 +1,10 @@
 # MagPlaySID
 
-A player for Commodore 64 music that shows how a tune is built. A `.sid` plays on an emulated C64,
-and you see it as a tracker would - its notes, instruments and effects in rows that scroll with the
-music, a scope per voice and a piano lighting each key. Amiga and PC tracker modules play too, each
-shown as its tracker shows it, and so do recordings, their notes heard as they play. Windows, macOS
-and Linux.
+A universal music and video player for Windows, macOS and Linux. It plays the retro tracker formats -
+SID, MOD, XM, IT and S3M - beside MP3, WAV, FLAC, OGG and AAC, and films too, and shows how the music
+is played: a `.sid` runs on an emulated C64 and is read back as tracker rows, a module shows its own
+patterns, and a recording's notes are heard as it plays - all of them on a piano, with a scope per
+voice.
 
 By Magnar Harestad of Censor Design. Built on the engine of the
 [MagSID editor](https://github.com/MagnarHarestad/MagSID).
@@ -26,6 +26,11 @@ dotnet run --project src/MagPlaySID -c Release -- tune.sid
   The tune's own code runs on a C64 emulated cycle by cycle; 6581 or 8580, switched as it plays.
 - **Tracker modules:** Amiga `.mod` as an Amiga 500 plays it, and `.s3m`, `.xm`, `.it` and `.mptm`.
 - **Recordings:** WAV, FLAC, MP3, OGG and AAC (`.m4a`), their notes heard and shown as a piano roll.
+- **Films:** MP4, M4V, MOV, MKV, WebM, AVI, WMV, MPG, TS and more, in the meter's place or full screen
+  with a film player's controls: soundtracks, and subtitles from the film's own text tracks (MKV) or
+  from `.srt`, `.vtt`, `.ass` and `.ssa` files. Decoded by Windows' Media Foundation or macOS's
+  AVFoundation; what those cannot read, and films on Linux, by ffmpeg when it is installed. Which
+  codecs play depends on the computer.
 
 ## What it does
 
@@ -49,7 +54,7 @@ dotnet run --project src/MagPlaySID -c Release -- tune.sid
 - **Export:** the notes of a tune, module or recording as sheet music (PDF or MusicXML), text or
   MIDI, and its sound as WAV, AIFF, FLAC, MP3, Ogg Vorbis, Opus or AAC (M4A) - a recording's in
   any format but its own.
-- **To look at:** six meters, a scope per voice or channel, and a piano; every format played at about
+- **To look at:** twelve meters, a scope per voice or channel, and a piano; every format played at about
   the same loudness. **Menu > Graphics** draws the window another way where the graphics card will
   not.
 
