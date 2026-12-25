@@ -149,7 +149,7 @@ agent's own memory stays on the computer it was written on, so anything every co
 
 ## 6. State (2026-12-25)
 
-Released 2.10 (`v2.10`): several tunes selected and carried, the sound first when the computer is busy, glides in the notes, the Dancer's clothes. 2.9: repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
+Released 2.11 (`v2.11`): heavy digi tunes open and jump at once, song lengths take in filter sweeps, a clearer instrument panel. 2.10: several tunes selected and carried, the sound first when the computer is busy, glides in the notes, the Dancer's clothes. 2.9: repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
 fireworks and Christmas sleigh. 2.6: the user's copy of
 HVSC keeps itself up to date (`HvscKeeper.cs`,
 `HvscPlaceWindow.cs`: asked once where it is to be kept, copied there, then updated; playlists follow
