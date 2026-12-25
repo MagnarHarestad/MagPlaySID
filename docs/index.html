@@ -7,7 +7,7 @@
 <meta name="description" content="MagPlaySID is a free music and video player for Windows, macOS and Linux. It plays Commodore 64 .sid tunes, tracker modules (MOD, XM, IT, S3M), recordings (MP3, WAV, FLAC, OGG, AAC) and films, shows the notes on a piano and as a transcription, plays from HVSC and Modland online, exports sound and sheet music, and has a DJ voice that introduces the tunes.">
 <meta name="theme-color" content="#07070b">
 <link rel="icon" href="favicon.png">
-<link rel="stylesheet" href="style.css?v=7">
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 
@@ -38,6 +38,7 @@
         <a class="btn ghost" id="macos-x64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v2.8/MagPlaySID-2.8-macos-x64.zip">macOS · Intel</a>
         <a class="btn ghost" id="linux-x64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v2.8/MagPlaySID-2.8-linux-x64.tar.gz">Linux · x64</a>
       </div>
+      <p class="meta" id="downloads">&nbsp;</p>
       <p class="meta">Free and open source · nothing to install, .NET is inside · released <time id="released" datetime="2026-12-21">2026-12-21</time> · <a id="notes" href="https://github.com/MagnarHarestad/MagPlaySID/releases/latest">release notes</a> · <a href="#mac">opening it on a Mac</a></p>
       <ul class="hero-list">
         <li>Build and shuffle your own playlists, or play favourites straight from the <b>HVSC</b> and <b>Modland</b> libraries online.</li>
@@ -352,7 +353,6 @@
   <div class="wrap">
     <div class="big" aria-hidden="true">MagPlaySID</div>
     <span>© 2026 Magnar Harestad · Censor Design</span>
-    <span id="downloads" hidden></span>
     <a href="https://github.com/MagnarHarestad/MagPlaySID">Source on GitHub</a>
     <a href="https://github.com/MagnarHarestad/MagPlaySID/releases">Releases</a>
     <a href="https://github.com/MagnarHarestad/MagPlaySID/issues">Report a problem</a>
@@ -385,8 +385,8 @@ fetch('https://api.github.com/repos/MagnarHarestad/MagPlaySID/releases/latest')
   .catch(() => {});
 
 // How many times MagPlaySID has been downloaded, all releases together, the app's own updates too;
-// the checksum files are not counted. GitHub gives at most 100 releases at a time. Nothing is shown
-// unless every one of them was read.
+// the checksum files are not counted. GitHub gives at most 100 releases at a time. The line stays
+// empty unless every one of them was read.
 (async () => {
   let total = 0;
   for (let page = 1, more = true; more; page++) {
@@ -399,9 +399,7 @@ fetch('https://api.github.com/repos/MagnarHarestad/MagPlaySID/releases/latest')
     more = releases.length === 100;
   }
   if (!total) return;
-  const downloads = document.getElementById('downloads');
-  downloads.textContent = total.toLocaleString('en') + ' downloads';
-  downloads.hidden = false;
+  document.getElementById('downloads').textContent = total.toLocaleString('en') + ' downloads so far';
 })().catch(() => {});
 
 // The one-liner as a new issue on GitHub, its title marked as feedback. GitHub's own page creates
