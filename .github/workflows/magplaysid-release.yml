@@ -42,10 +42,10 @@ jobs:
 
   macos:
     needs: version
-    runs-on: macos-latest
-    strategy:
-      matrix:
-        rid: [osx-arm64, osx-x64]
+    # An Intel Mac, and one job for both architectures: GitHub is often short of Apple Silicon
+    # runners (macos-latest) and gives a job up after 15 minutes in the queue, which failed the
+    # release. .NET builds for either architecture from the other.
+    runs-on: macos-26-intel
     env:
       HAS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
       HAS_API_KEY: ${{ secrets.APPLE_API_KEY_P8 != '' }}
@@ -89,8 +89,10 @@ jobs:
             echo "APPLE_API_KEY_ID=$API_KEY_ID"
             echo "APPLE_API_ISSUER=$API_ISSUER"
           } >> "$GITHUB_ENV"
-      - name: Package MagPlaySID.app
-        run: bash packaging/magplaysid/package-macos.sh ${{ matrix.rid }} ${{ needs.version.outputs.version }}
+      - name: Package MagPlaySID.app for Apple Silicon
+        run: bash packaging/magplaysid/package-macos.sh osx-arm64 ${{ needs.version.outputs.version }}
+      - name: Package MagPlaySID.app for Intel
+        run: bash packaging/magplaysid/package-macos.sh osx-x64 ${{ needs.version.outputs.version }}
       - name: Remove the keychain and the key
         if: always()
         run: |
@@ -98,8 +100,13 @@ jobs:
           rm -f "$RUNNER_TEMP/notary.p8"
       - uses: actions/upload-artifact@v4
         with:
-          name: package-${{ matrix.rid }}
-          path: out/${{ matrix.rid }}/MagPlaySID-*.zip
+          name: package-osx-arm64
+          path: out/osx-arm64/MagPlaySID-*.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-osx-x64
+          path: out/osx-x64/MagPlaySID-*.zip
           if-no-files-found: error
 
   portable:
