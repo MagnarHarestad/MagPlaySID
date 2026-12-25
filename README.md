@@ -39,8 +39,8 @@ dotnet run --project src/MagPlaySID -c Release -- tune.sid
   wave, pulse and filter programs. The music player a tune was made with is named (by SIDId's
   signatures), with how many times a frame it plays.
 - **Playlists:** drop a folder for a playlist, keep your own with **♥ Add to playlist**, drag tunes
-  into order or onto another playlist, sort them, search every playlist, open and save M3U. Each
-  playlist's play button plays and pauses it.
+  into order or onto another playlist - several at once, selected with Shift or Ctrl - sort them,
+  search every playlist, open and save M3U. Each playlist's play button plays and pauses it.
 - **Play controls:** shuffle - this playlist or all of them - crossfade into the next tune where the
   one playing would start again, repeat a tune without a gap or the playlist, hold fast-forward, click the time bar
   to jump, and every song of a tune as a round button.

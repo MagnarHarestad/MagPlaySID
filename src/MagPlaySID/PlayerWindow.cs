@@ -396,6 +396,10 @@ internal sealed class PlayerWindow : Window
                 ToggleMeterFullScreen();
                 e.Handled = true;
             }
+            else if (e.Key == Key.Escape && _strip.ClearSelection())
+                e.Handled = true;
+            else if (e.Key == Key.A && e.KeyModifiers is KeyModifiers.Control or KeyModifiers.Meta && _strip.SelectAll())
+                e.Handled = true;
             else if (e.Key is Key.Up or Key.Down && e.KeyModifiers == KeyModifiers.None && _fullFrom is not null)
             {
                 // Full screen, the arrows go through the meters: down to the next, up to the one before.
@@ -615,11 +619,11 @@ internal sealed class PlayerWindow : Window
         ToolTip.SetTip(_next, "Next tune in the playlist");
         _playPause.Click += TogglePause;
         _next.Click += NextTune;
-        _repeat.Click += OpenRepeatMenu;
-        ToolTip.SetTip(_repeat, "Repeat this tune - a number of times, or forever - or the whole playlist");
+        ByIcon(_repeat, OpenRepeatMenu, RepeatOff);
+        ToolTip.SetTip(_repeat, "Repeat this tune - a number of times, or forever - or the whole playlist. A click when it is lit switches it off; a right-click shows the choices");
         ShowShuffle();
-        _shuffle.Click += OpenShuffleMenu;
-        ToolTip.SetTip(_shuffle, "Shuffle: tunes in a random order, each once before any plays again - of this playlist, or of all of them");
+        ByIcon(_shuffle, OpenShuffleMenu, () => SetShuffle(false));
+        ToolTip.SetTip(_shuffle, "Shuffle: tunes in a random order, each once before any plays again - of this playlist, or of all of them. A click when it is lit switches it off; a right-click shows the choices");
         _crossfade.Lit = _settings.Crossfade;
         _crossfade.Click += () =>
         {
@@ -632,8 +636,8 @@ internal sealed class PlayerWindow : Window
         // first if it is not yet. Not shown where the voice cannot run.
         _dj.IsVisible = VoiceFiles.Available;
         _dj.Lit = _settings.DjVoice && VoiceFiles.Installed;
-        _dj.Click += OpenDjMenu;
-        ToolTip.SetTip(_dj, "DJ: a voice that introduces the tunes - switch it on, choose its voice and style");
+        ByIcon(_dj, OpenDjMenu, () => _ = SwitchVoiceAsync(false));
+        ToolTip.SetTip(_dj, "DJ: a voice that introduces the tunes - switch it on, choose its voice and style. A click when it is lit switches it off; a right-click shows the choices");
 
         // The controls together, play in the middle as their round heart, and the settings - shuffle,
         // crossfade, repeat, the DJ - a step apart to their right; under them the time, played and to
@@ -2993,6 +2997,7 @@ internal sealed class PlayerWindow : Window
                 }
                 if (heard is null && cancel.Token.WaitHandle.WaitOne(ListenAfter))
                     return;
+                using var working = ProgramPriority.Working();
                 using var decoder = Video.Films.OpenForListening(path, cancel.Token);
                 var notes = NoteTranscriber.Transcribe(decoder, (so, far) => Show(so, far, complete: false), cancel.Token);
                 Dispatcher.UIThread.Post(() =>
@@ -3138,6 +3143,7 @@ internal sealed class PlayerWindow : Window
 
         var thread = new Thread(() =>
         {
+            using var working = ProgramPriority.Working();
             try
             {
                 // The whole tune played through at once, on a core of its own, while the opening is made.
@@ -3472,8 +3478,16 @@ internal sealed class PlayerWindow : Window
         }
     }
 
+    /// <summary>Whether there is time to draw the notes and the meters each time round.</summary>
+    private readonly Shortage _shortage = new();
+    private long _refreshedAt;
+
     private void Refresh()
     {
+        long clock = System.Diagnostics.Stopwatch.GetTimestamp();
+        if (_refreshedAt != 0)
+            _shortage.Passed(System.Diagnostics.Stopwatch.GetElapsedTime(_refreshedAt, clock).TotalMilliseconds);
+        _refreshedAt = clock;
         if (_engine is not { } engine || _output is not { } output)
             return;
 
@@ -3521,7 +3535,7 @@ internal sealed class PlayerWindow : Window
 
         // The meters only when the tune has moved and the window can be seen: paused, or minimised,
         // they would only work out and paint the same frame again, sixty times a second.
-        if (at != _metersAt && WindowState != WindowState.Minimized)
+        if (at != _metersAt && WindowState != WindowState.Minimized && _shortage.Meters)
         {
             _metersAt = at;
             _spectrum.Update(engine, at);
@@ -3548,7 +3562,11 @@ internal sealed class PlayerWindow : Window
         _timeBar.CanJump = CanJump;
         if (_songPills.Children.ElementAtOrDefault(_song - 1) is SongPill playing)
             playing.Progress = _length is { Total.TotalSeconds: > 0 } measured ? position / measured.Total : 0;
-        if (engine is C64Tune c64 && _transcription is not null)
+        // Last of all the notes: with too little time for everything, they are moved on less often.
+        if (!_shortage.Notes)
+        {
+        }
+        else if (engine is C64Tune c64 && _transcription is not null)
             _view.SetCycle(c64.CycleAt(position.TotalSeconds * C64PlaybackEngine.SampleRate));
         else if (engine is ModuleTune module)
             _moduleView.Show(module, at);
@@ -3657,6 +3675,43 @@ internal sealed class PlayerWindow : Window
         ShowRepeat();
     }
 
+    /// <summary>
+    /// How repeat, shuffle and the DJ are worked by their icons: a click on one that is not lit opens its
+    /// menu - and the mouse moved away from it with nothing chosen switches it on, see
+    /// <see cref="WatchPointerLeave"/> - and a click on one that is lit switches it off. A right-click
+    /// opens the menu either way, to change what is chosen.
+    /// </summary>
+    private static void ByIcon(TransportButton icon, Action openMenu, Action off)
+    {
+        icon.Click += () =>
+        {
+            if (icon.Lit)
+                off();
+            else
+                openMenu();
+        };
+        icon.ContextRequested += (_, e) =>
+        {
+            e.Handled = true;
+            openMenu();
+        };
+    }
+
+    /// <summary>Neither the song nor the playlist repeats.</summary>
+    private void RepeatOff()
+    {
+        _played = 0;
+        if (_path is { } path)
+            PlaylistStrip.ChooseRepeat(path, null);
+        if (_settings.RepeatPlaylist)
+        {
+            _settings.RepeatPlaylist = false;
+            _settings.Save();
+        }
+        ShowRepeat();
+        ShowNextTune();
+    }
+
     /// <summary>The repeat button lit while the tune repeats, saying which time of how many plays.</summary>
     private void ShowRepeat()
     {
@@ -3674,7 +3729,9 @@ internal sealed class PlayerWindow : Window
     /// <summary>
     /// The DJ button's menu, as repeat's: the DJ on or off, its voice - Kokoro's downloaded when one is
     /// first chosen - and its style, each ticked as it is; and a line about the tune playing, now. The
-    /// same choices as Menu > DJ voice, which keeps how often and how loud.
+    /// same choices as Menu > DJ voice, which keeps how often and how loud. Opened with the DJ off, and
+    /// the mouse moved away from it with nothing chosen, it closes and the DJ is on - if there is a voice
+    /// on this computer: a download is only offered when it is asked for.
     /// </summary>
     private void OpenDjMenu()
     {
@@ -3685,7 +3742,7 @@ internal sealed class PlayerWindow : Window
             ToggleType = MenuItemToggleType.CheckBox,
             IsChecked = _settings.DjVoice && VoiceFiles.Installed,
         };
-        bool wasOn = on.IsChecked;
+        bool wasOn = on.IsChecked, chose = false;
         on.Click += (_, _) => _ = SwitchVoiceAsync(!wasOn);
         menu.Items.Add(on);
         menu.Items.Add(new Separator());
@@ -3715,6 +3772,13 @@ internal sealed class PlayerWindow : Window
         var say = new MenuItem { Header = "Say something now" };
         say.Click += (_, _) => _ = SaySomethingAsync();
         menu.Items.Add(say);
+        menu.AddHandler(MenuItem.ClickEvent, (_, _) => chose = true, RoutingStrategies.Bubble, handledEventsToo: true);
+        if (!wasOn)
+            WatchPointerLeave(menu, _dj, () =>
+            {
+                if (!chose && VoiceFiles.Installed)
+                    _ = SwitchVoiceAsync(true);
+            });
         menu.Open(_dj);
     }
 
@@ -3726,9 +3790,11 @@ internal sealed class PlayerWindow : Window
     }
 
     /// <summary>The shuffle's choices, the one it is ticked: off, this playlist's tunes, or every
-    /// playlist's.</summary>
+    /// playlist's. Opened with shuffle off, and the mouse moved away from it with nothing chosen, it
+    /// closes and this playlist is shuffled.</summary>
     private void OpenShuffleMenu()
     {
+        bool wasOff = !_settings.Shuffle, chosen = false;
         var menu = new ContextMenu { Placement = PlacementMode.TopEdgeAlignedRight, PlacementTarget = _shuffle };
         foreach (var (on, all, name) in new[] { (false, false, "Shuffle off"), (true, false, "Shuffle this playlist"), (true, true, "Shuffle all playlists") })
         {
@@ -3736,21 +3802,33 @@ internal sealed class PlayerWindow : Window
             var item = new MenuItem { Header = name, ToggleType = MenuItemToggleType.Radio, GroupName = "Shuffle", IsChecked = ticked };
             item.Click += (_, _) =>
             {
-                if (ticked)
-                    return;
-                _settings.Shuffle = on;
-                if (on)
-                    _settings.ShuffleAll = all;
-                // Shuffled from the tune playing on; or back in the playlist's order from it.
-                _shuffled = _nextRound = null;
-                _settings.Save();
-                ShowShuffle();
-                ShowNextTune();
-                PrepareIntro();
+                chosen = true;
+                if (!ticked)
+                    SetShuffle(on, all);
             };
             menu.Items.Add(item);
         }
+        if (wasOff)
+            WatchPointerLeave(menu, _shuffle, () =>
+            {
+                if (!chosen)
+                    SetShuffle(true);
+            });
         menu.Open(_shuffle);
+    }
+
+    /// <summary>Shuffled from the tune playing on - this playlist, or <paramref name="all"/> of them; or
+    /// back in the playlist's order from it.</summary>
+    private void SetShuffle(bool on, bool all = false)
+    {
+        _settings.Shuffle = on;
+        if (on)
+            _settings.ShuffleAll = all;
+        _shuffled = _nextRound = null;
+        _settings.Save();
+        ShowShuffle();
+        ShowNextTune();
+        PrepareIntro();
     }
 
     /// <summary>The choices of how many times the song plays, the one it has ticked: for this song until
@@ -3849,8 +3927,12 @@ internal sealed class PlayerWindow : Window
             menu.Close();
         };
         menu.PointerEntered += (_, _) => Here();
-        menu.PointerMoved += (_, _) => Here();
+        // A submenu is a window of its own: moves over it come here by way of the row it belongs to,
+        // but only its own rows know that the pointer has left them.
+        menu.AddHandler(PointerMovedEvent, (_, _) => Here(), RoutingStrategies.Bubble, handledEventsToo: true);
         menu.PointerExited += (_, e) => Away(e);
+        foreach (var row in menu.Items.OfType<MenuItem>().SelectMany(m => m.Items.OfType<Control>()))
+            row.PointerExited += (_, e) => Away(e);
         // Closed with Escape: nothing is wanted, wherever the mouse then is.
         menu.AddHandler(KeyDownEvent, (_, e) =>
         {

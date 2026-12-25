@@ -140,6 +140,17 @@ internal sealed class FfmpegFilm : FilmFile
         foreach (string argument in output)
             info.ArgumentList.Add(argument);
         var process = Process.Start(info) ?? throw new InvalidDataException("ffmpeg could not be started");
+        // Film and sound are made by it: above other programs, as this one is.
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                process.PriorityClass = ProcessPriorityClass.AboveNormal;
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+            }
+        }
         // Its complaints read and let go of, so it never waits on a full pipe.
         _ = process.StandardError.ReadToEndAsync();
         return process;

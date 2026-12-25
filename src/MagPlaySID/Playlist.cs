@@ -58,6 +58,7 @@ internal sealed class PlaylistTune : Observable
     private int _songs = 1;
     private int _number;
     private bool _playing;
+    private bool _marked;
     private TimeSpan? _length;
 
     public PlaylistTune(string path)
@@ -82,6 +83,9 @@ internal sealed class PlaylistTune : Observable
     public int Number { get => _number; set => Set(ref _number, value); }
 
     public bool IsPlaying { get => _playing; set => Set(ref _playing, value); }
+
+    /// <summary>Selected together with others, to be carried or added to a playlist with them.</summary>
+    public bool IsMarked { get => _marked; set => Set(ref _marked, value); }
 
     /// <summary>The playlist it was found in, while it is listed as a search's hit; null otherwise.</summary>
     public string? FoundIn { get => _foundIn; set => Set(ref _foundIn, value); }
@@ -230,6 +234,27 @@ internal sealed class Playlist : Observable
         _own.Remove(tune);
     }
 
+    /// <summary>Several added at the end in one go.</summary>
+    public void AddAll(IReadOnlyList<PlaylistTune> tunes)
+    {
+        if (tunes.Count == 1)
+        {
+            Add(tunes[0]);
+            return;
+        }
+        if (Sort != TuneSort.Own)
+            _own.AddRange(tunes);
+        Tunes.Arrange(Sort is TuneSort.Own or TuneSort.Shuffle ? Tunes.Concat(tunes) : Sorted(_own));
+    }
+
+    /// <summary>Several taken out in one go.</summary>
+    public void RemoveAll(IReadOnlyList<PlaylistTune> tunes)
+    {
+        var gone = tunes.ToHashSet();
+        _own.RemoveAll(gone.Contains);
+        Tunes.Arrange(Tunes.Where(t => !gone.Contains(t)));
+    }
+
     /// <summary>Tunes in the playlist's sort, ties as they came. Those the sort knows nothing of -
     /// no year, never played - last, whichever way it runs.</summary>
     private IEnumerable<PlaylistTune> Sorted(IEnumerable<PlaylistTune> tunes)
@@ -357,6 +382,16 @@ internal sealed class Playlist : Observable
     public static bool SamePath(string a, string b) =>
         string.Equals(System.IO.Path.GetFullPath(a), System.IO.Path.GetFullPath(b),
                       OperatingSystem.IsWindows() || OperatingSystem.IsMacOS() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+
+    /// <summary>Tells files apart as <see cref="SamePath"/> does, for sets of them.</summary>
+    public static IEqualityComparer<string> PathComparer { get; } = new PathsCompared();
+
+    private sealed class PathsCompared : IEqualityComparer<string>
+    {
+        public bool Equals(string? a, string? b) => a is null || b is null ? a == b : SamePath(a, b);
+
+        public int GetHashCode(string path) => StringComparer.OrdinalIgnoreCase.GetHashCode(System.IO.Path.GetFullPath(path));
+    }
 }
 
 /// <summary>The favourite playlists, in playlists.json beside the settings: each a name, its

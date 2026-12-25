@@ -449,12 +449,19 @@ public sealed class PortAudioOutput : IAudioOutput
 
     public event Action<Exception?>? Stopped;
 
+    /// <summary>The calling thread one of a task the system keeps time for, by its name; 0 if it will not.
+    /// It lasts as long as the thread does.</summary>
+    [DllImport("avrt.dll", EntryPoint = "AvSetMmThreadCharacteristicsW", CharSet = CharSet.Unicode)]
+    private static extern IntPtr AvSetMmThreadCharacteristics(string task, ref uint index);
+
     private StreamCallbackResult Render(IntPtr input, IntPtr output, uint frameCount,
         ref StreamCallbackTimeInfo timeInfo, StreamCallbackFlags statusFlags, IntPtr userData)
     {
-        // On Windows the sound is made here: the device's thread raised above the window's and the background's on its
-        // first call, so neither keeps it waiting till the device runs dry - only raised, as PortAudio
-        // may have set it higher already. Where the system will not, it stays as it is. Elsewhere
+        // On Windows the sound is made here: the device's thread put on its first call among those the system keeps
+        // for sound (its Multimedia Class Scheduler), above every other program's however busy they are, and above
+        // the window's and the background's, so none keeps it waiting till the device runs dry. Where the
+        // system will not, it is raised as far as it goes otherwise - only raised, as PortAudio
+        // may have set it higher already - or stays as it is. Elsewhere
         // the thread is left as it is: Core Audio's is a real-time one, and setting a priority on it
         // could take that from it.
         if (DeafDevice is null || DeafDevice != DeviceName)
@@ -466,8 +473,10 @@ public sealed class PortAudioOutput : IAudioOutput
             {
                 if (Thread.CurrentThread.Priority < ThreadPriority.Highest)
                     Thread.CurrentThread.Priority = ThreadPriority.Highest;
+                uint task = 0;
+                AvSetMmThreadCharacteristics("Pro Audio", ref task);
             }
-            catch (Exception ex) when (ex is ThreadStateException or PlatformNotSupportedException or System.Security.SecurityException)
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or ThreadStateException or PlatformNotSupportedException or System.Security.SecurityException)
             {
             }
         }

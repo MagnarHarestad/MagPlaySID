@@ -89,6 +89,14 @@ agent's own memory stays on the computer it was written on, so anything every co
   song it is. Tune samples count on over the repeats. `PlayerWindow.CameToEnd` decides: a song that comes
   round by itself (`ComesRound`) just plays on; the others have their next round made ready on another
   thread and joined at the exact sample. The repeat belongs to the song: another tune or sub-song clears it.
+- **Selected tunes** (`PlaylistStrip.Selection.cs`): Shift or Ctrl and a click marks tunes (`IsMarked`), to be dragged or
+  added together. It is apart from the list box's `SelectedItem`, which is the tune playing and moves with it.
+- **Repeat, shuffle and the DJ** (`PlayerWindow.ByIcon`): a click on an icon that is not lit opens its menu, and leaving
+  the menu with the mouse switches it on (`WatchPointerLeave`); a click on a lit one switches it off.
+- **Priority when the computer is busy** (`ProgramPriority.cs`, `WindowPriority.cs`, `Shortage.cs`): sound, then the
+  window's buttons, then the meters, then the notes. A thread of low priority must never be starved: .NET's garbage
+  collection waits for every thread, and one that got no time stopped the sound for seconds. So work on such a
+  thread is done within `using ProgramPriority.Working()`.
 - **Shader meters** (`Player/ShaderMeterView.cs` and its subclasses, such as `AuroraView`): one SkSL
   shader each, fed the bass, middle, treble, eight bands, a beat and the tune's time. SkiaSharp 2.88's
   SkSL has no `smoothstep` and only fixed-length loops. Never multiply time by a music level
@@ -119,6 +127,10 @@ agent's own memory stays on the computer it was written on, so anything every co
     full-body camera aims from it.
   - Her hair is drawn in two parts, behind her and before her. Which part a point goes in is told by
     `MapSkin`, a small depth picture of her skin made for each frame, so `LayBody` must come before `LayHair`.
+  - Her clothes (`FaceView.Clothes.cs`, made by `Dancer.Dress` after `Reshape`): what is worn close is cut out of
+    her own skin's triangles and moves as the skin does; the skirt and the strips are cloth, simulated in
+    `Clothes` and drawn finer than simulated. Their points and triangles come after her skin's in the same
+    arrays (16-bit indices: at most 65,535 points in all), so they are sorted, lit and lined with her.
   - Unlike the shader meters, `FaceView` draws on the CPU (only its contour lines need the graphics
     card). So a small console app with a `ProjectReference` to `src/MagPlaySID` can make a `FaceView`
     by reflection, set its camera fields, call `DrawSelf` on an `SKSurface` and save PNGs. That is how
@@ -126,7 +138,7 @@ agent's own memory stays on the computer it was written on, so anything every co
 
 ## 6. State (2026-12-25)
 
-Released 2.9 (`v2.9`): repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
+Released 2.10 (`v2.10`): several tunes selected and carried, the sound first when the computer is busy, glides in the notes, the Dancer's clothes. 2.9: repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
 fireworks and Christmas sleigh. 2.6: the user's copy of
 HVSC keeps itself up to date (`HvscKeeper.cs`,
 `HvscPlaceWindow.cs`: asked once where it is to be kept, copied there, then updated; playlists follow

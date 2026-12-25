@@ -23,7 +23,8 @@ namespace MagPlaySid;
 /// The strip down the left of the window: the playlists - a folder dropped on the window, and the
 /// favourites the user made from tunes they played - and below them the tunes of the one chosen.
 /// A click on a tune plays it, and the playlist from there; a tune held and dragged moves up or
-/// down the playlist, in the user's own order. Sort above the tunes puts them in another, to go
+/// down the playlist, in the user's own order, or is carried up onto another; several are selected
+/// with Shift or Ctrl and go together. Sort above the tunes puts them in another, to go
 /// back from. Shown or hidden from the window's menu.
 /// </summary>
 internal sealed partial class PlaylistStrip : Border
@@ -451,7 +452,7 @@ internal sealed partial class PlaylistStrip : Border
             tunes.Children.Add(docked);
         }
         // A playlist's tunes, or a collection's folders and tunes in their place.
-        tunes.Children.Add(new Grid { Children = { _tuneBox, _musicBox } });
+        tunes.Children.Add(new Grid { Children = { _tuneBox, _musicBox, BuildMarkBar() } });
 
         _layout.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
         _layout.RowDefinitions.Add(new RowDefinition(GridLength.Auto) { MinHeight = FewestPlaylistPixels });
@@ -582,12 +583,32 @@ internal sealed partial class PlaylistStrip : Border
             Margin = new Thickness(0, 0, 12, 0),
         };
         number.Bind(TextBlock.TextProperty, new Binding(nameof(PlaylistTune.Number)));
-        number.Bind(IsVisibleProperty, new Binding(nameof(PlaylistTune.IsPlaying)) { Converter = BoolConverters.Not });
+        // Selected, a tick stands in the number's place, or in the bars'.
+        MultiBinding When(bool playing) => new()
+        {
+            Bindings = { new Binding(nameof(PlaylistTune.IsPlaying)), new Binding(nameof(PlaylistTune.IsMarked)) },
+            Converter = new FuncMultiValueConverter<bool, bool>(is_ => is_.ToArray() is [var plays, false] && plays == playing),
+        };
+        number.Bind(IsVisibleProperty, When(playing: false));
         var bars = Icon(BarsIcon, 12 * _scale, 13 * _scale);
         bars.Foreground = SidPlayerPalette.Brush(Accent);
         bars.HorizontalAlignment = HorizontalAlignment.Right;
         bars.Margin = new Thickness(0, 0, 12, 0);
-        bars.Bind(IsVisibleProperty, new Binding(nameof(PlaylistTune.IsPlaying)));
+        bars.Bind(IsVisibleProperty, When(playing: true));
+        var tickIcon = Icon(CheckIcon, 9 * _scale, 8 * _scale);
+        tickIcon.Foreground = SidPlayerPalette.Brush(SidPlayerPalette.Background);
+        var tick = new Border
+        {
+            Width = 17 * _scale,
+            Height = 17 * _scale,
+            CornerRadius = new CornerRadius(8.5 * _scale),
+            Background = SidPlayerPalette.Brush(Accent),
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 9, 0),
+            Child = tickIcon,
+        };
+        tick.Bind(IsVisibleProperty, new Binding(nameof(PlaylistTune.IsMarked)));
 
         var title = new TextBlock { FontSize = 13 * _scale, TextTrimming = TextTrimming.CharacterEllipsis };
         title.Bind(TextBlock.TextProperty, new Binding(nameof(PlaylistTune.Title)));
@@ -683,17 +704,22 @@ internal sealed partial class PlaylistStrip : Border
                 new ColumnDefinition(GridLength.Auto),
                 new ColumnDefinition(GridLength.Auto),
             },
-            Children = { number, bars, names, ending, info },
+            Children = { number, bars, tick, names, ending, info },
         };
         Grid.SetColumn(names, 1);
         Grid.SetColumn(ending, 2);
         Grid.SetColumn(info, 3);
-        var row = new Border { Padding = new Thickness(6, 6, 10, 6), Background = Brushes.Transparent, Child = grid };
+        var row = new Border { Padding = new Thickness(5, 5, 9, 5), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Child = grid };
+        IValueConverter Tinted(int alpha) => new FuncValueConverter<bool, IBrush>(marked =>
+            marked ? SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(Accent, alpha)) : Brushes.Transparent);
+        row.Bind(BackgroundProperty, new Binding(nameof(PlaylistTune.IsMarked)) { Converter = Tinted(44) });
+        row.Bind(BorderBrushProperty, new Binding(nameof(PlaylistTune.IsMarked)) { Converter = Tinted(110) });
 
         row.Tapped += (_, _) =>
         {
             if (_dragged || row.DataContext is not PlaylistTune tune)
                 return;
+            ClearSelection();
             if (CollectionShown)
                 OpenMusicItem(tune);
             else if (Searching)
@@ -709,6 +735,11 @@ internal sealed partial class PlaylistStrip : Border
             if (CollectionShown)
             {
                 OpenMenu(row, MusicMenu(tune));
+                return;
+            }
+            if (_marked.Contains(tune) && Marked is { Count: > 1 } marked)
+            {
+                OpenMenu(row, MarkedMenu(marked));
                 return;
             }
             var add = new MenuItem { Header = "Add to playlist" };
@@ -800,20 +831,35 @@ internal sealed partial class PlaylistStrip : Border
     private void DragPressed(object? sender, PointerPressedEventArgs e)
     {
         _dragged = false;
-        if (Searching || !e.GetCurrentPoint(_tuneBox).Properties.IsLeftButtonPressed
+        _dragTune = null;
+        if (!e.GetCurrentPoint(_tuneBox).Properties.IsLeftButtonPressed
             || (e.Source as StyledElement)?.DataContext is not PlaylistTune tune)
             return;
+        // With Shift or Ctrl the press selects, and neither plays the tune nor moves the lit row. Its
+        // info button is still a button.
+        if ((e.Source as Visual)?.FindAncestorOfType<Button>(includeSelf: true) is null && MarkPressed(tune, e.KeyModifiers))
+        {
+            _dragged = true;
+            e.Handled = true;
+            if (!_marked.Contains(tune))
+                return;
+        }
+        _held = _marked.Contains(tune) ? Marked : [tune];
+        _litBefore = _tuneBox.SelectedItem;
         _dragTune = tune;
         _dragStart = e.GetPosition(_tuneBox);
     }
 
     /// <summary>The tune held follows the pointer: past the middle of the next row up or down, it
-    /// takes that row's place. Near the list's top or bottom, the list scrolls.</summary>
+    /// takes that row's place. Near the list's top or bottom, the list scrolls. Several held, or a
+    /// search's hit, are carried instead: they stay in their places until they are dropped.</summary>
     private void DragMoved(object? sender, PointerEventArgs e)
     {
-        if (_dragTune is not { } tune || Shown is not { } playlist || !playlist.Tunes.Contains(tune))
+        if (_dragTune is not { } tune || !Listed.Contains(tune))
             return;
 
+        var playlist = Searching ? null : Shown;
+        bool together = _held.Count > 1 || playlist is null;
         var at = e.GetPosition(_tuneBox);
         if (!_dragging)
         {
@@ -821,51 +867,66 @@ internal sealed partial class PlaylistStrip : Border
                 return;
             _dragging = _dragged = true;
             e.Pointer.Capture(_tuneBox);
-            _tuneBox.Cursor = new Cursor(StandardCursorType.SizeNorthSouth);
-            // Only the user's own order can be moved in: back to it, the tune still held.
-            if (playlist.Sort != TuneSort.Own)
+            if (!_marked.Contains(tune))
+                ClearSelection();
+            if (!together)
             {
-                playlist.SortBy(TuneSort.Own);
-                ShowSort();
-                _tuneBox.ScrollIntoView(tune);
+                _tuneBox.Cursor = new Cursor(StandardCursorType.SizeNorthSouth);
+                // Only the user's own order can be moved in: back to it, the tune still held.
+                if (playlist!.Sort != TuneSort.Own)
+                {
+                    playlist.SortBy(TuneSort.Own);
+                    ShowSort();
+                    _tuneBox.ScrollIntoView(tune);
+                }
+                _tuneBox.SelectedItem = tune;
+                _dragFrom = playlist.Tunes.IndexOf(tune);
             }
-            _tuneBox.SelectedItem = tune;
-            _dragFrom = playlist.Tunes.IndexOf(tune);
+            else
+                // The press lit the row under it; carried, it is not played: the row lit before is lit again.
+                _tuneBox.SelectedItem = _litBefore;
         }
 
+        e.Handled = true;
         // Taken up above the tunes: carried out, to be dropped on another playlist.
         if (at.Y < 0)
         {
             Carry(tune, playlist, e);
-            e.Handled = true;
+            return;
+        }
+        if (together)
+        {
+            CarryWithin(e, at);
             return;
         }
         if (_carrying)
             StopCarrying();
 
-        int from = playlist.Tunes.IndexOf(tune);
+        int from = playlist!.Tunes.IndexOf(tune);
         if (IndexAt(_tuneBox, at.Y) is { } to && to != from)
         {
             playlist.Tunes.Move(from, to);
             _tuneBox.SelectedItem = tune;
         }
         ScrollNearEdge(_tuneBox, at.Y);
-        e.Handled = true;
     }
 
     private void DragReleased(object? sender, PointerReleasedEventArgs e)
     {
         // Read before the pointer is let go: letting it go ends the drag.
         var drop = _carrying ? _dropOn : null;
-        var tune = _dragTune;
+        int? place = _carrying ? _dropAt : null;
+        var held = _held;
         if (_dragging)
         {
             e.Pointer.Capture(null);
             e.Handled = true;
         }
         EndDrag();
-        if (drop is not null && tune is not null)
-            Add(drop, tune.Path);
+        if (drop is not null)
+            AddAll(drop, held.ConvertAll(t => t.Path));
+        else if (place is { } to && Shown is { } playlist)
+            MoveHeld(playlist, held, to);
     }
 
     /// <summary>The drag over: the playlist's new order kept.</summary>
@@ -875,11 +936,12 @@ internal sealed partial class PlaylistStrip : Border
             Favourites.Save(_favourites);
         StopCarrying();
         _dragTune = null;
+        _held = [];
         _dragging = false;
         _tuneBox.Cursor = null;
     }
 
-    // ------------------------------------------------------------------ carrying a tune to another playlist
+    // ------------------------------------------------------------------ carrying tunes to another playlist
 
     /// <summary>Where the tune held was when the drag began: put back there when it is carried out.</summary>
     private int _dragFrom;
@@ -897,10 +959,12 @@ internal sealed partial class PlaylistStrip : Border
     private readonly TextBlock _ghostTitle = new() { TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly TextBlock _ghostAuthor = new() { TextTrimming = TextTrimming.CharacterEllipsis };
     private readonly TextBlock _ghostWhere = new() { TextTrimming = TextTrimming.CharacterEllipsis };
+    private readonly TextBlock _ghostCount = new();
+    private readonly Border _ghostBadge = new();
 
     private Control BuildGhost()
     {
-        _ghost.CornerRadius = new CornerRadius(6);
+        _ghost.CornerRadius = new CornerRadius(8);
         _ghost.Padding = new Thickness(10, 6);
         _ghost.Background = SidPlayerPalette.Brush(SidPlayerPalette.Background);
         _ghost.BorderBrush = SidPlayerPalette.Brush(Accent);
@@ -909,57 +973,113 @@ internal sealed partial class PlaylistStrip : Border
         _ghostAuthor.Foreground = SidPlayerPalette.Brush(SidPlayerPalette.Subtitle);
         _ghostWhere.Foreground = SidPlayerPalette.Brush(Accent);
         _ghostWhere.Margin = new Thickness(0, 3, 0, 0);
-        _ghost.Child = new StackPanel { Children = { _ghostTitle, _ghostAuthor, _ghostWhere } };
+        // Several tunes carried: how many, in a round badge before their names.
+        _ghostCount.Foreground = SidPlayerPalette.Brush(SidPlayerPalette.Background);
+        _ghostCount.FontWeight = FontWeight.Bold;
+        _ghostCount.HorizontalAlignment = HorizontalAlignment.Center;
+        _ghostBadge.Background = SidPlayerPalette.Brush(Accent);
+        _ghostBadge.CornerRadius = new CornerRadius(12);
+        _ghostBadge.MinWidth = 24;
+        _ghostBadge.Padding = new Thickness(7, 3);
+        _ghostBadge.Margin = new Thickness(0, 0, 10, 0);
+        _ghostBadge.VerticalAlignment = VerticalAlignment.Center;
+        _ghostBadge.Child = _ghostCount;
+        var names = new StackPanel { Children = { _ghostTitle, _ghostAuthor, _ghostWhere } };
+        Grid.SetColumn(names, 1);
+        _ghost.Child = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), Children = { _ghostBadge, names } };
+        _ghostLayer.Children.Add(_dropLine);
         _ghostLayer.Children.Add(_ghost);
         Grid.SetRowSpan(_ghostLayer, 4);
         return _ghostLayer;
     }
 
-    /// <summary>The tune held, taken up above the tunes: back in its place in its playlist, its
-    /// see-through likeness following the pointer, and the playlist under it lit when it can be added there.</summary>
-    private void Carry(PlaylistTune tune, Playlist from, PointerEventArgs e)
+    /// <summary>The tunes held, taken up above the list: one alone back in its place in its playlist,
+    /// their see-through likeness following the pointer, and the playlist under it lit when any of
+    /// them can be added there.</summary>
+    private void Carry(PlaylistTune tune, Playlist? from, PointerEventArgs e)
     {
-        if (!_carrying)
+        if (!_carrying && _held.Count == 1 && from is not null)
         {
-            _carrying = true;
             int now = from.Tunes.IndexOf(tune);
             if (now != _dragFrom && _dragFrom >= 0 && _dragFrom < from.Tunes.Count)
             {
                 from.Tunes.Move(now, _dragFrom);
                 _tuneBox.SelectedItem = tune;
             }
-            _ghostTitle.FontSize = 13 * _scale;
-            _ghostAuthor.FontSize = _ghostWhere.FontSize = 11 * _scale;
-            _ghostTitle.Text = tune.Title;
-            _ghostAuthor.Text = tune.Author;
-            _ghostAuthor.IsVisible = !string.IsNullOrEmpty(tune.Author);
-            _ghost.IsVisible = true;
-            _tuneBox.Cursor = new Cursor(StandardCursorType.DragCopy);
         }
+        ShowGhost();
+        _dropAt = null;
+        _dropLine.IsVisible = false;
 
         var onList = e.GetPosition(_listBox);
         var (target, row) = PlaylistAt(onList);
-        bool can = target is not null && target != from && !target.Contains(tune.Path);
-        _ghostWhere.Text = target is null ? "Drop on a playlist to add it"
+        // Counted when the pointer comes to a playlist, not at every step over it.
+        if (target != _overList)
+        {
+            _overList = target;
+            _newThere = target is null || target == from ? 0 : NotIn(target, _held.ConvertAll(t => t.Path)).Count;
+        }
+        bool one = _held.Count == 1;
+        _ghostWhere.Text = target is null ? (one ? "Drop on a playlist to add it" : "Drop on a playlist to add them")
             : target == from ? "Already in this playlist"
-            : can ? $"Add to {target.Name}"
-            : $"Already in {target.Name}";
-        LightDrop(can ? target : null, can ? row : null);
+            : _newThere == 0 ? $"Already in {target.Name}"
+            : _newThere == _held.Count ? $"Add to {target.Name}"
+            : $"Add {_newThere} to {target.Name}, which has the rest";
+        LightDrop(_newThere > 0 ? target : null, _newThere > 0 ? row : null);
         if (onList.Y >= 0 && onList.Y <= _listBox.Bounds.Height)
             ScrollNearEdge(_listBox, onList.Y);
+        PlaceGhost(e);
+    }
 
-        // The likeness just right of the pointer and centred on it, inside the strip.
+    /// <summary>The playlist the pointer is over while carrying, and how many of the tunes held it has not.</summary>
+    private Playlist? _overList;
+    private int _newThere;
+
+    /// <summary>The likeness of what is held: a tune's name and author, or how many there are and the
+    /// first of them, on what looks like a pile.</summary>
+    private void ShowGhost()
+    {
+        if (_carrying)
+            return;
+        _carrying = true;
+        _overList = null;
+        _newThere = 0;
+        var first = _held[0];
+        bool several = _held.Count > 1;
+        _ghostTitle.FontSize = 13 * _scale;
+        _ghostAuthor.FontSize = _ghostWhere.FontSize = _ghostCount.FontSize = 11 * _scale;
+        _ghostTitle.Text = several ? $"{_held.Count} tunes" : first.Title;
+        _ghostAuthor.Text = !several ? first.Author
+            : _held.Count == 2 ? $"{first.Title} and {_held[1].Title}" : $"{first.Title} and {_held.Count - 1} more";
+        _ghostAuthor.IsVisible = !string.IsNullOrEmpty(_ghostAuthor.Text);
+        _ghostBadge.IsVisible = several;
+        _ghostCount.Text = _held.Count.ToString();
+        _ghost.Opacity = several ? 0.94 : 0.8;
+        _ghost.BoxShadow = several ? Pile : default;
+        _ghost.IsVisible = true;
+        _tuneBox.Cursor = new Cursor(StandardCursorType.DragCopy);
+    }
+
+    /// <summary>Two more cards' lower edges under the first, and a soft shadow under them all.</summary>
+    private static readonly BoxShadows Pile = BoxShadows.Parse("0 5 0 -2 #FF3A3A58, 0 10 0 -5 #FF2A2A42, 0 14 22 0 #90000000");
+
+    /// <summary>The likeness just right of the pointer and centred on it, inside the strip.</summary>
+    private void PlaceGhost(PointerEventArgs e)
+    {
         var at = e.GetPosition(_ghostLayer);
         double width = Math.Max(120, _ghostLayer.Bounds.Width - 48);
         _ghost.Width = width;
         Canvas.SetLeft(_ghost, Math.Clamp(at.X - 24, 4, Math.Max(4, _ghostLayer.Bounds.Width - width - 4)));
-        Canvas.SetTop(_ghost, at.Y - _ghost.Bounds.Height / 2);
+        // Several are carried just below the pointer: the row or the line they would go to stays in sight.
+        Canvas.SetTop(_ghost, _held.Count > 1 ? at.Y + 16 : at.Y - _ghost.Bounds.Height / 2);
     }
 
     /// <summary>Back among the tunes, or the drag over: the likeness gone, no playlist lit.</summary>
     private void StopCarrying()
     {
         _carrying = false;
+        _dropAt = null;
+        _dropLine.IsVisible = false;
         _ghost.IsVisible = false;
         LightDrop(null, null);
         if (_dragging)
@@ -1245,6 +1365,7 @@ internal sealed partial class PlaylistStrip : Border
         Count();
         if (_playing is not null && hits.Contains(_playing))
             _tuneBox.SelectedItem = _playing;
+        KeepListedSelected();
     }
 
     /// <summary>The last search's hits no longer say where they were found.</summary>
@@ -1279,6 +1400,7 @@ internal sealed partial class PlaylistStrip : Border
 
     private void ShowTunes()
     {
+        LeaveSelection();
         if (CollectionShown)
         {
             ShowMusicView();
@@ -1305,6 +1427,7 @@ internal sealed partial class PlaylistStrip : Border
         Count();
         if (_playing is not null && playlist?.Tunes.Contains(_playing) == true)
             _tuneBox.SelectedItem = _playing;
+        KeepListedSelected();
     }
 
     /// <summary>The shown playlist in this order, and the tune playing still lit and in view. A
@@ -1559,12 +1682,15 @@ internal sealed partial class PlaylistStrip : Border
 
     /// <summary>The favourites to add a tune to - one already holding it ticked and not offered
     /// again - and a new playlist for it.</summary>
-    public IEnumerable<Control> AddToItems(string path)
+    public IEnumerable<Control> AddToItems(string path) => AddToItems([path]);
+
+    /// <summary>The same for several tunes: ticked is a playlist that holds them all.</summary>
+    private IEnumerable<Control> AddToItems(IReadOnlyList<string> paths)
     {
         foreach (var favourite in _favourites)
         {
-            bool holds = favourite.Contains(path);
-            var item = Item(favourite.Name, () => Add(favourite, path));
+            bool holds = NotIn(favourite, paths).Count == 0;
+            var item = Item(favourite.Name, () => AddAll(favourite, paths));
             item.IsEnabled = !holds;
             if (holds)
             {
@@ -1575,19 +1701,36 @@ internal sealed partial class PlaylistStrip : Border
         }
         if (_favourites.Count > 0)
             yield return new Separator();
-        yield return Item("New playlist...", () => _ = NewPlaylistAsync(path));
+        yield return Item("New playlist...", () => _ = NewPlaylistAsync(paths));
     }
 
-    private void Add(Playlist favourite, string path)
+    /// <summary>Those of the files the playlist does not hold, each once.</summary>
+    private static List<string> NotIn(Playlist playlist, IReadOnlyList<string> paths)
     {
-        if (favourite.Contains(path))
+        var held = playlist.Tunes.Select(t => t.Path).ToHashSet(Playlist.PathComparer);
+        return paths.Where(held.Add).ToList();
+    }
+
+    /// <summary>Tunes added at the end of a playlist, in the order given; those it holds are left out.</summary>
+    private void AddAll(Playlist favourite, IReadOnlyList<string> paths)
+    {
+        var tunes = NotIn(favourite, paths).ConvertAll(path => new PlaylistTune(path));
+        if (tunes.Count == 0)
             return;
-        var tune = new PlaylistTune(path);
-        favourite.Add(tune);
-        ReadHeaders([tune]);
+        favourite.AddAll(tunes);
+        ReadHeaders(tunes);
         Favourites.Save(_favourites);
         if (Shown == favourite)
             ShowTunes();
+        if (_marked.Count > 0)
+            ShowMarkBar($"Added to {favourite.Name}");
+    }
+
+    private void RemoveAll(Playlist favourite, IReadOnlyList<PlaylistTune> tunes)
+    {
+        KeepingView(() => favourite.RemoveAll(tunes));
+        Favourites.Save(_favourites);
+        ShowTunes();
     }
 
     private void Remove(Playlist favourite, PlaylistTune tune)
@@ -1597,9 +1740,9 @@ internal sealed partial class PlaylistStrip : Border
         ShowTunes();
     }
 
-    /// <summary>A new favourite playlist, named by the user - with <paramref name="path"/> in it
-    /// when one is given - shown.</summary>
-    private async Task NewPlaylistAsync(string? path)
+    /// <summary>A new favourite playlist, named by the user - with <paramref name="paths"/> in it
+    /// when some are given - shown.</summary>
+    private async Task NewPlaylistAsync(IReadOnlyList<string>? paths)
     {
         string suggestion = "Favourites";
         for (int n = 2; _favourites.Any(p => string.Equals(p.Name, suggestion, StringComparison.OrdinalIgnoreCase)); n++)
@@ -1611,8 +1754,8 @@ internal sealed partial class PlaylistStrip : Border
         var playlist = new Playlist(name, []);
         _favourites.Add(playlist);
         _lists.Add(playlist);
-        if (path is not null)
-            Add(playlist, path);
+        if (paths is not null)
+            AddAll(playlist, paths);
         Favourites.Save(_favourites);
         ShowRequested?.Invoke();
         _listBox.SelectedItem = playlist;
@@ -1712,6 +1855,7 @@ internal sealed partial class PlaylistStrip : Border
 
     private void ApplyScale()
     {
+        _markCount.FontSize = _markText.FontSize = _markAddText.FontSize = 12 * _scale;
         _caption.FontSize = 11 * _scale;
         _heading.FontSize = 18 * _scale;
         // The play button about the height of the playlist's name and its count beside it.

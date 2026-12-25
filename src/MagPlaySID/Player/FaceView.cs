@@ -11,15 +11,16 @@ namespace MagPlaySid.Player;
 /// falling down her back, thousands of fine strands whose ends the wind and her turns throw about.
 /// She dances ballet to the music - first position, fifth en haut, passé and pirouettes, arabesques,
 /// développés, pliés, a grand jeté when it is lively - a new step every few beats, slow and wide when
-/// it is calm. Dark cubes break off her on the beats and drift away; streaks run down from
-/// her; the picture glitches: bands of it jump sideways.
+/// it is calm. She wears a small torn bikini and a short ragged skirt that flutter in the wind and
+/// as she moves (FaceView.Clothes.cs). Dark cubes break off her on the beats and drift away; streaks
+/// run down from her; the picture glitches: bands of it jump sideways.
 /// Behind her a halo of light, a web of thin threads and sparks; the room black when the music is
 /// dark and heavy, grey when it is light. A camera moves slowly from her face to all of her.
 /// The figure is Blender Studio's realistic female base mesh (CC0) with a skeleton of our own:
 /// 3d-objects/export-dancer.py. With the graphics card the contour lines are drawn by a shader;
 /// without it she is drawn the same but for them, with fewer hairs.
 /// </summary>
-internal sealed class FaceView : ShaderMeterView
+internal sealed partial class FaceView : ShaderMeterView
 {
     protected override SKRuntimeEffect? Effect => null;
 
@@ -110,7 +111,7 @@ internal sealed class FaceView : ShaderMeterView
         _spin = _spinFrom = _spinTo = 0;
         _spinLen = 0;
         _jumpAt = -1;
-        _hairFresh = true;
+        _hairFresh = _clothFresh = true;
         _cubes.Clear();
         _drips.Clear();
         _glitches.Clear();
@@ -226,6 +227,7 @@ internal sealed class FaceView : ShaderMeterView
         PoseBody(dancer);
         Track(t, dt, height, fresh);
         Hair(dancer, dt, gpu);
+        Clothes(dancer, dt);
         Cubes(dancer, dt, beat, look);
         Glitches(t, dt, beat, look);
     }
@@ -703,12 +705,12 @@ internal sealed class FaceView : ShaderMeterView
     private Vector3 _focus;
     private float _lastHeight;
 
-    private static readonly float[] ShotExtent = [0.52f, 1.1f, 2.45f, 3.2f];
+    private static readonly float[] ShotExtent = [0.52f, 1.1f, 2.65f, 3.35f];
 
     private Vector3 FocusOf(int shot) => shot switch
     {
         0 => Vector3.Transform(Dancer.Shared.Value!.Map(Head, new Vector3(0, -0.05f, 1.53f)), _skin[Head]),
-        1 => _at[Chest] + new Vector3(0, 0, 0.1f),
+        1 => _at[Chest] + new Vector3(0, 0, 0.13f),
         // A little over halfway up her.
         _ => new Vector3(_at[Pelvis].X * 0.7f, _at[Pelvis].Y * 0.7f, (0.524f * Dancer.Shared.Value!.Tall) + (_lift * 0.5f)),
     };
@@ -909,6 +911,7 @@ internal sealed class FaceView : ShaderMeterView
         LayHair();
         _hairBehind!.Draw(canvas, SKBlendMode.SrcOver);
         DrawBody(canvas, gpu);
+        Frayed(canvas, d);
         Eyes(canvas, d);
         _hairFront!.Draw(canvas, SKBlendMode.SrcOver);
         DrawDrips(canvas);
@@ -1120,11 +1123,12 @@ internal sealed class FaceView : ShaderMeterView
         }
         // The contour lines: shells about a point slowly wandering in front of her, flowing outwards.
         var centre = new Vector3(0.35f * MathF.Sin(_now * 0.05f), -0.7f + (0.2f * MathF.Sin(_now * 0.037f)), 1.75f + (0.35f * MathF.Sin(_now * 0.061f)));
+        // Over the clothes they run another way, so that cloth and skin are told apart.
+        var clothCentre = new Vector3(-1.1f - centre.X, -0.5f, 0.35f);
         float flow = _now * 0.35f;
         const float period = 0.0105f;
         var glowSide = Vector3.Normalize(_forward + (0.35f * _up) + (0.2f * _right));
         float jawCos = MathF.Cos(0.2f * _jaw), jawSin = MathF.Sin(0.2f * _jaw);
-        var skin = _skin;
         Parallel.For(0, Chunks, part =>
         {
             int from = n * part / Chunks, to = n * (part + 1) / Chunks;
@@ -1134,24 +1138,20 @@ internal sealed class FaceView : ShaderMeterView
                 var p = rest;
                 if (d.Expressive[i])
                     p += Expression(d, i, rest, jawCos, jawSin);
-                int a = d.BoneA[i], b = d.BoneB[i];
-                float w = d.Weight[i];
                 Vector3 world, normal;
-                if (w <= 0 || a == b)
+                if (i < d.Worn.FirstLoose)
                 {
-                    world = Vector3.Transform(p, skin[a]);
-                    normal = Vector3.TransformNormal(d.Normals[i], skin[a]);
+                    Posed(d, i, p, out world, out normal);
                 }
                 else
                 {
-                    // From the parent to the halfway bone, then from it to the child.
-                    ref var lower = ref w < 0.5f ? ref skin[a] : ref _halfway[b];
-                    ref var upper = ref w < 0.5f ? ref _halfway[b] : ref skin[b];
-                    float k = w < 0.5f ? w * 2 : (w * 2) - 1;
-                    world = Vector3.Lerp(Vector3.Transform(p, lower), Vector3.Transform(p, upper), k);
-                    normal = Vector3.Lerp(Vector3.TransformNormal(d.Normals[i], lower), Vector3.TransformNormal(d.Normals[i], upper), k);
+                    var (one, other, share) = d.Worn.Cut[i - d.SkinPoints];
+                    world = Vector3.Lerp(_fine[one], _fine[other], share);
+                    normal = Vector3.Normalize(Vector3.Lerp(_fineNormal[one], _fineNormal[other], share));
+                    // Loose cloth is seen from both its sides.
+                    if (Vector3.Dot(normal, _eye - world) < 0)
+                        normal = -normal;
                 }
-                normal = Vector3.Normalize(normal);
                 _world[i] = world;
                 Project(world, out float x, out float y, out _depth[i], out _);
                 _vp[i] = new SKPoint(x, y);
@@ -1168,10 +1168,14 @@ internal sealed class FaceView : ShaderMeterView
                 // Inside her mouth darker, and without the lines: an opening.
                 float inside = Math.Clamp(d.MouthIn[i] / 0.003f, 0, 1);
                 shade *= 1 - (0.6f * inside);
+                // Cloth: its torn edges, worn thin, catch the light. Skin: in the shadow of the cloth over it.
+                bool cloth = i >= d.SkinPoints;
+                shade = cloth ? Math.Min(1, shade + (0.2f * d.Worn.Hem[i - d.SkinPoints])) : shade * (1 - d.Worn.Shadow[i]);
                 _vc[i] = Grey(shade);
                 // The contour lines, brightest where she is darkest.
                 if (lines)
-                    _vt[i] = new SKPoint((Vector3.Distance(rest, centre) / period) - flow, (1 - inside) * (0.25f + (0.75f * (1 - shade))));
+                    _vt[i] = new SKPoint((Vector3.Distance(rest, cloth ? clothCentre : centre) / period) - flow,
+                        (1 - inside) * (0.25f + (0.75f * (1 - shade))) * (cloth ? 1 : 1 - d.Worn.Shadow[i]));
             }
         });
 
@@ -1201,9 +1205,12 @@ internal sealed class FaceView : ShaderMeterView
                 if (_depth[i0] < Close || _depth[i1] < Close || _depth[i2] < Close)
                     continue;
                 var w0 = _world[i0];
-                if (Vector3.Dot(Vector3.Cross(_world[i1] - w0, _world[i2] - w0), eye - w0) * winding <= 0)
+                // Skin and what is worn close to it from outside only; loose cloth from both its sides.
+                bool cloth = t >= d.SkinTriangles;
+                if ((!cloth || i0 < d.Worn.FirstLoose) && Vector3.Dot(Vector3.Cross(_world[i1] - w0, _world[i2] - w0), eye - w0) * winding <= 0)
                     continue;
-                _keys[shown] = _depth[i0] + _depth[i1] + _depth[i2];
+                // Cloth lies on her: put a little nearer, so that the skin under it is always drawn first.
+                _keys[shown] = _depth[i0] + _depth[i1] + _depth[i2] - (cloth ? 0.024f : 0);
                 _order[shown++] = t;
             }
             _shownIn[part] = shown - from;
@@ -2424,7 +2431,7 @@ internal sealed class FaceView : ShaderMeterView
     // ---------------------------------------------------------------------------------------------
 
     /// <summary>The dancer, from the resource Face.dancer.gz (3d-objects/export-dancer.py).</summary>
-    private sealed class Dancer
+    private sealed partial class Dancer
     {
         public static readonly Lazy<Dancer?> Shared = new(Load);
 
@@ -2450,14 +2457,14 @@ internal sealed class FaceView : ShaderMeterView
         public float[] GuideWeight = [];
 
         /// <summary>Her proportions: each bone's length and thickness against the model's. A grown
-        /// dancer's long line: body and limbs a tenth longer and a little slimmer, head as it is.</summary>
+        /// dancer's long line, and tall: body and limbs a good deal longer and a little slimmer, head as it is.</summary>
         public static (float Long, float Wide) Shape(int bone) => bone switch
         {
             Head => (1, 1),
             Neck => (1f, 0.966f),
             HandL or HandR or FootL or FootR => (0.98f, 0.966f),
             ToesL or ToesR => (0.935f, 0.966f),
-            _ => (1.1125f, 0.945f),
+            _ => (1.3125f, 0.945f),
         };
 
         /// <summary>How tall she stands, in her new proportions: the soles of her feet to the top of her head.</summary>
@@ -3127,6 +3134,7 @@ internal sealed class FaceView : ShaderMeterView
                 d.Groin();
                 d.PartLips();
                 d.Reshape();
+                d.Dress();
                 d.Hair(normals);
                 return d;
             }

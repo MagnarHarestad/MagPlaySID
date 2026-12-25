@@ -5,22 +5,21 @@ using Avalonia.Rendering.Composition;
 namespace MagPlaySid;
 
 /// <summary>
-/// The window's threads a step above other programs': the one that handles input and lays out, and the
-/// one that draws. Another program spinning every core at its usual priority - a build, an AI agent at
-/// work - then no longer holds the window still for a fifth of a second at a time. The sound's own thread
-/// stays above both; the work in the background - hearing notes, reading lists - stays at the usual
-/// priority, so MagPlaySID never takes from other programs more than its window's share.
+/// The window's threads within the program: the one that handles input and lays out first, so that a
+/// button or a slider answers even while a meter is being drawn, and the one that draws a step below it.
+/// The sound's own thread stays above both; the work in the background - hearing notes, reading lists -
+/// below them. The whole program is put above others by <see cref="ProgramPriority"/>.
 /// </summary>
 internal static class WindowPriority
 {
-    /// <summary>The calling thread raised a step - never lowered, as the system may have set it higher.
-    /// Where the system will not, it stays as it is.</summary>
-    public static void Raise()
+    /// <summary>The calling thread raised to <paramref name="priority"/> - never lowered, as the system may
+    /// have set it higher. Where the system will not, it stays as it is.</summary>
+    public static void Raise(ThreadPriority priority)
     {
         try
         {
-            if (Thread.CurrentThread.Priority < ThreadPriority.AboveNormal)
-                Thread.CurrentThread.Priority = ThreadPriority.AboveNormal;
+            if (Thread.CurrentThread.Priority < priority)
+                Thread.CurrentThread.Priority = priority;
         }
         catch (Exception ex) when (ex is ThreadStateException or PlatformNotSupportedException or System.Security.SecurityException)
         {
@@ -43,7 +42,7 @@ internal static class WindowPriority
 
     private sealed class Raiser : CompositionCustomVisualHandler
     {
-        public override void OnMessage(object message) => Raise();
+        public override void OnMessage(object message) => Raise(ThreadPriority.AboveNormal);
 
         public override void OnRender(ImmediateDrawingContext drawingContext)
         {

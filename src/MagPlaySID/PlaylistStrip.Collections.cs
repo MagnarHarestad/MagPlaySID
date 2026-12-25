@@ -626,7 +626,7 @@ internal sealed partial class PlaylistStrip
         foreach (var favourite in _favourites)
         {
             bool holds = favourite.Contains(tune.Path);
-            var item = Item(favourite.Name, () => Fetched(tune, () => Add(favourite, tune.Path)));
+            var item = Item(favourite.Name, () => Fetched(tune, () => AddAll(favourite, [tune.Path])));
             item.IsEnabled = !holds;
             if (holds)
             {
@@ -637,7 +637,7 @@ internal sealed partial class PlaylistStrip
         }
         if (_favourites.Count > 0)
             add.Items.Add(new Separator());
-        add.Items.Add(Item("New playlist...", () => Fetched(tune, () => _ = NewPlaylistAsync(tune.Path))));
+        add.Items.Add(Item("New playlist...", () => Fetched(tune, () => _ = NewPlaylistAsync([tune.Path]))));
         return [Item("Play", () => OpenMusicItem(tune)), add, Item("Info...", () => _ = ShowInfoAsync(tune))];
     }
 

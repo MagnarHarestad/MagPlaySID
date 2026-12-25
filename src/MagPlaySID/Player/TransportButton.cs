@@ -187,7 +187,8 @@ internal sealed class TransportButton : Control, ICustomHitTest
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
-        _pressed = true;
+        // A right-click is not a click: some buttons show their choices on it.
+        _pressed = e.GetCurrentPoint(this).Properties.IsLeftButtonPressed;
         Stir();
         InvalidateVisual();
         base.OnPointerPressed(e);

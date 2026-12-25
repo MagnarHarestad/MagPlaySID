@@ -94,7 +94,7 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
         SourceChannels = decoder.Channels;
         Duration = decoder.Duration;
         Description = decoder.Description;
-        _reader = new Thread(() => ReadAhead(decoder, start)) { IsBackground = true, Name = "Recording read-ahead", Priority = ThreadPriority.AboveNormal };
+        _reader = new Thread(() => ReadAhead(decoder, start)) { IsBackground = true, Name = "Recording read-ahead", Priority = ThreadPriority.Highest };
         _reader.Start();
         // A moment of it ready before the device asks - a quarter second - but not waited for long:
         // this is the window's thread, and a file still coming off iCloud held it two seconds. Read

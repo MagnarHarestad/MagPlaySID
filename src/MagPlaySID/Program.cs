@@ -23,8 +23,10 @@ internal static class Program
         // No full collection that stops every thread while the music plays, when one can be done
         // alongside: a stop of the sound's thread is a gap in the sound.
         System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency;
-        // The window's thread a step above other programs', so one spinning every core does not hold it still.
-        WindowPriority.Raise();
+        // Above other programs, so that one spinning every core does not hold the music, and the window's
+        // thread above all of this one's but the sound's.
+        ProgramPriority.Raise();
+        WindowPriority.Raise(ThreadPriority.Highest);
         AudioOutput.Open = PortAudioOutput.Open;
         // After an update: the old version waited for; what it moved aside removed.
         args = AppUpdate.Starting(args);

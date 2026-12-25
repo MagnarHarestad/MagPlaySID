@@ -48,6 +48,7 @@ internal sealed class Transcription
         var done = new TaskCompletionSource<(Recording, SidSongLength.Result?)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
+            using var working = ProgramPriority.Working();
             try
             {
                 // Given up as soon as the tune is left: measuring can play up to twenty minutes of it,
