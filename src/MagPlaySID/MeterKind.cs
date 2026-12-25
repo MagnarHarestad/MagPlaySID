@@ -15,4 +15,6 @@ internal enum MeterKind
     Fluid,
     Molten,
     Face,
+    Fireworks,
+    Christmas,
 }

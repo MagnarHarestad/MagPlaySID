@@ -93,6 +93,13 @@ agent's own memory stays on the computer it was written on, so anything every co
 - **Shaders cannot run without a graphics card**: drawing one on a CPU surface crashes SkiaSharp
   (meters draw `Fallback` there). To check what a shader does over time, port its SkSL to C# and render
   frames from that.
+- **Fireworks and Christmas** (`FireworksView.cs`, `ChristmasView.cs`): several passes each, drawn in
+  `DrawSelf`; sparks, snow and dust are `LightStreaks`. The Christmas city is followed ray by ray.
+  Direct3D's compiler writes out every call of a function: calling the city's `town()` in nine places
+  took it half a minute, so each shader calls its distance function in one place, in one loop, and the
+  scene is split in three shaders, built one per picture behind the plain fallback. A chimney's place is
+  worked out both in C# (`Chimney`) and in the shader (`town`): change them together. SkSL here also has
+  no `mod` and no `atan` of two numbers.
 - **The Dancer meter** (`Player/FaceView.cs`, menu name Dancer, class still Face): a dancer posed by a
   skeleton of 19 bones. Her model is `Player/Face/dancer.gz`, made from Blender's human base mesh by
   `3d-objects/export-dancer.py` (how to run it is at its top). No embedded resource may be named
@@ -110,6 +117,7 @@ agent's own memory stays on the computer it was written on, so anything every co
 
 ## 6. State (2026-12-25)
 
-Released 2.6 (`v2.6`): the user's copy of HVSC keeps itself up to date (`HvscKeeper.cs`,
+Released 2.7 (`v2.7`): two meters, New Year fireworks and Christmas sleigh. 2.6: the user's copy of
+HVSC keeps itself up to date (`HvscKeeper.cs`,
 `HvscPlaceWindow.cs`: asked once where it is to be kept, copied there, then updated; playlists follow
 the tunes an update moves). 2.5 brought films on a Mac; the website was redesigned after it.

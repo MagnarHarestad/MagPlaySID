@@ -54,7 +54,7 @@ dotnet run --project src/MagPlaySID -c Release -- tune.sid
 - **Export:** the notes of a tune, module or recording as sheet music (PDF or MusicXML), text or
   MIDI, and its sound as WAV, AIFF, FLAC, MP3, Ogg Vorbis, Opus or AAC (M4A) - a recording's in
   any format but its own.
-- **To look at:** twelve meters, a scope per voice or channel, and a piano; every format played at about
+- **To look at:** fourteen meters, a scope per voice or channel, and a piano; every format played at about
   the same loudness. **Menu > Graphics** draws the window another way where the graphics card will
   not.
 

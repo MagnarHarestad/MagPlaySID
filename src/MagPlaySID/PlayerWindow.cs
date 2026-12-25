@@ -69,6 +69,8 @@ internal sealed class PlayerWindow : Window
         (MeterKind.Fluid, "Fluid", () => new FluidView()),
         (MeterKind.Molten, "Molten logo", () => new MoltenView()),
         (MeterKind.Face, "Dancer", () => new FaceView()),
+        (MeterKind.Fireworks, "New Year fireworks", () => new FireworksView()),
+        (MeterKind.Christmas, "Christmas sleigh", () => new ChristmasView()),
     ];
 
     private readonly Dictionary<MeterKind, ShaderMeterView> _shaderMeters = [];

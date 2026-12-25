@@ -259,6 +259,28 @@ internal abstract class ShaderMeterView : Control, ICustomHitTest
         return effect.ToShader(true, uniforms, children);
     }
 
+    /// <summary>One surface's picture drawn smaller on another, blurred by so many of its pixels: the
+    /// glow round what is bright, only of what is brighter than <paramref name="above"/>.</summary>
+    protected static void Shrink(SKSurface from, SKSurface to, float share, float blur, float above = 0)
+    {
+        using var picture = from.Snapshot();
+        using var soft = blur > 0 ? SKImageFilter.CreateBlur(blur, blur) : null;
+        float gain = 1 / (1 - above), less = -above * gain;
+        using var bright = above > 0
+            ? SKColorFilter.CreateColorMatrix([gain, 0, 0, 0, less, 0, gain, 0, 0, less, 0, 0, gain, 0, less, 0, 0, 0, 1, 0])
+            : null;
+        using var layer = new SKPaint { ImageFilter = soft, BlendMode = SKBlendMode.Src };
+        using var paint = new SKPaint { FilterQuality = SKFilterQuality.Low, ColorFilter = bright };
+        var canvas = to.Canvas;
+        canvas.Clear(SKColors.Black);
+        canvas.ResetMatrix();
+        if (soft is not null)
+            canvas.SaveLayer(layer);
+        canvas.DrawImage(picture, new SKRect(0, 0, picture.Width * share, picture.Height * share), paint);
+        if (soft is not null)
+            canvas.Restore();
+    }
+
     /// <summary>The pictures made off the screen: one, or two taking turns for a shader that feeds
     /// on its last - kept while the graphics card and the size stay the same.</summary>
     private sealed class GpuPictures
