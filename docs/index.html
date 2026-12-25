@@ -352,6 +352,7 @@
   <div class="wrap">
     <div class="big" aria-hidden="true">MagPlaySID</div>
     <span>© 2026 Magnar Harestad · Censor Design</span>
+    <span id="downloads" hidden></span>
     <a href="https://github.com/MagnarHarestad/MagPlaySID">Source on GitHub</a>
     <a href="https://github.com/MagnarHarestad/MagPlaySID/releases">Releases</a>
     <a href="https://github.com/MagnarHarestad/MagPlaySID/issues">Report a problem</a>
@@ -382,6 +383,26 @@ fetch('https://api.github.com/repos/MagnarHarestad/MagPlaySID/releases/latest')
     document.getElementById('notes').href = release.html_url;
   })
   .catch(() => {});
+
+// How many times MagPlaySID has been downloaded, all releases together, the app's own updates too;
+// the checksum files are not counted. GitHub gives at most 100 releases at a time. Nothing is shown
+// unless every one of them was read.
+(async () => {
+  let total = 0;
+  for (let page = 1, more = true; more; page++) {
+    const response = await fetch('https://api.github.com/repos/MagnarHarestad/MagPlaySID/releases?per_page=100&page=' + page);
+    if (!response.ok) return;
+    const releases = await response.json();
+    for (const release of releases)
+      for (const asset of release.assets)
+        if (!asset.name.endsWith('.txt')) total += asset.download_count;
+    more = releases.length === 100;
+  }
+  if (!total) return;
+  const downloads = document.getElementById('downloads');
+  downloads.textContent = total.toLocaleString('en') + ' downloads';
+  downloads.hidden = false;
+})().catch(() => {});
 
 // The one-liner as a new issue on GitHub, its title marked as feedback. GitHub's own page creates
 // it: a page like this one holds no key to do so, and the visitor signs in there. Without
