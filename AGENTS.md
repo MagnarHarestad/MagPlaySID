@@ -90,6 +90,8 @@ agent's own memory stays on the computer it was written on, so anything every co
   (`time * (a + b * mid)`): every change in the music then throws the picture far ahead, more the longer
   the tune has played. Use `travel`, or sum a phase of your own in `Prepare` and pass it in `AddInputs`,
   as `AuroraView` does.
+- **A new meter** goes last in `MeterKind` (the settings keep the chosen one by its number) and where it is
+  to be shown in `Meters.Order` and `PlayerWindow.ShaderMeters`.
 - **Shaders cannot run without a graphics card**: drawing one on a CPU surface crashes SkiaSharp
   (meters draw `Fallback` there). To check what a shader does over time, port its SkSL to C# and render
   frames from that.
@@ -110,6 +112,8 @@ agent's own memory stays on the computer it was written on, so anything every co
     `Reshape`: `Breasts` and `Hips` reshape the skin in the model's own measures, then each bone's
     length and thickness are changed by `Dancer.Shape`. `Dancer.Tall` is her height after that; the
     full-body camera aims from it.
+  - Her hair is drawn in two parts, behind her and before her. Which part a point goes in is told by
+    `MapSkin`, a small depth picture of her skin made for each frame, so `LayBody` must come before `LayHair`.
   - Unlike the shader meters, `FaceView` draws on the CPU (only its contour lines need the graphics
     card). So a small console app with a `ProjectReference` to `src/MagPlaySID` can make a `FaceView`
     by reflection, set its camera fields, call `DrawSelf` on an `SKSurface` and save PNGs. That is how
@@ -117,7 +121,8 @@ agent's own memory stays on the computer it was written on, so anything every co
 
 ## 6. State (2026-12-25)
 
-Released 2.7 (`v2.7`): two meters, New Year fireworks and Christmas sleigh. 2.6: the user's copy of
+Released 2.8 (`v2.8`): the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
+fireworks and Christmas sleigh. 2.6: the user's copy of
 HVSC keeps itself up to date (`HvscKeeper.cs`,
 `HvscPlaceWindow.cs`: asked once where it is to be kept, copied there, then updated; playlists follow
 the tunes an update moves). 2.5 brought films on a Mac; the website was redesigned after it.

@@ -69,8 +69,8 @@ internal sealed class PlayerWindow : Window
         (MeterKind.Fluid, "Fluid", () => new FluidView()),
         (MeterKind.Molten, "Molten logo", () => new MoltenView()),
         (MeterKind.Face, "Dancer", () => new FaceView()),
-        (MeterKind.Fireworks, "New Year fireworks", () => new FireworksView()),
         (MeterKind.Christmas, "Christmas sleigh", () => new ChristmasView()),
+        (MeterKind.Fireworks, "New Year fireworks", () => new FireworksView()),
     ];
 
     private readonly Dictionary<MeterKind, ShaderMeterView> _shaderMeters = [];
@@ -399,8 +399,7 @@ internal sealed class PlayerWindow : Window
             else if (e.Key is Key.Up or Key.Down && e.KeyModifiers == KeyModifiers.None && _fullFrom is not null)
             {
                 // Full screen, the arrows go through the meters: down to the next, up to the one before.
-                int count = Enum.GetValues<MeterKind>().Length;
-                ChooseMeter((MeterKind)(((int)_settings.Meter + (e.Key == Key.Down ? 1 : count - 1)) % count));
+                ChooseMeter(Meters.After(_settings.Meter, e.Key == Key.Down ? 1 : -1));
                 e.Handled = true;
             }
             else if (e.Key == Key.F && e.KeyModifiers == KeyModifiers.None)
@@ -736,7 +735,7 @@ internal sealed class PlayerWindow : Window
         spectrumHost.PointerPressed += (_, e) =>
         {
             if (e.Source != _meterFull && e.GetCurrentPoint(spectrumHost).Properties.IsLeftButtonPressed)
-                ChooseMeter((MeterKind)(((int)_settings.Meter + 1) % Enum.GetValues<MeterKind>().Length));
+                ChooseMeter(Meters.After(_settings.Meter, 1));
         };
         ShowMeter();
 

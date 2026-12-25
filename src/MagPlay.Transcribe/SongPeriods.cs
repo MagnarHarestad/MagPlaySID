@@ -63,14 +63,16 @@ public static class SongPeriods
 
         var writes = WriteHashes(recording);
         var tones = ToneHashes(recording);
-        var notes = NoteHashes(recording);
-        var sounds = NoteHashes(recording, soundOnly: true);
+        var voices = VoiceNotes(recording);
+        var notes = NoteHashes(recording, voices);
+        var sounds = NoteHashes(recording, voices, soundOnly: true);
+        var struck = NoteHashes(recording, null);
 
         if (memory is null)
         {
             int shortest = (int)(ShortestUnproven * rate);
-            foreach (var level in new[] { writes, tones, notes })
-                if (Free(level, shortest) is { } free && Starts(notes, free))
+            foreach (var level in new[] { writes, tones, struck })
+                if (Free(level, shortest) is { } free && Starts(struck, free))
                     return Result(free, rate);
             return null;
         }
@@ -78,24 +80,28 @@ public static class SongPeriods
         if (memory.TotalFrames > calls || memory.LoopFrames <= 0)
             return memory;
         (int Start, int Period)? best = null;
-        foreach (var (level, mustStartNotes) in new[] { (writes, false), (tones, true), (notes, true), (sounds, true) })
+        foreach (var (level, back, mustStartNotes) in new[]
+                 {
+                     (writes, writes, false), (tones, tones, true), (notes, struck, true),
+                     (sounds, NoteHashes(recording, null, soundOnly: true), true),
+                 })
         {
-            if (Dividing(level, memory.LoopStartFrame, memory.TotalFrames) is not { } found)
+            if (Dividing(level, memory.LoopStartFrame, memory.TotalFrames, back) is not { } divided)
                 continue;
+            var found = AllHeard(voices, divided);
             // A loop with no note in it is a song that has ended: its writes say when.
             if (mustStartNotes && !Starts(notes, found))
                 continue;
             if (best is not { } b || found.Start + found.Period < b.Start + b.Period)
                 best = found;
         }
-        var voices = VoiceNotes(recording);
         if (Loose(voices, memory.LoopStartFrame, memory.TotalFrames, rate, recording.Basic ? BasicDrift : 0) is { } loose &&
             (best is not { } bl || loose.Start + loose.Period < bl.Start + bl.Period))
             best = loose;
         int whole = best is { } bw ? bw.Start + bw.Period : memory.TotalFrames;
         if (EveryVoiceOnce(voices, calls, memory.LoopStartFrame, memory.TotalFrames) is { } once &&
-            once.Start + once.Period < whole)
-            best = once;
+            AllHeard(voices, once) is var heard && heard.Start + heard.Period < whole)
+            best = heard;
         // A loop that starts no note is a song that has ended, though a voice may hold a drone on for
         // ever: it ended as its last notes did - unless the memory stands still, which is an end in
         // itself, where a slide or a long note that no new note starts dies away: Retrograde's song 8.
@@ -104,6 +110,18 @@ public static class SongPeriods
             ended < (best is { } bn ? bn.Start + bn.Period : memory.TotalFrames))
             return new SidSongLength.Result(ended, ended, rate, EndsQuiet: true);
         return best is { } shortestLoop ? Result(shortestLoop, rate) : memory;
+    }
+
+    /// <summary><paramref name="loop"/> with every voice heard in it: a voice silent for a whole pass or
+    /// more has not been heard by the end of the first, and the music repeats from where it comes in.
+    /// Fairlighty's three voices come in a pass apart.</summary>
+    private static (int Start, int Period) AllHeard(List<NoteStart>[] voices, (int Start, int Period) loop)
+    {
+        int start = loop.Start;
+        foreach (var notes in voices)
+            if (notes.Count > 0 && notes[0].Call >= loop.Period)
+                start = Math.Max(start, notes[0].Call);
+        return (start, loop.Period);
     }
 
     /// <summary>
@@ -131,10 +149,11 @@ public static class SongPeriods
                 continue;
             }
             var keys = new ulong[Math.Min(calls, total)];
+            var struck = new ulong[keys.Length];
             foreach (var n in notes)
                 if (n.Call < keys.Length)
-                    keys[n.Call] = n.Note | 1UL << 63;
-            if (Dividing(keys, loopStart, keys.Length) is not { } own)
+                    (keys[n.Call], struck[n.Call]) = (n.Note | 1UL << 63, n.Struck | 1UL << 63);
+            if (Dividing(keys, loopStart, keys.Length, struck) is not { } own)
                 return null;
             end = Math.Max(end, own.Start + own.Period);
             latestStart = Math.Max(latestStart, own.Start);
@@ -216,14 +235,28 @@ public static class SongPeriods
     }
 
     /// <summary>A voice's note start: its call, the note as one number - pitch, waveform, envelope,
-    /// without the pitch where the waveform lets none be heard - and whether it is a noise's.</summary>
-    internal readonly record struct NoteStart(int Call, ulong Note, bool Noise);
+    /// without the pitch where the waveform lets none be heard - and whether it is a noise's; and the
+    /// same two as the note was struck, before a click of noise went over to its tone. The tone proves
+    /// how long a pass is; how far back the passes go is asked of the notes as struck, as a first pass
+    /// may well sound a little different.</summary>
+    internal readonly record struct NoteStart(int Call, ulong Note, bool Noise, ulong Struck, bool StruckNoise)
+    {
+        public NoteStart(int call, ulong note, bool noise) : this(call, note, noise, note, noise) { }
+
+        public bool Same(NoteStart other) => Note == other.Note || Noise || other.Noise;
+
+        public bool StruckSame(NoteStart other) => Struck == other.Struck || StruckNoise || other.StruckNoise;
+    }
 
     /// <summary>Whether a voice's control register lets its pitch be heard: a waveform chosen, the
     /// test bit off.</summary>
     private static bool Sounding(int control) => (control & 0xF0) != 0 && (control & 0x08) == 0;
 
-    /// <summary>Each voice's note starts, in order.</summary>
+    /// <summary>The most calls a note's attack of noise lasts before its tone.</summary>
+    private const int NoiseAttack = 3;
+
+    /// <summary>Each voice's note starts, in order. A note that starts with a click of noise and goes over
+    /// to a tone is that tone's, as every note of Breakdance is: not a drum.</summary>
     internal static List<NoteStart>[] VoiceNotes(Recording recording)
     {
         var registers = Registers(recording);
@@ -234,6 +267,9 @@ public static class SongPeriods
         // A note started silent, waiting for the call it sounds in: its place in its voice's list.
         var waiting = new int[9];
         Array.Fill(waiting, -1);
+        // A note started with noise, its tone perhaps still to come: its place in its voice's list.
+        var attack = new int[9];
+        Array.Fill(attack, -1);
         // A BASIC tune's legato: a new pitch on a voice whose gate stays on, a note to a listener. It
         // is taken a call on, once a POKE of the other half of the pitch has come too.
         var pitch = new int[9];
@@ -260,13 +296,20 @@ public static class SongPeriods
                     bool sounds = Sounding(control);
                     voices[v].Add(new NoteStart(c, envelope | (sounds ? sound : (ulong)(uint)control << 20), (control & 0x80) != 0));
                     waiting[v] = sounds ? -1 : voices[v].Count - 1;
+                    attack[v] = voices[v].Count - 1;
+                }
+                else if (attack[v] >= 0 && voices[v][attack[v]] is { Noise: true } clicked && PitchHeard(control))
+                {
+                    if (c - clicked.Call <= NoiseAttack)
+                        voices[v][attack[v]] = clicked with { Note = (clicked.Note & ~0xFFFFFFFUL) | sound, Noise = false };
+                    attack[v] = -1;
                 }
                 else if (waiting[v] >= 0 && (control & 1) == 0)
                     waiting[v] = -1;
                 else if (waiting[v] >= 0 && Sounding(control))
                 {
                     var start = voices[v][waiting[v]];
-                    voices[v][waiting[v]] = start with { Note = (start.Note & ~0xFFFFFFFUL) | sound, Noise = (control & 0x80) != 0 };
+                    voices[v][waiting[v]] = new NoteStart(start.Call, (start.Note & ~0xFFFFFFFUL) | sound, (control & 0x80) != 0);
                     waiting[v] = -1;
                 }
                 if (!recording.Basic)
@@ -275,7 +318,7 @@ public static class SongPeriods
                 if (settling[v] >= 0)
                 {
                     var start = voices[v][settling[v]];
-                    voices[v][settling[v]] = start with { Note = (start.Note & ~0xFFFFFFFUL) | sound };
+                    voices[v][settling[v]] = new NoteStart(start.Call, (start.Note & ~0xFFFFFFFUL) | sound, start.Noise);
                     settling[v] = -1;
                 }
                 else if (!rose[v] && frequency != pitch[v] && (control & 1) != 0 && Sounding(control) && voices[v].Count > 0)
@@ -345,7 +388,7 @@ public static class SongPeriods
                     int j = i + each;
                     var b = j < count ? notes[from + j] : notes[from + j - count];
                     double at = j < count ? b.Call : b.Call + loop;
-                    holds = Math.Abs(at - a.Call - period) <= tolerance && (a.Note == b.Note || a.Noise || b.Noise);
+                    holds = Math.Abs(at - a.Call - period) <= tolerance && a.Same(b);
                 }
             }
             if (!holds)
@@ -361,7 +404,7 @@ public static class SongPeriods
                 {
                     var a = notes[i];
                     bool same = count > 0 && i + each < notes.Count && notes[i + each] is var b &&
-                                Math.Abs(b.Call - a.Call - period) <= tolerance && (a.Note == b.Note || a.Noise || b.Noise);
+                                Math.Abs(b.Call - a.Call - period) <= tolerance && a.StruckSame(b);
                     if (!same)
                     {
                         start = Math.Max(start, a.Call + 1);
@@ -369,9 +412,8 @@ public static class SongPeriods
                     }
                 }
             }
-            start = Math.Min(start, loopStart);
-            var found = (start, (int)Math.Round(period));
-            if (best is not { } b2 || found.start + found.Item2 < b2.Start + b2.Period)
+            var found = AllHeard(voices, (Math.Min(start, loopStart), (int)Math.Round(period)));
+            if (best is not { } b2 || found.Start + found.Period < b2.Start + b2.Period)
                 best = found;
         }
         return best;
@@ -476,10 +518,13 @@ public static class SongPeriods
 
     /// <summary>Each call's note starts - each voice whose gate went on, with its pitch, waveform and
     /// envelope after the call, from the registers as init left them, or its pitch and waveform alone
-    /// - as one number; 0 for a call that starts none.</summary>
-    internal static ulong[] NoteHashes(Recording recording, bool soundOnly = false)
+    /// - as one number; 0 for a call that starts none. With <paramref name="voices"/>, a note that starts
+    /// silent, under the test bit, or with a click of noise, is told by the tone it goes over to as well:
+    /// its pitch as it starts says nothing then.</summary>
+    internal static ulong[] NoteHashes(Recording recording, List<NoteStart>[]? voices, bool soundOnly = false)
     {
         var registers = Registers(recording);
+        var next = new int[9];
 
         var hashes = new ulong[recording.CallWrites.Count];
         var rose = new bool[9];
@@ -506,6 +551,12 @@ public static class SongPeriods
                 if (!soundOnly)
                     note |= ((ulong)(uint)registers[b + 5] << 28) | ((ulong)(uint)registers[b + 6] << 36);
                 h = ((h ^ note) * Prime) + 1;
+                if (voices is null)
+                    continue;
+                while (next[v] < voices[v].Count && voices[v][next[v]].Call < c)
+                    next[v]++;
+                if (!PitchHeard(registers[b + 4]) && next[v] < voices[v].Count && voices[v][next[v]] is { Noise: false } start && start.Call == c)
+                    h = (h ^ (start.Note & 0xFFFFFFF)) * Prime;
             }
             hashes[c] = h;
         }
@@ -514,9 +565,10 @@ public static class SongPeriods
 
     /// <summary>The shortest period dividing the memory's loop, from <paramref name="loopStart"/> to
     /// <paramref name="total"/>, that the calls repeat with through all of it - proven, as the memory
-    /// goes on repeating - and the earliest call from which it holds.</summary>
-    internal static (int Start, int Period)? Dividing(ulong[] calls, int loopStart, int total)
+    /// goes on repeating - and the earliest call from which it holds, by <paramref name="back"/> when given.</summary>
+    internal static (int Start, int Period)? Dividing(ulong[] calls, int loopStart, int total, ulong[]? back = null)
     {
+        back ??= calls;
         int loop = total - loopStart;
         for (int period = 1; period <= loop; period++)
         {
@@ -528,7 +580,7 @@ public static class SongPeriods
             if (!holds)
                 continue;
             int start = loopStart;
-            while (start > 0 && calls[start - 1] == calls[start - 1 + period])
+            while (start > 0 && back[start - 1] == back[start - 1 + period])
                 start--;
             return (start, period);
         }

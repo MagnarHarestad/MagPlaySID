@@ -904,10 +904,11 @@ internal sealed class FaceView : ShaderMeterView
         Backdrop(canvas, d);
         Threads(canvas);
         DrawCubes(canvas, behind: true);
-        // Her hair behind her head first, for her to cover; the rest over her.
+        // Her hair behind her first, for her to cover; the rest over her.
+        LayBody(gpu, d);
         LayHair();
         _hairBehind!.Draw(canvas, SKBlendMode.SrcOver);
-        Body(canvas, gpu, d);
+        DrawBody(canvas, gpu);
         Eyes(canvas, d);
         _hairFront!.Draw(canvas, SKBlendMode.SrcOver);
         DrawDrips(canvas);
@@ -1101,7 +1102,11 @@ internal sealed class FaceView : ShaderMeterView
     private readonly Tris _patchTris = new(3);
     private const int Chunks = 8;
 
-    private void Body(SKCanvas canvas, GRContext? gpu, Dancer d)
+    private int _bodyShown;
+
+    /// <summary>Her skin as the camera sees it now: posed, lit, its triangles in order from the farthest,
+    /// and how deep it is at each place on the screen, for her hair to be laid behind or before.</summary>
+    private void LayBody(GRContext? gpu, Dancer d)
     {
         int n = d.Points.Length;
         bool lines = gpu is not null && Lines is not null;
@@ -1257,8 +1262,81 @@ internal sealed class FaceView : ShaderMeterView
         // What is left from a busier picture: triangles of no size.
         Array.Clear(indices, total * 3, Math.Max(0, _indicesUsed - (total * 3)));
         _indicesUsed = total * 3;
-        if (total == 0)
+        _bodyShown = total;
+        MapSkin(total);
+    }
+
+    private float[] _skinDepth = [];
+    private int _mapWidth, _mapHeight;
+    private float _mapScale = 1;
+
+    /// <summary>How deep her nearest skin is at each place on the screen, in a picture of at most 360
+    /// lines: near enough for a hair, and drawn in about a millisecond.</summary>
+    private void MapSkin(int total)
+    {
+        _mapScale = Math.Min(1, 360 / _height);
+        _mapWidth = Math.Max(1, (int)MathF.Ceiling(_width * _mapScale));
+        _mapHeight = Math.Max(1, (int)MathF.Ceiling(_height * _mapScale));
+        if (_skinDepth.Length < _mapWidth * _mapHeight)
+            _skinDepth = new float[_mapWidth * _mapHeight];
+        var map = _skinDepth;
+        var indices = _indices;
+        int width = _mapWidth, height = _mapHeight;
+        float scale = _mapScale;
+        // Each core its own lines of the picture, so that no two write the same place.
+        Parallel.For(0, Chunks, part =>
+        {
+            int top = height * part / Chunks, bottom = height * (part + 1) / Chunks;
+            Array.Fill(map, float.MaxValue, top * width, (bottom - top) * width);
+            for (int t = 0; t < total; t++)
+            {
+                int i0 = indices[t * 3], i1 = indices[(t * 3) + 1], i2 = indices[(t * 3) + 2];
+                // The middles of the places are what is looked at, so half a place off.
+                float y0 = (_vp[i0].Y * scale) - 0.5f, y1 = (_vp[i1].Y * scale) - 0.5f, y2 = (_vp[i2].Y * scale) - 0.5f;
+                float low = Math.Min(y0, Math.Min(y1, y2)), high = Math.Max(y0, Math.Max(y1, y2));
+                if (high < top || low > bottom - 1)
+                    continue;
+                float x0 = (_vp[i0].X * scale) - 0.5f, x1 = (_vp[i1].X * scale) - 0.5f, x2 = (_vp[i2].X * scale) - 0.5f;
+                float area = ((x1 - x0) * (y2 - y0)) - ((x2 - x0) * (y1 - y0));
+                if (Math.Abs(area) < 1e-6f)
+                    continue;
+                int left = Math.Max(0, (int)MathF.Ceiling(Math.Min(x0, Math.Min(x1, x2))));
+                int right = Math.Min(width - 1, (int)MathF.Floor(Math.Max(x0, Math.Max(x1, x2))));
+                int first = Math.Max(top, (int)MathF.Ceiling(low)), last = Math.Min(bottom - 1, (int)MathF.Floor(high));
+                float d0 = _depth[i0], d1 = _depth[i1], d2 = _depth[i2];
+                for (int y = first; y <= last; y++)
+                {
+                    for (int x = left; x <= right; x++)
+                    {
+                        float b = (((x - x0) * (y2 - y0)) - ((x2 - x0) * (y - y0))) / area;
+                        float c = (((x1 - x0) * (y - y0)) - ((x - x0) * (y1 - y0))) / area;
+                        if (b < 0 || c < 0 || b + c > 1)
+                            continue;
+                        float deep = d0 + (b * (d1 - d0)) + (c * (d2 - d0));
+                        ref float at = ref map[(y * width) + x];
+                        if (deep < at)
+                            at = deep;
+                    }
+                }
+            }
+        });
+    }
+
+    /// <summary>How deep her nearest skin is at <paramref name="at"/> on the screen; float.MaxValue
+    /// where she is not.</summary>
+    private float SkinAt(SKPoint at)
+    {
+        float x = at.X * _mapScale, y = at.Y * _mapScale;
+        return x >= 0 && y >= 0 && x < _mapWidth && y < _mapHeight ? _skinDepth[((int)y * _mapWidth) + (int)x] : float.MaxValue;
+    }
+
+    private void DrawBody(SKCanvas canvas, GRContext? gpu)
+    {
+        if (_bodyShown == 0)
             return;
+        bool lines = gpu is not null && Lines is not null;
+        var indices = _indices;
+        var patches = _patchTris;
         using var vertices = SKVertices.CreateCopy(SKVertexMode.Triangles, _vp, lines ? _vt : null, _vc, indices);
         if (lines)
         {
@@ -1470,7 +1548,7 @@ internal sealed class FaceView : ShaderMeterView
     private Vector3[] _guide = [], _guideSpeed = [], _guidePred = [], _guideFix = [];
     private bool _hairFresh = true;
     private Vector3 _lastRoot;
-    private readonly (Vector3 Centre, Quaternion Back, Vector3 Radii)[] _colliders = new (Vector3, Quaternion, Vector3)[8];
+    private readonly (Vector3 Centre, Quaternion Back, Vector3 Radii)[] _colliders = new (Vector3, Quaternion, Vector3)[6];
     private int _hairCount;
 
     private void Colliders(Dancer d)
@@ -1483,10 +1561,6 @@ internal sealed class FaceView : ShaderMeterView
             (new(0, 0, 1.05f), new(0.13f, 0.1f, 0.15f), Belly),
             (new(0.17f, 0.01f, 1.29f), new(0.055f, 0.055f, 0.06f), UpperL),
             (new(-0.17f, 0.01f, 1.29f), new(0.055f, 0.055f, 0.06f), UpperR),
-            // Her face, and her chin, jaw and throat: hide the hair behind them, but nothing collides
-            // with them.
-            (new(0, -0.06f, 1.53f), new(0.068f, 0.07f, 0.11f), Head),
-            (new(0, -0.06f, 1.44f), new(0.06f, 0.075f, 0.055f), Head),
         ];
         for (int i = 0; i < rest.Length; i++)
         {
@@ -1505,7 +1579,7 @@ internal sealed class FaceView : ShaderMeterView
     private Vector3 Collide(Vector3 p, float side = 0)
     {
         p = BesideFace(p, side);
-        for (int i = 0; i < 6; i++)
+        for (int i = 0; i < _colliders.Length; i++)
         {
             var (centre, back, radii) = _colliders[i];
             var local = Vector3.Transform(p - centre, back) / radii;
@@ -1516,26 +1590,6 @@ internal sealed class FaceView : ShaderMeterView
         if (p.Z < 0.005f)
             p.Z = 0.005f;
         return p;
-    }
-
-    private static readonly int[] Occluders = [0, 1, 2, 3, 6, 7];
-
-    private bool Hidden(Vector3 p)
-    {
-        foreach (int i in Occluders)
-        {
-            var (centre, back, radii) = _colliders[i];
-            var o = Vector3.Transform(p - centre, back) / (radii * 0.95f);
-            var dir = Vector3.Transform(_eye - p, back) / (radii * 0.95f);
-            float a = Vector3.Dot(dir, dir), b = 2 * Vector3.Dot(o, dir), c = Vector3.Dot(o, o) - 1;
-            float disc = (b * b) - (4 * a * c);
-            if (disc < 0)
-                continue;
-            float t = (-b - MathF.Sqrt(disc)) / (2 * a);
-            if (t > 0.001f && t < 1)
-                return true;
-        }
-        return false;
     }
 
     private Vector3 Turbulence(Vector3 p, float t) => new(
@@ -1649,8 +1703,8 @@ internal sealed class FaceView : ShaderMeterView
 
     private Strips? _hairBehind, _hairFront;
 
-    /// <summary>Her hair, each hair in two parts: where her head, neck or body hide it from the camera,
-    /// to be drawn before her - she then covers it - and the rest, drawn over her.</summary>
+    /// <summary>Her hair, each hair in two parts: where any of her - head, arms, chest - is nearer the
+    /// camera, to be drawn before her - she then covers it - and the rest, drawn over her.</summary>
     private void LayHair()
     {
         var d = Dancer.Shared.Value!;
@@ -1678,7 +1732,8 @@ internal sealed class FaceView : ShaderMeterView
             Span<SKPoint> screen = stackalloc SKPoint[Drawn];
             Span<float> depths = stackalloc float[Drawn];
             Span<SKColor> back = stackalloc SKColor[Drawn], front = stackalloc SKColor[Drawn];
-            Span<bool> hidden = stackalloc bool[Drawn];
+            Span<SKPoint> fore = stackalloc SKPoint[Drawn];
+            Span<bool> hidden = stackalloc bool[Drawn], over = stackalloc bool[Drawn];
             int from = count * part / 16, to = count * (part + 1) / 16;
             for (int s = from; s < to; s++)
             {
@@ -1727,8 +1782,46 @@ internal sealed class FaceView : ShaderMeterView
                     before.Strand(s, ReadOnlySpan<SKPoint>.Empty, ReadOnlySpan<float>.Empty, (SKColor[]?)null, 0);
                     continue;
                 }
+                // A lock some millimetres across, so wider on the screen the nearer it is; thinning to the tip.
+                float width = Math.Clamp(0.0042f * _focal / depths[0], 0.9f, 8f) * (stray ? 0.45f : 1);
                 for (int k = 0; k < Drawn; k++)
-                    hidden[k] = Hidden(pts[k]);
+                {
+                    float skin = SkinAt(screen[k]), deep = depths[k] - Slack(k);
+                    over[k] = skin != float.MaxValue;
+                    hidden[k] = skin < deep;
+                    if (!over[k])
+                    {
+                        // Beside her, but the lock's edge may reach in over her.
+                        var a = screen[Math.Max(0, k - 1)];
+                        var b = screen[Math.Min(Drawn - 1, k + 1)];
+                        float dx = b.X - a.X, dy = b.Y - a.Y, l = MathF.Max(1e-3f, MathF.Sqrt((dx * dx) + (dy * dy)));
+                        var across = new SKPoint(-dy / l * width * 0.6f, dx / l * width * 0.6f);
+                        hidden[k] = SkinAt(screen[k] + across) < deep || SkinAt(screen[k] - across) < deep;
+                    }
+                }
+                // Where a hair lying on her goes in behind her - from her chest in under her arm - its
+                // front part ends right there, not at its next point, on the arm.
+                screen.CopyTo(fore);
+                for (int k = 0; k < Drawn; k++)
+                {
+                    if (!hidden[k])
+                        continue;
+                    bool entering = k > 0 && !hidden[k - 1] && over[k - 1], leaving = k + 1 < Drawn && !hidden[k + 1] && over[k + 1];
+                    if (entering == leaving)
+                        continue;
+                    int near = entering ? k - 1 : k + 1;
+                    float seen = 0, gone = 1;
+                    for (int cut = 0; cut < 4; cut++)
+                    {
+                        float f = (seen + gone) / 2;
+                        var at = new SKPoint(float.Lerp(screen[near].X, screen[k].X, f), float.Lerp(screen[near].Y, screen[k].Y, f));
+                        if (SkinAt(at) < float.Lerp(depths[near], depths[k], f) - Slack(k))
+                            gone = f;
+                        else
+                            seen = f;
+                    }
+                    fore[k] = new SKPoint(float.Lerp(screen[near].X, screen[k].X, seen), float.Lerp(screen[near].Y, screen[k].Y, seen));
+                }
                 for (int k = 0; k < Drawn; k++)
                 {
                     float t = (float)k / (Drawn - 1);
@@ -1763,19 +1856,22 @@ internal sealed class FaceView : ShaderMeterView
                     float fade = Math.Min(1, 0.55f + (t * 25)) * (1 - (0.5f * t * t * t * t));
                     float alpha = Math.Min(1, baseAlpha * fade * (1 + (0.4f * spec) + (0.3f * through)));
                     // Behind her where she hides it, and next to such a point: so the hair fades from
-                    // one part to the other outside her, not over her.
+                    // one part to the other outside her, not over her. Lying on her it stays in front
+                    // up to where she hides it.
                     bool far = hidden[k] || hidden[Math.Max(0, k - 1)] || hidden[Math.Min(Drawn - 1, k + 1)];
                     var colour = Rgb(tone.X, tone.Y, tone.Z, alpha);
                     back[k] = far ? colour : SKColors.Transparent;
-                    front[k] = far ? SKColors.Transparent : colour;
+                    front[k] = hidden[k] || (far && !over[k]) ? SKColors.Transparent : colour;
                 }
-                // A lock some millimetres across, so wider on the screen the nearer it is; thinning to the tip.
-                float width = Math.Clamp(0.0042f * _focal / depths[0], 0.9f, 8f) * (stray ? 0.45f : 1);
                 behind.Strand(s, screen, depths, back, width, taper: 0.75f);
-                before.Strand(s, screen, depths, front, width, taper: 0.75f);
+                before.Strand(s, fore, depths, front, width, taper: 0.75f);
             }
         });
     }
+
+    /// <summary>How much nearer than a hair's point <paramref name="k"/> her skin must be to hide it, in
+    /// metres: hair lying on her sinks in a little, most at its roots.</summary>
+    private static float Slack(int k) => 0.012f + (0.015f * Math.Max(0, 1 - (6f * k / (Drawn - 1))));
 
     /// <summary>Hair kept beside her face and off it: a point in front of her face, below her brow,
     /// moved out to the side - the side its hair grows on (side -1 her right, 1 her left), else the
@@ -2418,10 +2514,10 @@ internal sealed class FaceView : ShaderMeterView
         private void Breasts()
         {
             // Its base on her chest wall, from the middle of it: across, out and in, then up and down.
-            const float rIn = 0.062f, rOut = 0.065f, rUp = 0.09f, rDown = 0.065f;
+            const float rIn = 0.0527f, rOut = 0.0553f, rUp = 0.0765f, rDown = 0.0553f;
             // How far it stands out, and how far its tip turns back toward forward and up from the way
             // her chest faces.
-            const float height = 0.066f, forward = 0.55f, upward = 0.22f;
+            const float height = 0.0561f, forward = 0.55f, upward = 0.22f;
             // Her ribcage across: an oval falling back from her breastbone, this wide and this deep.
             const float ribWidth = 0.155f, ribDepth = 0.13f;
 
