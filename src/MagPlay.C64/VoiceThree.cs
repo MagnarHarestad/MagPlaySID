@@ -19,12 +19,42 @@ internal sealed class VoiceThree
     private readonly WaveformGenerator _wave1 = new(), _wave2 = new(), _wave3 = new();
     private readonly EnvelopeGenerator _envelope = new();
 
-    public VoiceThree()
+    public VoiceThree(ChipModel model)
     {
+        _wave1.SetChipModel(model);
+        _wave2.SetChipModel(model);
+        _wave3.SetChipModel(model);
         // As on the chip: each oscillator synced and ring modulated by the one before, voice 1 by voice 3.
         _wave1.SetSyncSource(_wave3);
         _wave2.SetSyncSource(_wave1);
         _wave3.SetSyncSource(_wave2);
+    }
+
+    /// <summary>Goes on from where <paramref name="other"/> is, one of the same chip model.</summary>
+    public void CopyFrom(VoiceThree other)
+    {
+        _wave1.CopyFrom(other._wave1);
+        _wave2.CopyFrom(other._wave2);
+        _wave3.CopyFrom(other._wave3);
+        _envelope.CopyFrom(other._envelope);
+    }
+
+    /// <summary>Goes on from where a whole chip of the same model is.</summary>
+    public void CopyFrom(SidChip chip)
+    {
+        _wave1.CopyFrom(chip.Voice(0).Wave);
+        _wave2.CopyFrom(chip.Voice(1).Wave);
+        _wave3.CopyFrom(chip.Voice(2).Wave);
+        _envelope.CopyFrom(chip.Voice(2).Envelope);
+    }
+
+    /// <summary>A whole chip taken to where these are: its oscillators, and voice 3's envelope.</summary>
+    public void CopyTo(SidChip chip)
+    {
+        chip.Voice(0).Wave.CopyFrom(_wave1);
+        chip.Voice(1).Wave.CopyFrom(_wave2);
+        chip.Voice(2).Wave.CopyFrom(_wave3);
+        chip.Voice(2).Envelope.CopyFrom(_envelope);
     }
 
     public void Write(int register, int value)

@@ -1,3 +1,4 @@
+using MagPlay.C64;
 using MagPlay.Score;
 using MagPlay.Transcribe;
 using MagSid.Playback;
@@ -42,8 +43,11 @@ internal sealed class Transcription
         Whole(RecordWhole(file, song, cancel), rows, cancel);
 
     /// <summary>The whole tune played through to its loop on a thread of its own, while the opening
-    /// is made on another: the whole needs the opening's rows only once it is played.</summary>
-    public static Task<(Recording Recording, SidSongLength.Result? Length)> RecordWhole(SidFile file, int song, CancellationToken cancel)
+    /// is made on another: the whole needs the opening's rows only once it is played. <paramref name="listed"/>
+    /// is the length HVSC lists for a song that has none to be measured; <paramref name="places"/> keeps where
+    /// the C64 is on the way.</summary>
+    public static Task<(Recording Recording, SidSongLength.Result? Length)> RecordWhole(SidFile file, int song, CancellationToken cancel, TimeSpan? listed = null,
+                                                                                                C64Places? places = null)
     {
         var done = new TaskCompletionSource<(Recording, SidSongLength.Result?)>(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
@@ -53,7 +57,7 @@ internal sealed class Transcription
             {
                 // Given up as soon as the tune is left: measuring can play up to twenty minutes of it,
                 // and a playlist skipped through left one running for each tune passed over.
-                done.SetResult(Recording.RecordWhole(file, song, cancel: cancel));
+                done.SetResult(Recording.RecordWhole(file, song, cancel: cancel, listed: listed?.TotalSeconds, places: places));
             }
             catch (Exception ex)
             {

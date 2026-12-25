@@ -27,6 +27,17 @@ internal sealed class Quiet
 
     private long _volumeChanged;
 
+    /// <summary>What was last written to each register.</summary>
+    public ReadOnlySpan<byte> Registers => _registers;
+
+    public void CopyFrom(Quiet other)
+    {
+        other._registers.CopyTo(_registers, 0);
+        other._gate.CopyTo(_gate, 0);
+        other._edge.CopyTo(_edge, 0);
+        _volumeChanged = other._volumeChanged;
+    }
+
     public void Write(long cycle, int register, int value)
     {
         if (register > 0x18)

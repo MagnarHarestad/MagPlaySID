@@ -21,6 +21,9 @@ namespace MagPlay.Transcribe;
 /// its sustain fades from pass to pass - and the shortest that comes out is the song's length,
 /// unless its loop starts no note at all, which is a song that has ended, timed by its writes.
 ///
+/// Under a slow sweep of the filter the notes may repeat several times before the sweep comes round, and
+/// the song is as long as the sweep - see <see cref="WithSweep"/>.
+///
 /// Last, looser still, the notes are compared pass for pass, voice by voice, allowing each a call or
 /// two either way and a drum of noise played at random - see <see cref="Loose"/> - from the loop back
 /// as far as they hold, which finds where a song begins that a strict level sees only from its
@@ -73,8 +76,9 @@ public static class SongPeriods
             int shortest = (int)(ShortestUnproven * rate);
             foreach (var level in new[] { writes, tones, struck })
                 if (Free(level, shortest) is { } free && Starts(struck, free))
-                    return Result(free, rate);
-            return null;
+                    return Result(level == writes ? free : WithSweep(recording, free), rate);
+            return recording.Streamed is null ? null
+                : HeardAgain(recording, shortest) is { } again && Starts(struck, again) ? Result(WithSweep(recording, again), rate) : null;
         }
 
         if (memory.TotalFrames > calls || memory.LoopFrames <= 0)
@@ -109,7 +113,149 @@ public static class SongPeriods
             LastNotesEnd(recording, rate) is { } ended &&
             ended < (best is { } bn ? bn.Start + bn.Period : memory.TotalFrames))
             return new SidSongLength.Result(ended, ended, rate, EndsQuiet: true);
-        return best is { } shortestLoop ? Result(shortestLoop, rate) : memory;
+        return best is { } shortestLoop ? Result(WithSweep(recording, shortestLoop, memory), rate) : memory;
+    }
+
+    /// <summary>One call in so many may differ from a period before, in a tune with streamed voices.</summary>
+    private const int FewMissed = 200;
+
+    /// <summary>The shortest period, of <paramref name="shortest"/> calls or more, that a tune with streamed
+    /// voices is heard to repeat with from its first half on, twice over: each voice's gate and pitch as a period
+    /// before, or as in the call next to it, as the stream runs in its own time beside the calls - but for the
+    /// few, one in <see cref="FewMissed"/>, where that made a short note longer or shorter.</summary>
+    internal static (int Start, int Period)? HeardAgain(Recording recording, int shortest)
+    {
+        int n = recording.CallWrites.Count, voices = 3 * recording.Chips;
+        var registers = Registers(recording);
+        var heard = new int[voices][];
+        for (int v = 0; v < voices; v++)
+            heard[v] = new int[n];
+        for (int c = 0; c < n; c++)
+        {
+            foreach (var w in recording.CallWrites[c])
+                if (w.Register < 0x60)
+                    registers[w.Register] = w.Value;
+            for (int v = 0; v < voices; v++)
+            {
+                int b = Base(v), control = registers[b + 4];
+                // The waveform a stream was at as the call ended says nothing.
+                heard[v][c] = ((recording.Streamed!.Has(b + 4) ? control & 0x01 : control) << 16) | (PitchHeard(control) ? registers[b] | (registers[b + 1] << 8) : 0);
+            }
+        }
+
+        for (int period = Math.Max(1, shortest); period <= n / 2; period++)
+        {
+            bool Same(int c)
+            {
+                for (int v = 0; v < voices; v++)
+                {
+                    int now = heard[v][c], at = c - period;
+                    if (now != heard[v][at] && now != heard[v][at + 1] && (at == 0 || now != heard[v][at - 1]))
+                        return false;
+                }
+                return true;
+            }
+            int missed = 0, from = n;
+            for (int c = n - 2; c >= period; c--)
+            {
+                if (Same(c))
+                {
+                    if (missed * FewMissed <= n - c)
+                        from = c;
+                }
+                else if (++missed * FewMissed > n - c + 10 * FewMissed)
+                    break;
+            }
+            int start = from - period;
+            if (n - start >= 2 * period && start <= n / 2)
+                return (start, period);
+        }
+        return null;
+    }
+
+    /// <summary>How far apart, of 256, the filter's cutoff is heard to be somewhere else in its sweep; and
+    /// the share of a loop's calls that has to be so for the sweep not to have come round with the notes,
+    /// or at most may be for it to have.</summary>
+    private const int CutoffApart = 24;
+    private const double SweepElsewhere = 0.4, SweepRound = 0.05;
+
+    /// <summary>The most passes of the notes a sweep of the filter is waited for.</summary>
+    private const int MostSweepPasses = 8;
+
+    /// <summary>
+    /// <paramref name="loop"/> - or as many of it as it takes a slow sweep of the filter to come round, when
+    /// the notes repeat under one: Comaland's tune 5 plays the same ten seconds four times while its
+    /// filter opens and closes once, and is forty seconds long to a listener. Not for a sweep that
+    /// repeats sooner than the notes do, a wobble running apart from them; nor for one that is never
+    /// found to come round with them. Of a loop the memory proves, only passes that divide it.
+    /// </summary>
+    internal static (int Start, int Period) WithSweep(Recording recording, (int Start, int Period) loop, SidSongLength.Result? memory = null)
+    {
+        for (int chip = 0; chip < recording.Chips; chip++)
+        {
+            var cutoff = HeardCutoff(recording, chip);
+            int from = memory?.LoopStartFrame ?? loop.Start, to = Math.Min(cutoff.Length, memory?.TotalFrames ?? cutoff.Length);
+            int whole = to - from;
+
+            // The share of the calls whose cutoff is somewhere else a period on - round the loop, when
+            // the memory proves that it goes on so.
+            double Elsewhere(int period)
+            {
+                int last = memory is null ? to - period : to, step = Math.Max(1, (last - from) / 2000), counted = 0, apart = 0;
+                for (int c = from; c < last; c += step)
+                {
+                    int a = cutoff[c], b = cutoff[c + period < to ? c + period : c + period - whole];
+                    if (a < 0 || b < 0)
+                        continue;
+                    counted++;
+                    if (Math.Abs(a - b) > CutoffApart)
+                        apart++;
+                }
+                return counted < 0.5 * (last - from) / step ? 0 : apart / (double)counted;
+            }
+
+            if (loop.Period >= whole || Elsewhere(loop.Period) < SweepElsewhere)
+                continue;
+            // Gone somewhere else and come back within the notes' own period.
+            bool left = false, wobbles = false;
+            for (int period = 1; period < loop.Period && !wobbles; period++)
+            {
+                double elsewhere = Elsewhere(period);
+                left |= elsewhere >= SweepElsewhere;
+                wobbles = left && elsewhere <= SweepRound;
+            }
+            if (wobbles)
+                continue;
+            for (int passes = 2; passes <= MostSweepPasses; passes++)
+            {
+                int period = passes * loop.Period;
+                if (memory is null ? 2L * period > whole : period > whole || whole % period != 0)
+                    continue;
+                if (Elsewhere(period) > SweepRound)
+                    continue;
+                loop = (loop.Start, period);
+                break;
+            }
+        }
+        return loop;
+    }
+
+    /// <summary>The upper eight bits of a chip's filter cutoff after each call, or -1 while no voice is
+    /// heard through the filter.</summary>
+    private static int[] HeardCutoff(Recording recording, int chip)
+    {
+        var registers = Registers(recording);
+        var cutoff = new int[recording.CallWrites.Count];
+        int b = chip * 0x20;
+        for (int c = 0; c < cutoff.Length; c++)
+        {
+            foreach (var w in recording.CallWrites[c])
+                if (w.Register < 0x60)
+                    registers[w.Register] = w.Value;
+            bool heard = (registers[b + 0x17] & 0x07) != 0 && (registers[b + 0x18] & 0x70) != 0;
+            cutoff[c] = heard ? registers[b + 0x16] : -1;
+        }
+        return cutoff;
     }
 
     /// <summary><paramref name="loop"/> with every voice heard in it: a voice silent for a whole pass or

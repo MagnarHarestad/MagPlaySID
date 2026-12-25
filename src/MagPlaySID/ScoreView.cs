@@ -573,6 +573,18 @@ internal sealed class ScoreView : Control, ICustomHitTest
 
     // ------------------------------------------------------------------ the instrument and programs
 
+    /// <summary>The most rows a wave or pulse program is given, and the fewest; the height left over is the
+    /// filter's curve's.</summary>
+    private const int MostSteps = 8, FewestSteps = 3;
+
+    /// <summary>The rows of text of the filter's part, and the fewest its curve is as high as.</summary>
+    private const int FilterRows = 4, CurveRows = 4;
+
+    /// <summary>
+    /// The instrument of the voice chosen: its envelope, and what its wave, its pulse and the filter are set to and
+    /// going through. Each part has its own place, and as many rows whatever is in it - so what is
+    /// looked at stays where it is, from one instrument to the next.
+    /// </summary>
     private void DrawPanel(DrawingContext context, MagPlay.Score.Score score, ScoreTimeline timeline, double left, double height)
     {
         int call = Math.Max(0, (int)Math.Floor(_call));
@@ -582,50 +594,161 @@ internal sealed class ScoreView : Control, ICustomHitTest
         var position = timeline.PositionOf(_selected, call);
         var colour = SidPlayerPalette.VoiceColour(_selected % 3);
         var dim = SidPlayerPalette.Subtitle;
-        double y = 5 * _scale;
+        double top = 5 * _scale, gap = 8 * _scale;
 
-        void Line(string text, Color ink, bool bold = false)
+        var instrument = score.InstrumentNumber(position.Instrument);
+        if (instrument is null)
         {
-            Text(context, text, left, y, ink, bold);
-            y += RowHeight;
-        }
-
-        if (score.InstrumentNumber(position.Instrument) is not { } instrument)
-        {
-            Line(Name(_selected), colour, bold: true);
-            Line("No instrument yet", dim);
+            Text(context, Name(_selected), left, top, colour, bold: true);
+            Text(context, "No instrument yet", left, top + RowHeight, dim);
         }
         else
         {
-            Line($"INSTRUMENT {instrument.Number:X2}", colour, bold: true);
-            y += 4;
-            Line($"AD {instrument.AttackDecay:X2}  SR {instrument.SustainRelease:X2}" +
-                 (instrument.FirstControl is { } first ? $"  first {first:X2}" : ""), SidPlayerPalette.Control);
-            Line(instrument.HardRestart switch
+            Text(context, $"INSTRUMENT {instrument.Number:X2}", left, top, colour, bold: true);
+            Text(context, $"AD {instrument.AttackDecay:X2}  SR {instrument.SustainRelease:X2}" +
+                 (instrument.FirstControl is { } first ? $"  first {first:X2}" : ""), left, top + RowHeight, SidPlayerPalette.Control);
+            Text(context, instrument.HardRestart switch
             {
                 HardRestartKind.Envelope when instrument.GateTimer > 0 => $"hard restart {instrument.HardRestartEnvelope:X4}, {instrument.GateTimer} before",
                 HardRestartKind.GateOff when instrument.GateTimer > 0 => $"gate off {instrument.GateTimer} before",
                 _ => "no hard restart",
-            }, dim);
-
-            double programs = height - y - 7 * RowHeight;
-            int lines = Math.Max(3, (int)(programs / RowHeight / 2) - 1);
-            y += 6;
-            Line("WAVE", colour, bold: true);
-            Program(context, score.WaveTable, instrument.WaveProgram, position.WaveStep, left, ref y, lines);
-            y += 6;
-            Line("PULSE", colour, bold: true);
-            int pulse = instrument.PulseProgram >= 0 ? instrument.PulseProgram : Start(score.PulseTable, position.PulseStep);
-            Program(context, score.PulseTable, pulse, position.PulseStep, left, ref y, lines);
+            }, left, top + 2 * RowHeight, dim);
         }
 
-        y = Math.Max(y + 6, height - 6 * RowHeight);
+        // The places, by the view's height alone.
+        double wave = top + 3 * RowHeight + gap;
+        int free = (int)((height - wave - 2 * gap) / RowHeight);
+        int steps = Math.Clamp((free - 2 - FilterRows - CurveRows) / 2, FewestSteps, MostSteps);
+        double pulse = wave + (1 + steps) * RowHeight + gap, filter = pulse + (1 + steps) * RowHeight + gap;
+
+        var (width, control) = timeline.SoundAt(_selected, call);
+        Text(context, "WAVE", left, wave, colour, bold: true);
+        Lamp(context, "TRI", 6, left, wave, (control & 0x10) != 0, colour);
+        Lamp(context, "SAW", 10, left, wave, (control & 0x20) != 0, colour);
+        Lamp(context, "PULSE", 14, left, wave, (control & 0x40) != 0, colour);
+        Lamp(context, "NOISE", 20, left, wave, (control & 0x80) != 0, colour);
+        Program(context, score.WaveTable, instrument?.WaveProgram ?? -1, position.WaveStep, left, wave + RowHeight, steps);
+
+        // The width as a share of the period, as a pulse is thought of: 800 is half.
+        Text(context, "PULSE", left, pulse, colour, bold: true);
+        bool pulsed = (control & 0x40) != 0;
+        var ink = pulsed ? SidPlayerPalette.Title : dim;
+        Text(context, width.ToString("X3"), left + 6 * _charWidth, pulse, ink, bold: pulsed);
+        Text(context, $"{width * 100 / 4096,2}%", left + 10 * _charWidth, pulse, ink);
+        Bar(context, left + 14 * _charWidth, pulse, 15 * _charWidth, width / 4095.0, pulsed ? colour : dim);
+        int program = instrument is { PulseProgram: >= 0 } own ? own.PulseProgram : Start(score.PulseTable, position.PulseStep);
+        Program(context, score.PulseTable, program, position.PulseStep, left, pulse + RowHeight, steps);
+
+        DrawFilter(context, score, timeline, call, left, filter, height - gap);
+    }
+
+    /// <summary>The most calls from one move of the cutoff to the next in a sweep.</summary>
+    private const int SlowestSweep = 16;
+
+    /// <summary>The seconds of the cutoff's curve before now, and after.</summary>
+    private const double CurveBefore = 3, CurveAfter = 1.5;
+
+    /// <summary>
+    /// The filter, from <paramref name="y"/> down to <paramref name="bottom"/>: the types it is set to and the
+    /// voices that go through it, lit; its resonance, 0 to F; its cutoff, 000 to 7FF, and how much that moves a call;
+    /// and the cutoff's curve - what has been heard of it, now, and what is to come - by the square root, as
+    /// most tunes keep to the lower part of its range.
+    /// </summary>
+    private void DrawFilter(DrawingContext context, MagPlay.Score.Score score, ScoreTimeline timeline, int call, double left, double y, double bottom)
+    {
         int chip = Math.Min(_selected / 3, score.Chips - 1);
-        Line(score.Chips > 1 ? $"FILTER, SID{chip + 1}" : "FILTER", SidPlayerPalette.Title, bold: true);
-        int filterStep = timeline.FilterStepAt(call, chip);
-        int filterProgram = score.FilterPrograms[chip];
-        Program(context, score.FilterTable, filterProgram >= 0 ? filterProgram : Start(score.FilterTable, filterStep),
-                filterStep, left, ref y, 4);
+        var (cutoff, control, mode) = timeline.FilterAt(call, chip);
+        var colour = SidPlayerPalette.Digi;
+        var dim = SidPlayerPalette.Subtitle;
+        bool used = (control & 0x0F) != 0;
+
+        Text(context, score.Chips > 1 ? $"FILTER{chip + 1}" : "FILTER", left, y, colour, bold: true);
+        Lamp(context, "LOW", 10, left, y, (mode & 0x10) != 0, colour);
+        Lamp(context, "BAND", 14, left, y, (mode & 0x20) != 0, colour);
+        Lamp(context, "HIGH", 19, left, y, (mode & 0x40) != 0, colour);
+        // Voice 3 taken out of the sound, but for what of it goes through the filter.
+        if ((mode & 0x80) != 0)
+            Lamp(context, "3 OFF", 24, left, y, true, dim);
+        y += RowHeight;
+
+        Text(context, "voices", left, y, dim);
+        for (int voice = 0; voice < 3; voice++)
+            Lamp(context, $"{voice + 1}", 10 + 3 * voice, left, y, (control & (1 << voice)) != 0, SidPlayerPalette.VoiceColour(voice));
+        Lamp(context, "EXT", 19, left, y, (control & 0x08) != 0, dim);
+        y += RowHeight;
+
+        int resonance = control >> 4;
+        Text(context, "resonance", left, y, dim);
+        Text(context, resonance.ToString("X"), left + 10 * _charWidth, y, used ? SidPlayerPalette.Title : dim, bold: used);
+        Bar(context, left + 14 * _charWidth, y, 15 * _charWidth, resonance / 15.0, used ? colour : dim);
+        y += RowHeight;
+
+        // How it last moved, and how many calls after it had moved before: a slow sweep moves every few.
+        int Moved(int from)
+        {
+            int at = from;
+            while (at > 0 && from - at < SlowestSweep && timeline.FilterAt(at, chip).Cutoff == timeline.FilterAt(at - 1, chip).Cutoff)
+                at--;
+            return at > 0 && from - at < SlowestSweep ? at : -1;
+        }
+        int movedAt = Moved(call), movedBefore = movedAt > 0 ? Moved(movedAt - 1) : -1;
+        int moved = movedAt < 0 ? 0 : timeline.FilterAt(movedAt, chip).Cutoff - timeline.FilterAt(movedAt - 1, chip).Cutoff;
+        int every = movedBefore < 0 ? 1 : movedAt - movedBefore;
+        // One call's leap, once that call is over, is no sweep.
+        if (movedAt < call && call - movedAt >= every)
+            moved = 0;
+        Text(context, "cutoff", left, y, dim);
+        Text(context, cutoff.ToString("X3"), left + 10 * _charWidth, y, used ? SidPlayerPalette.Title : dim, bold: used);
+        Text(context, moved == 0 ? "steady" : every == 1 ? $"{Add(moved)} a call" : $"{Add(moved)} in {every} calls", left + 14 * _charWidth, y, used && moved != 0 ? SidPlayerPalette.Control : dim);
+        y += RowHeight + 3 * _scale;
+
+        double tall = bottom - y;
+        if (tall < RowHeight)
+            return;
+        double wide = PanelWidth - _charWidth;
+        context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.Background), new Rect(left, y, wide, tall));
+        double rate = timeline.Calls > 1 ? (timeline.Calls - 1) / Math.Max(1e-9, (timeline.CycleOf(timeline.Calls - 1) - timeline.CycleOf(0)) / Machines.ClockHz(score.Machine)) : 50;
+        double callsWide = (CurveBefore + CurveAfter) * rate, now = wide * CurveBefore / (CurveBefore + CurveAfter);
+        double step = Math.Max(1, 2 * _scale);
+        double Top(int value) => y + (tall - step) * (1 - Math.Sqrt(value / 2047.0));
+        double last = double.NaN;
+        for (double x = 0; x < wide; x += step)
+        {
+            int at = (int)Math.Round(call + (x - now) * callsWide / wide);
+            if (at < 0 || at >= timeline.Calls)
+                continue;
+            var then = timeline.FilterAt(at, chip);
+            bool heard = (then.Control & 0x0F) != 0 && (then.Mode & 0x70) != 0;
+            double top = Top(then.Cutoff);
+            // Up or down to it from the one before, so a leap is a line as well.
+            double from = double.IsNaN(last) ? top : Math.Min(top, last), to = double.IsNaN(last) ? top : Math.Max(top, last);
+            last = top;
+            var shade = heard ? colour : dim;
+            // What is to come fainter than what has been.
+            int solid = x <= now ? 1 : 2;
+            context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(shade, (heard ? 60 : 25) / solid)), new Rect(left + x, top, step, y + tall - top));
+            context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(shade, (heard ? 255 : 90) / solid)), new Rect(left + x, from, step, to - from + step));
+        }
+        context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(SidPlayerPalette.Title, 150)), new Rect(left + now, y, 1, tall));
+    }
+
+    /// <summary>A word that is lit when what it names is on: <paramref name="column"/> characters from
+    /// <paramref name="left"/>, always there, so what is on is seen by its place.</summary>
+    private void Lamp(DrawingContext context, string word, int column, double left, double y, bool on, Color colour)
+    {
+        double x = left + column * _charWidth;
+        if (on)
+            context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(colour, 90)),
+                                  new Rect(x - 2 * _scale, y, word.Length * _charWidth + 4 * _scale, RowHeight - 2 * _scale), (float)(3 * _scale));
+        Text(context, word, x, y, on ? SidPlayerPalette.Title : SidPlayerPalette.WithAlpha(SidPlayerPalette.Subtitle, 110), bold: on);
+    }
+
+    /// <summary>A value as a bar, <paramref name="share"/> of it full, in a row's middle.</summary>
+    private void Bar(DrawingContext context, double x, double y, double wide, double share, Color colour)
+    {
+        var place = new Rect(x, y + 5 * _scale, wide, 6 * _scale);
+        context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.PanelBorder), place);
+        context.FillRectangle(SidPlayerPalette.Brush(colour), place.WithWidth(wide * Math.Clamp(share, 0, 1)));
     }
 
     /// <summary>Where the program a step is in starts: the step after the end before it.</summary>
@@ -639,14 +762,13 @@ internal sealed class ScoreView : Control, ICustomHitTest
         return start;
     }
 
-    /// <summary>A program's steps, from <paramref name="start"/> to its end - a window of them
-    /// around the one sounding when there are more than <paramref name="lines"/>.</summary>
-    private void Program(DrawingContext context, List<TableStep> table, int start, int sounding, double left, ref double y, int lines)
+    /// <summary>A program's steps, from <paramref name="start"/> to its end - of one longer than <paramref
+    /// name="lines"/>, the page of them the one sounding is on, so the rows stand still while it goes down them.</summary>
+    private void Program(DrawingContext context, List<TableStep> table, int start, int sounding, double left, double y, int lines)
     {
         if (start < 0 || start >= table.Count)
         {
-            Text(context, "  none", left, y, SidPlayerPalette.Subtitle);
-            y += RowHeight;
+            Text(context, "none", left, y, SidPlayerPalette.Subtitle);
             return;
         }
 
@@ -654,8 +776,8 @@ internal sealed class ScoreView : Control, ICustomHitTest
         while (end < table.Count - 1 && table[end] is not JumpStep)
             end++;
         int from = start;
-        if (end - start + 1 > lines && sounding >= start && sounding <= end)
-            from = Math.Clamp(sounding - lines / 3, start, end - lines + 1);
+        if (sounding >= start && sounding <= end)
+            from += (sounding - start) / lines * lines;
 
         for (int step = from; step <= end && step < from + lines; step++)
         {
@@ -663,28 +785,50 @@ internal sealed class ScoreView : Control, ICustomHitTest
             if (lit)
                 context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(SidPlayerPalette.VoiceColour(_selected % 3), 60)),
                                       new Rect(left - 3, y - 1, PanelWidth - 4, RowHeight));
-            Text(context, $"{step - start:X2} {Describe(table[step])}", left, y,
+            Text(context, $"{step - start:X2} {Describe(table[step], start)}", left, y,
                  lit ? SidPlayerPalette.Title : SidPlayerPalette.Control, bold: lit);
             y += RowHeight;
         }
     }
 
-    private static string Describe(TableStep step) => step switch
+    /// <summary>A step in columns: what it sets, what it does to it, and for how many calls. A loop goes to a
+    /// step as the program from <paramref name="start"/> numbers them.</summary>
+    private static string Describe(TableStep step, int start) => step switch
     {
-        WaveStep w => $"{(w.Control is { } c ? c.ToString("X2") : "..")} {Pitch(w.Pitch)}{Calls(w.Calls)}",
-        PulseStep p => $"{(p.Width is { } width ? $"={width:X3}" : p.Add == 0 ? "hold" : "    ")} {Add(p.Add)}{Calls(p.Calls)}",
-        FilterStep f => $"{(f.Cutoff is { } cut ? $"={cut:X3}" : "    ")} {Add(f.Add)}" +
-                        $"{(f.Control is { } fc ? $" res {fc:X2}" : "")}{(f.Mode is { } m ? $" mode {m >> 4:X}" : "")}{Calls(f.Calls)}",
+        WaveStep w => $"{(w.Control is { } c ? $"{c:X2} {Waveform(c)}" : ".."),-13} {Pitch(w.Pitch),-6} {Calls(w.Calls)}",
+        PulseStep p => $"{(p.Width is { } width ? $"={width:X3}" : ""),-4} {(p.Add != 0 ? $"{Add(p.Add)} a call" : p.Width is null ? "hold" : ""),-15} {Calls(p.Calls)}",
+        EffectStep { Effect: SetAttackDecay e } => $"AD {e.Value:X2}",
+        EffectStep { Effect: SetSustainRelease e } => $"SR {e.Value:X2}",
         EffectStep e => e.Effect.Label,
         JumpStep { To: < 0 } => "end",
-        JumpStep j => $"loop to {j.To:X2}",
-        RawStep r => $"raw, {r.Writes.Count} writes{Calls(r.Calls)}",
+        JumpStep j => $"loop to {j.To - start:X2}",
+        RawStep r => $"{$"raw, {r.Writes.Count} writes",-20} {Calls(r.Calls)}",
         _ => "",
     };
 
+    /// <summary>What a control register's value sounds as, in the ten characters there are for it.</summary>
+    private static string Waveform(int control)
+    {
+        string waves = (control >> 4) switch
+        {
+            0 => "none",
+            1 => "tri",
+            2 => "saw",
+            4 => "pulse",
+            8 => "noise",
+            3 => "tri+saw",
+            5 => "tri+pul",
+            6 => "saw+pul",
+            7 => "t+s+p",
+            _ => "noise+",
+        };
+        string how = (control & 0x08) != 0 ? "test" : (control & 0x04) != 0 ? "ring" : (control & 0x02) != 0 ? "sync" : "";
+        return how.Length == 0 ? waves : waves.Length > 5 ? $"{waves} {how[0]}" : $"{waves} {how}";
+    }
+
     private static string Pitch(Pitch? pitch) => pitch switch
     {
-        null => "   ",
+        null => "",
         { Kind: PitchKind.Relative, Value: var semitones } => semitones >= 0 ? $"+{semitones}" : $"{semitones}",
         { Kind: PitchKind.Absolute, Value: var note } => NoteTables.Name(note),
         { Kind: PitchKind.Offset, Value: var offset } => offset >= 0 ? $"f+{offset:X}" : $"f-{-offset:X}",
@@ -696,8 +840,8 @@ internal sealed class ScoreView : Control, ICustomHitTest
     private static string Calls(int calls) => calls switch
     {
         1 => "",
-        >= int.MaxValue / 4 => "  on",
-        _ => $"  x{calls}",
+        >= int.MaxValue / 4 => "on",
+        _ => $"x{calls}",
     };
 
     // ------------------------------------------------------------------ text

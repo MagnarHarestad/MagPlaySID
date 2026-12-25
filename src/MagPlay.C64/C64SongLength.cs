@@ -41,8 +41,11 @@ public static class C64SongLength
     /// <summary>The length of <paramref name="tune"/>, run from where it is until it loops or
     /// <paramref name="maxSeconds"/> have played - recording as it was loaded to, so a tune can be
     /// measured and recorded in one run. It is left where the loop was found. Given up, with an
-    /// OperationCanceledException, when <paramref name="cancel"/> is: the tune is no longer wanted.</summary>
-    public static SidSongLength.Result? Measure(SidTune tune, double maxSeconds = MaxSeconds, CancellationToken cancel = default)
+    /// OperationCanceledException, when <paramref name="cancel"/> is: the tune is no longer wanted; and left,
+    /// with none found, once <paramref name="enough"/>, asked between the slices, says that its length is known
+    /// some other way.</summary>
+    public static SidSongLength.Result? Measure(SidTune tune, double maxSeconds = MaxSeconds, CancellationToken cancel = default,
+                                                Func<bool>? enough = null)
     {
         if (tune.File.IsBasic)
             return MeasureBasic(tune, maxSeconds, cancel);
@@ -105,7 +108,7 @@ public static class C64SongLength
             long noCalls = (long)(NoCalls * clock);
             while (found is null && computer.Cycle < end)
             {
-                if (computer.Calls.Count == 0 && computer.Cycle >= noCalls)
+                if (computer.Calls.Count == 0 && computer.Cycle >= noCalls || enough?.Invoke() == true)
                     return null;
                 cancel.ThrowIfCancellationRequested();
                 if (!tune.RunUnlessHalted(Slice))

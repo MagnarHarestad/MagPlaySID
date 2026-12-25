@@ -231,6 +231,13 @@ internal sealed class PlayerWindow : Window
     /// <summary>The song's length as measured, before any the user set or HVSC lists.</summary>
     private SidSongLength.Result? _measured;
 
+    /// <summary>What the song's length is likely to be while it is being measured - see
+    /// <see cref="SongLengths.Likely"/> - for the time bar to be there at once; the song does not end by it.</summary>
+    private SidSongLength.Result? _likelyLength;
+
+    /// <summary>The length the time bar shows and is jumped along: the song's, or until it is known the likely one.</summary>
+    private SidSongLength.Result? BarLength => _length ?? _likelyLength;
+
     /// <summary>Measuring the song is over, and its length chosen from what is known.</summary>
     private bool _lengthsChosen;
     private bool _playCounted;
@@ -2961,7 +2968,7 @@ internal sealed class PlayerWindow : Window
         _audioView.Reset();
         int frames = _recordingLength is { } length ? (int)Math.Round(length.TotalSeconds * 50) : 0;
         _measured = frames > 0 ? new SidSongLength.Result(frames, frames, EndsQuiet: true) : null;
-        _length = null;
+        _length = _likelyLength = null;
         _lengthUnknown = frames == 0;
         _lengthsChosen = true;
         _retroStatus.Text = "Listening for its notes...";
@@ -3094,7 +3101,7 @@ internal sealed class PlayerWindow : Window
         int positions = module.Order.Count(p => p < module.PatternCount);
         _retroStatus.Text = $"The module's own patterns, as {module.TrackerName} plays them - {positions} position{(positions == 1 ? "" : "s")} in its song";
         _measured = null;
-        _length = null;
+        _length = _likelyLength = null;
         _lengthUnknown = _lengthsChosen = false;
 
         // Its length, found by playing it through with no sound, off the window's thread: a song of
@@ -3128,12 +3135,19 @@ internal sealed class PlayerWindow : Window
         _exportNotes.IsEnabled = false;
         _exportSound.IsEnabled = false;
         ShowSoundFormats(null);
-        _length = _measured = null;
+        _length = _measured = _likelyLength = null;
         _lengthUnknown = _lengthsChosen = false;
         _view.SetScore(null, null);
         _speed = null;
         _retroStatus.Text = "Transcribing...";
         var file = _file!;
+        var (hvscKey, tuneKey) = (_hvscKey, _tuneKey);
+        var places = _places = new C64Places();
+        if (hvscKey is not null && _path is { } path && SongLengths.User(hvscKey, path, song) is { } set)
+            _likelyLength = Given(set);
+        else if (TuneHistory.Of(tuneKey) is { } played && played.Lengths.TryGetValue(song, out double before))
+            _likelyLength = Given(TimeSpan.FromSeconds(before));
+        bool known = _likelyLength is not null;
 
         void Show(Action shown) => Dispatcher.UIThread.Post(() =>
         {
@@ -3147,8 +3161,11 @@ internal sealed class PlayerWindow : Window
             try
             {
                 // The whole tune played through at once, on a core of its own, while the opening is made.
-                var recorded = Transcription.RecordWhole(file, song, cancel.Token);
+                var listed = hvscKey is null ? null : SongLengths.Hvsc(hvscKey, song);
+                var recorded = Transcription.RecordWhole(file, song, cancel.Token, listed, places);
                 recorded.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted);
+                if (!known && hvscKey is not null && SongLengths.Likely(hvscKey, tuneKey, song) is { } likely)
+                    Show(() => _likelyLength = Given(likely));
                 var opening = Transcription.Opening(file, song, OpeningSeconds, cancel.Token);
                 Show(() =>
                 {
@@ -3240,17 +3257,21 @@ internal sealed class PlayerWindow : Window
         _details.Text = DescribeFile();
     }
 
+    /// <summary>A length given, not measured: with nothing said of where the song comes round to.</summary>
+    private static SidSongLength.Result Given(TimeSpan length)
+    {
+        int frames = (int)Math.Round(length.TotalSeconds * 50);
+        return new SidSongLength.Result(frames, frames);
+    }
+
     /// <summary>The song's length: the user's own, then the one measured, then a v5 file's own, then HVSC's for a song the
     /// app cannot measure - kept for the playlist, and said in the status where it was not measured.</summary>
     private void ChooseLength()
     {
         if (!_lengthsChosen || _path is not { } path || _hvscKey is not { } hvsc)
             return;
-        static SidSongLength.Result Given(TimeSpan length)
-        {
-            int frames = (int)Math.Round(length.TotalSeconds * 50);
-            return new SidSongLength.Result(frames, frames);
-        }
+        // Measured or not, there is nothing more to wait for: no length likely any longer.
+        _likelyLength = null;
         string? from = null;
         _lengthSet = SongLengths.User(hvsc, path, _song) is not null;
         if (SongLengths.User(hvsc, path, _song) is { } own)
@@ -3558,10 +3579,10 @@ internal sealed class PlayerWindow : Window
             TuneHistory.Played(tuneKey);
         }
         // Drawn again only when a second shown, or a pixel of the line, changes.
-        _timeBar.Show(position, _length?.Total);
+        _timeBar.Show(position, BarLength?.Total);
         _timeBar.CanJump = CanJump;
         if (_songPills.Children.ElementAtOrDefault(_song - 1) is SongPill playing)
-            playing.Progress = _length is { Total.TotalSeconds: > 0 } measured ? position / measured.Total : 0;
+            playing.Progress = BarLength is { Total.TotalSeconds: > 0 } measured ? position / measured.Total : 0;
         // Last of all the notes: with too little time for everything, they are moved on less often.
         if (!_shortage.Notes)
         {
@@ -3952,11 +3973,14 @@ internal sealed class PlayerWindow : Window
     }
 
     /// <summary>Whether a click on the time bar can jump: a recording as soon as its length is known;
-    /// a module once its length is; a .sid once its length is and all of it is transcribed - the
-    /// rows are read by the C64's cycle, so then they go with it.</summary>
+    /// a module once its length is; a .sid at once when its length is likely known - the rows come to
+    /// where it is once all of it is transcribed.</summary>
     private bool CanJump =>
-        _engine is not null && _length is { Total.TotalSeconds: > 0 } && _jump is null
-        && (_recording is not null || _module is not null || (_file is not null && _wholeTranscribed));
+        _engine is not null && BarLength is { Total.TotalSeconds: > 0 } && _jump is null
+        && (_recording is not null || _module is not null || _file is not null);
+
+    /// <summary>Places in the .sid playing, kept while it is played through for its notes, that a jump goes on from.</summary>
+    private C64Places? _places;
 
     /// <summary>The jump on its way, to cancel when another is asked for or the tune changes.</summary>
     private CancellationTokenSource? _jump;
@@ -3966,7 +3990,7 @@ internal sealed class PlayerWindow : Window
     /// recording's reader moved - then swapped in for the one playing, paused if it was.</summary>
     private async void JumpTo(double share)
     {
-        if (!CanJump || _length is not { } length)
+        if (!CanJump || BarLength is not { } length)
             return;
         var target = TimeSpan.FromSeconds(length.Total.TotalSeconds * Math.Clamp(share, 0, 0.999));
         long sample = (long)(target.TotalSeconds * C64PlaybackEngine.SampleRate);
@@ -3983,6 +4007,7 @@ internal sealed class PlayerWindow : Window
         double stereo = _stereo.Value;
         var cancel = new CancellationTokenSource();
         _jump = cancel;
+        var places = _places;
         _timeBar.Jumping = share;
         ITunePlayback? ready = null;
         try
@@ -3998,7 +4023,7 @@ internal sealed class PlayerWindow : Window
                     return moduleTune;
                 }
                 var engine = new C64PlaybackEngine(file!, song, chip);
-                engine.SkipTo(sample, cancel.Token);
+                engine.SkipTo(sample, cancel.Token, places);
                 return new C64Tune(engine, chip);
             }, cancel.Token);
         }

@@ -17,6 +17,20 @@ public sealed class Vic(int cyclesPerLine, int lines)
     private int _flags;
     private int _mask;
 
+    /// <summary>Goes on from where <paramref name="other"/> is, the VIC of the same machine.</summary>
+    public void CopyFrom(Vic other)
+    {
+        other._registers.CopyTo(_registers, 0);
+        (_cycle, _compare, _flags, _mask, InterruptSince) = (other._cycle, other._compare, other._flags, other._mask, other.InterruptSince);
+        (_display, _displayBefore, _displayChanged) = (other._display, other._displayBefore, other._displayChanged);
+        StealsCycles = other.StealsCycles;
+        (_line, _lineStart, _lineBad, _lineFor, _written) = (other._line, other._lineStart, other._lineBad, other._lineFor, other._written);
+        (_spritesOn, _spriteExpand, _spritesAt, _spriteEvent) = (other._spritesOn, other._spriteExpand, other._spritesAt, other._spriteEvent);
+        other._spriteCount.CopyTo(_spriteCount, 0);
+        other._fetchedLine.CopyTo(_fetchedLine, 0);
+        other._fetched.CopyTo(_fetched, 0);
+    }
+
     public int CyclesPerLine { get; } = cyclesPerLine;
 
     public int Lines { get; } = lines;
@@ -112,6 +126,11 @@ public sealed class Vic(int cyclesPerLine, int lines)
         long at = start;
         int length = (int)(end - start);
         Locate(start);
+        // Clear of a bad line's wait and of the cycles any sprite may be fetched on, nothing waits: most
+        // instructions, looked at no further.
+        long into = start - _lineStart, until = end - _lineStart;
+        if (into >= SpritesDone && until <= CheckAt - 1 && (!_lineBad || until <= BadFrom || into >= BadFrom + 43))
+            return 0;
         if (_spritesOn == 0 && _registers[0x15] == 0 && SpritesFetched(_line - 1) == 0)
         {
             // Bad lines alone: a read in one waits to its end - worked out line by line, not cycle
@@ -195,7 +214,9 @@ public sealed class Vic(int cyclesPerLine, int lines)
     private bool SpriteBlocks(int mask, int offset) =>
         mask != 0 && _spriteBlocks[(mask * 2 * CyclesPerLine) + offset];
 
-    private readonly bool[] _spriteBlocks = SpriteBlockTable(cyclesPerLine);
+    private readonly bool[] _spriteBlocks = SpriteBlockTables.GetOrAdd(cyclesPerLine, SpriteBlockTable);
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<int, bool[]> SpriteBlockTables = new();
 
     private static bool[] SpriteBlockTable(int cyclesPerLine)
     {
@@ -242,6 +263,10 @@ public sealed class Vic(int cyclesPerLine, int lines)
     /// turn and the DMA starts (55 and 56).</summary>
     private const int CountAt = 16;
     private const int CheckAt = 55;
+
+    /// <summary>The cycles into a line the last sprites of the line before may still keep the bus for,
+    /// and where, before <see cref="CheckAt"/>, the line's own may first ask for it: 9 from its end.</summary>
+    private const int SpritesDone = 11;
 
     private int SpritesFetched(long line) => _fetchedLine[line & 3] == line ? _fetched[line & 3] : 0;
 

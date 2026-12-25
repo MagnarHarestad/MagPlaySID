@@ -46,6 +46,27 @@ public sealed class Mos6502
         _bus = bus;
     }
 
+    /// <summary>
+    /// A bus's RAM, for the pages where an access is that and nothing else: read and written straight, not
+    /// asked of the bus - nine in ten of a tune's accesses. The bus keeps <paramref name="readPages"/>
+    /// and <paramref name="writePages"/> as its banks change, and a page written is marked in
+    /// <paramref name="written"/>. Addresses 0 and 1, the processor's port, are always the bus's.
+    /// </summary>
+    public Mos6502(IMemoryBus bus, byte[] ram, bool[] readPages, bool[] writePages, bool[] written)
+        : this(ram)
+    {
+        if (readPages.Length != 256 || writePages.Length != 256 || written.Length != 256)
+            throw new ArgumentException("There are 256 pages.");
+        _bus = bus;
+        (_readPages, _writePages, _written) = (readPages, writePages, written);
+    }
+
+    private readonly bool[] _readPages = new bool[256], _writePages = new bool[256], _written = new bool[256];
+
+    /// <summary>Whether the bus is to be told of each read of data, RAM's too; an instruction's own bytes
+    /// it is not told of.</summary>
+    public bool TellsReads { get; set; }
+
     /// <summary>Cycles the CPU has spent, by the NMOS 6510's own counts - an indexed read crossing
     /// a page and a branch taken, or taken across a page, costing their extra cycle - and seven
     /// for each interrupt it takes.</summary>
@@ -54,6 +75,21 @@ public sealed class Mos6502
     /// <summary>The CPU moved on by <paramref name="cycles"/> as though it had run an instruction
     /// that changes nothing - a JMP to itself, a loop waiting for an interrupt - again and again.</summary>
     public void Idle(long cycles) => Cycles += cycles;
+
+    /// <summary>Its registers and where it is, apart from it, for <see cref="CopyFrom"/>.</summary>
+    public Mos6502 Copy() => (Mos6502)MemberwiseClone();
+
+    /// <summary>Goes on from where <paramref name="other"/> is, between two instructions - the memory is
+    /// not copied.</summary>
+    public void CopyFrom(Mos6502 other)
+    {
+        (A, X, Y, SP, PC) = (other.A, other.X, other.Y, other.SP, other.PC);
+        (Carry, Zero, Negative, Overflow) = (other.Carry, other.Zero, other.Negative, other.Overflow);
+        (Decimal, InterruptDisable) = (other.Decimal, other.InterruptDisable);
+        (Cycles, Steps, Clis, AccessCycle) = (other.Cycles, other.Steps, other.Clis, other.AccessCycle);
+        (_start, _opcode, _fetched, _at) = (other._start, other._opcode, other._fetched, other._at);
+        (_crossed, _branchCycles) = (other._crossed, other._branchCycles);
+    }
 
     /// <summary>Indexing crossed a page in the instruction being run.</summary>
     private bool _crossed;
@@ -142,10 +178,16 @@ public sealed class Mos6502
 
     public byte Read(int address)
     {
+        address &= 0xFFFF;
         if (_bus is null)
-            return _memory[address & 0xFFFF];
+            return _memory[address];
+        if (!TellsReads && address > 1 && _readPages[address >> 8])
+        {
+            _at = -1;
+            return _memory[address];
+        }
         Place();
-        return _bus.Read(address & 0xFFFF);
+        return _bus.Read(address);
     }
 
     /// <summary>Places the access about to be made on its cycle.</summary>
@@ -162,6 +204,13 @@ public sealed class Mos6502
         value &= 0xFF;
         if (_bus is not null)
         {
+            if (address > 1 && _writePages[address >> 8])
+            {
+                _at = -1;
+                _memory[address] = (byte)value;
+                _written[address >> 8] = true;
+                return;
+            }
             Place();
             _bus.Write(address, value);
             return;
@@ -204,7 +253,7 @@ public sealed class Mos6502
         // A one-byte instruction reads the byte after it anyway, and throws it away - a read that
         // acknowledges an interrupt when it lands on $DC0D or $DD0D, which tunes running an RTI
         // out of CIA 2's serial register do on purpose.
-        if (_bus is not null && OneByte[opcode])
+        if (_bus is not null && OneByte[opcode] && !(PC > 1 && _readPages[PC >> 8]))
         {
             _at = 1;
             Read(PC);
@@ -532,6 +581,13 @@ public sealed class Mos6502
 
     private byte Fetch()
     {
+        if (PC > 1 && _readPages[PC >> 8])
+        {
+            _fetched++;
+            byte code = _memory[PC];
+            PC = (PC + 1) & 0xFFFF;
+            return code;
+        }
         _at = _fetched++;
         byte value = Read(PC);
         PC = (PC + 1) & 0xFFFF;

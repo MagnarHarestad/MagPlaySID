@@ -520,11 +520,10 @@ public static class Music
             bool keeps = start > 0 && end - tail - start >= 2
                          && frames[start].Frequency == frames[start - 1].Frequency && frames[start].Pulse == frames[start - 1].Pulse;
             int first = glides.Count;
-            Glides(score.NoteTable, frames, start, end - tail, grid, glides);
+            Glides(score.NoteTable, frames, start, end - tail, end, grid, glides);
             VibratoTies(score.NoteTable, frames, start, end - tail, grid, glides, first);
             spans[i] = new NoteSpan(start, end, tail, keeps, 0, null, glides.Count > first ? glides[first].Start : null);
-            if (glides.Count == first)
-                RowSlides(frames, start, end - tail, grid, glides);
+            RowSlides(frames, glides.Count == first ? start : glides[^1].Start, end - tail, grid, glides);
         }
 
         // A note restarts the pulse unless its program's first calls carry on the sweep before
@@ -607,15 +606,16 @@ public static class Music
     /// at once, as a row starts, to a note it stays on for a whole row - where an instrument's own
     /// steps fall anywhere and an arpeggio soon moves on - or anywhere in a row from a note held two
     /// rows to one held as long. The row of a glide starts on the last call
-    /// of the note before; the first move is the call after it.
+    /// of the note before, the first move the call after it - or on the first move, when that is a row's first
+    /// call. The next note starts at <paramref name="end"/>.
     /// </summary>
-    private static void Glides(int[] table, Frame[] frames, int from, int to, Grid grid, List<(int Start, Row Row)> glides)
+    private static void Glides(int[] table, Frame[] frames, int from, int to, int end, Grid grid, List<(int Start, Row Row)> glides)
     {
         int rowCalls = Math.Min(grid.A, grid.B);
         int tie = Math.Max(3, rowCalls), stayed = Math.Max(SettledCalls, rowCalls / 2);
         int note = -1, noteFrom = -1, last = -1;
         // A note whose instrument starts it on other pitches: its ties are looked for, its slides are
-        // left to the rows that slide it exactly - a drop is not a pitch glide on the way to a note.
+        // taken only when they go evenly - a drop is not a pitch glide on the way to a note.
         bool led = false;
         // With rows of a call or two nothing tells a tie from an instrument's own steps: only a drop is
         // passed over there.
@@ -641,12 +641,13 @@ public static class Music
                 if (note >= 0 && heard != note)
                 {
                     int between = c - last - 1;
-                    bool slide = !led && between > 0 && Slides(frames, last, c);
+                    bool slide = between > 0 && Slides(frames, last, c) && (!led || Evenly(frames, last, c));
                     bool tied = !slide && (between == 0 || Jumps(frames, last, c)) && Ties(c, run, c - noteFrom);
                     if (!slide && !tied)
                         return;
                     int speed = slide ? Math.Max(1, (int)Math.Round(Math.Abs(frame.Frequency - frames[last].Frequency) / (double)(between + 1))) : 0;
-                    glides.Add((slide ? last : c, Row.Of(heard, 0, new TonePortamento(speed))));
+                    bool atOnce = slide && grid.Into(last) != 0 && grid.Into(last + 1) == 0;
+                    glides.Add((atOnce ? last + 1 : slide ? last : c, Row.Of(heard, 0, new TonePortamento(speed, atOnce))));
                 }
                 // Held from where it first settled: vibrato coming back to it does not start it again.
                 if (heard != note)
@@ -665,9 +666,10 @@ public static class Music
         // A tie: on a row's start, or a call into it, for a row or more - or anywhere in a row when
         // the note before it was held for two rows or more and it is too, a tune that ties its
         // notes in a rhythm of its own (Dane's Uncensored); an instrument's own step to another
-        // pitch comes soon after its note starts.
+        // pitch comes soon after its note starts. The last calls of a row, let go for the next note's
+        // hard restart, are the tied note's too.
         bool Ties(int call, int run, int held) =>
-            run >= tie && (grid.Into(call) <= TieOffRow || (run >= 2 * rowCalls && held >= 2 * rowCalls));
+            (run >= tie || (run >= SlideCalls && call + run >= to && end - call >= tie)) && (grid.Into(call) <= TieOffRow || (run >= 2 * rowCalls && held >= 2 * rowCalls));
     }
 
     /// <summary>How far a vibrato may swing, as a share of the pitch: the whole of its range, high to low.</summary>
@@ -763,9 +765,10 @@ public static class Music
 
     /// <summary>
     /// The rows of a note held on, after its own, that slide its pitch - GoatTracker's 1xx and 2xx:
-    /// the row's first call leaves the pitch where it was, and each call after it moves the pitch by
-    /// the same amount, up or down, to the row's end - the gate on or let go: a note released while it slides slides on. Each comes as a held row with the
-    /// slide on it, from <paramref name="from"/> up to <paramref name="to"/>. The note's own program
+    /// the row's first call leaves the pitch where it was, or moves it too, and each call after it moves the
+    /// pitch by the same amount, up or down, to the row's end - the gate on or let go: a note released while it
+    /// slides slides on. The row a slide ends in is one as well, when it went on for some calls of it. Each comes
+    /// as a held row with the slide on it, from <paramref name="from"/> up to <paramref name="to"/>. The note's own program
     /// goes on playing its pitches, so the row says what is heard without playing it twice.
     /// </summary>
     private static void RowSlides(Frame[] frames, int from, int to, Grid grid, List<(int Start, Row Row)> rows)
@@ -774,26 +777,45 @@ public static class Music
         int c = from + 1;
         while (c < to && grid.Into(c) != 0)
             c++;
+        int before = 0;
         while (c < to)
         {
             int end = c + 1;
             while (end < to && grid.Into(end) != 0)
                 end++;
-            if (end - c >= SlideCalls && c > 0 && frames[c].Frequency == frames[c - 1].Frequency)
+            int slid = 0;
+            if (end - c >= SlideCalls && c > 0)
             {
-                int speed = frames[c + 1].Frequency - frames[c].Frequency;
-                bool slides = speed != 0;
-                for (int k = c + 1; k < end && slides; k++)
-                    slides = frames[k].Frequency - frames[k - 1].Frequency == speed && frames[k].Tonal;
-                if (slides)
-                    rows.Add((c, Row.Hold with { Effects = [new Portamento(speed)] }));
+                int first = frames[c].Frequency - frames[c - 1].Frequency, speed = frames[c + 1].Frequency - frames[c].Frequency;
+                bool atOnce = first != 0;
+                int moves = 0;
+                for (int k = c + (atOnce ? 0 : 1); k < end && frames[k].Frequency - frames[k - 1].Frequency == speed && frames[k].Tonal; k++)
+                    moves++;
+                bool whole = moves == end - c - (atOnce ? 0 : 1);
+                if (speed != 0 && (whole || (speed == before && moves >= SlideCalls)))
+                {
+                    rows.Add((c, Row.Hold with { Effects = [new Portamento(speed, atOnce)] }));
+                    slid = speed;
+                }
             }
+            before = slid;
             c = end;
         }
     }
 
     /// <summary>The calls a row takes to be seen to slide: its first, held, and two that move alike.</summary>
     private const int SlideCalls = 3;
+
+    /// <summary>The pitch moves by the same amount on every call after <paramref name="from"/> up to
+    /// <paramref name="to"/>, but for the last, which may have less left to go: a player's glide.</summary>
+    private static bool Evenly(Frame[] frames, int from, int to)
+    {
+        int speed = frames[from + 1].Frequency - frames[from].Frequency;
+        for (int c = from + 2; c < to; c++)
+            if (frames[c].Frequency - frames[c - 1].Frequency != speed)
+                return false;
+        return to - from >= SlideCalls && Math.Abs(frames[to].Frequency - frames[to - 1].Frequency) <= Math.Abs(speed);
+    }
 
     /// <summary>The pitch moves one way, with the gate on and a waveform that has a pitch, on every
     /// call after <paramref name="from"/> up to <paramref name="to"/>.</summary>

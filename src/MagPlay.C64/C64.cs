@@ -117,10 +117,9 @@ public sealed class C64 : IMemoryBus
     private int _port = 0x37;
     private int _direction = 0x2F;
 
-    /// <summary>A model of what the chip itself makes - voice 3's oscillator and envelope, see
-    /// VoiceThree - started only once a tune reads one of them, and then kept in step with every write.</summary>
-    private VoiceThree? _sid;
-    private long _sidCycle;
+    /// <summary>What the chip itself makes - voice 3's oscillator and envelope - for a tune that reads
+    /// one of them from a C64 that only records.</summary>
+    private VoiceThreeReads? _sid;
 
     /// <param name="sid">A chip to play into, for a C64 that is listened to; without one the
     /// writes are only recorded.</param>
@@ -136,13 +135,18 @@ public sealed class C64 : IMemoryBus
         _quiet = [.. Enumerable.Range(0, 1 + _extraSids.Length).Select(_ => new Quiet())];
         Machine = machine;
         Vic = machine == Machine.Ntsc ? new Vic(65, 263) : new Vic(63, 312);
-        Cpu = new Mos6502(this);
+        Cpu = new Mos6502(this, _ram, _ramRead, _ramWritten, _writtenPages);
+        Bank();
         Kernal.SetVectors(_ram);
         _ram[0] = (byte)_direction;
         _ram[1] = (byte)_port;
     }
 
     public Machine Machine { get; }
+
+    /// <summary>The SID the first chip is, to a tune that reads it from a C64 that only records: many
+    /// find out which it is that way, and play accordingly.</summary>
+    public ChipModel SidModel { get; init; } = ChipModel.Mos6581;
 
     /// <summary>The BASIC and KERNAL ROMs as this machine has them, for <see cref="BasicRoms"/> to
     /// put BASIC in for a BASIC tune.</summary>
@@ -212,10 +216,17 @@ public sealed class C64 : IMemoryBus
     public IReadOnlyList<DataRun> DataRuns =>
         [.. _runs.Concat(_reading.Where(r => r.Reads >= ShortestRun)).OrderBy(r => r.Cycle)];
 
-    /// <summary>Which writes are recorded, by what they were written from; all when null. A tune
-    /// transcribed for a view keeps its player's writes only - not a digi's many thousands. The
-    /// chip model a read of voice 3 starts is then played only the writes kept before it.</summary>
-    public Func<WriteContext, bool>? Keep { get; set; }
+    /// <summary>What is recorded of each write, by what it was written from - the write, another in its
+    /// place, or null for nothing; every write as it is when this is null. The other chips' registers are
+    /// numbered from $20 and up, a chip each. A tune
+    /// transcribed for a view keeps its player's writes only - not a digi's many thousands.</summary>
+    public Func<TimedWrite, WriteContext, TimedWrite?>? Keep { get; set; }
+
+    /// <summary>The cycles since the last IRQ for one to be a call; fewer, and it goes on with the call
+    /// before. 0, as it is unless set, makes every IRQ one.</summary>
+    public int CallsApart { get; set; }
+
+    private long _lastIrq = long.MinValue / 2;
 
     /// <summary>Whether a JMP to itself waiting for an interrupt is jumped over - see Idling. Off
     /// only to check that it changes nothing.</summary>
@@ -288,6 +299,8 @@ public sealed class C64 : IMemoryBus
             {
                 _stepAt = Cpu.PC;
                 _stepContext = Context();
+                // The data an NMI and the main loop read is followed: see Follow.
+                Cpu.TellsReads = _stepContext != WriteContext.Call;
             }
             long started = Cpu.Cycles;
             _instructionStart = started;
@@ -322,6 +335,8 @@ public sealed class C64 : IMemoryBus
         if (!SkipsIdle)
             return false;
         int pc = Cpu.PC;
+        if (_ramRead[pc >> 8] && _ram[pc] != 0x4C)
+            return false;
         if (Code(pc) != 0x4C || (Code(pc + 1) | (Code(pc + 2) << 8)) != pc)
             return false;
         long now = Cpu.Cycles;
@@ -387,9 +402,14 @@ public sealed class C64 : IMemoryBus
         Unwind();
         if (!nmi && !InCall() && (Cpu.Clis > DriverClis || !KernalAnswers()))
         {
-            if (KeepsCalls || _calls.Count == 0)
-                _calls.Add(Cpu.Cycles);
-            CallStarting?.Invoke();
+            bool call = CallsApart == 0 || Cpu.Cycles - _lastIrq >= CallsApart;
+            _lastIrq = Cpu.Cycles;
+            if (call)
+            {
+                if (KeepsCalls || _calls.Count == 0)
+                    _calls.Add(Cpu.Cycles);
+                CallStarting?.Invoke();
+            }
         }
         _interrupts.Add((nmi, Cpu.SP & 0xFF));
     }
@@ -448,6 +468,27 @@ public sealed class C64 : IMemoryBus
     private int Banking => (_port | ~_direction) & 0x07;
 
     private bool IoVisible => Banking is 5 or 6 or 7;
+
+    /// <summary>The pages a read is of RAM alone, and those a write is to it alone: see <see cref="Bank"/>.</summary>
+    private readonly bool[] _ramRead = new bool[256], _ramWritten = new bool[256];
+
+    /// <summary>What the port banks in has changed: the pages the 6510 reads and writes as RAM without
+    /// asking, all but those a ROM or the I/O is in - and none written so while a write is watched.</summary>
+    private void Bank()
+    {
+        bool basic = Banking is 3 or 7, io = IoVisible, kernal = (Banking & 0x02) != 0, watched = WatchA >= 0 || WatchB >= 0;
+        for (int page = 0; page < 256; page++)
+        {
+            _ramRead[page] = page switch
+            {
+                >= 0xA0 and < 0xC0 => !basic,
+                >= 0xD0 and < 0xE0 => !io,
+                >= 0xE0 => !kernal,
+                _ => true,
+            };
+            _ramWritten[page] = !watched && !(io && page is >= 0xD0 and < 0xE0);
+        }
+    }
 
     public byte Read(int address)
     {
@@ -511,10 +552,16 @@ public sealed class C64 : IMemoryBus
     public void Write(int address, int value)
     {
         value &= 0xFF;
-        if (address == 0x0000)
-            _direction = value;
-        else if (address == 0x0001)
-            _port = value;
+        if (address <= 0x0001)
+        {
+            int before = Banking;
+            if (address == 0x0000)
+                _direction = value;
+            else
+                _port = value;
+            if (Banking != before)
+                Bank();
+        }
 
         if (address is >= 0xD000 and < 0xE000 && IoVisible)
         {
@@ -530,10 +577,28 @@ public sealed class C64 : IMemoryBus
 
     /// <summary>Two addresses whose writes are told to <see cref="Watched"/> - Sidplayer's flag, which
     /// its FLG command sets to time a song's words; -1 for none.</summary>
-    public int WatchA { get; set; } = -1;
+    public int WatchA
+    {
+        get => _watchA;
+        set
+        {
+            _watchA = value;
+            Bank();
+        }
+    }
 
     /// <inheritdoc cref="WatchA"/>
-    public int WatchB { get; set; } = -1;
+    public int WatchB
+    {
+        get => _watchB;
+        set
+        {
+            _watchB = value;
+            Bank();
+        }
+    }
+
+    private int _watchA = -1, _watchB = -1;
 
     /// <summary>A write to <see cref="WatchA"/> or <see cref="WatchB"/>: the address and the value,
     /// at <see cref="Cycle"/>.</summary>
@@ -590,9 +655,13 @@ public sealed class C64 : IMemoryBus
                     break;
                 _chip?.Write(_io, chip + 1, address & 0x1F, value);
                 _quiet[chip + 1].Write(_io, address & 0x1F, value);
-                if (_record && Context() is var extra && Keep?.Invoke(extra) != false)
+                if (!_record)
+                    break;
+                var extra = Context();
+                int numbered = (address & 0x1F) + (0x20 * (chip + 1));
+                if (Kept(new TimedWrite(_io, numbered, value), extra) is { } also)
                 {
-                    _extraSidWrites[chip].Add(new TimedWrite(_io, address & 0x1F, value));
+                    _extraSidWrites[chip].Add(also with { Register = also.Register & 0x1F });
                     _extraSidWriteContexts[chip].Add(extra);
                 }
                 break;
@@ -628,27 +697,25 @@ public sealed class C64 : IMemoryBus
         if (register > 0x18)
             return;
 
+        bool changes = _sidRegisters[register] != value;
         _sidRegisters[register] = (byte)value;
         _chip?.Write(_io, 0, register, value);
         _quiet[0].Write(_io, register, value);
         if (!_record)
             return;
 
-        if (_sid is not null)
-        {
-            ClockSidTo(_io);
-            _sid.Write(register, value);
-        }
-
-        // A write not kept is lost to a chip model started later - see Keep.
+        if (changes && _chip is null)
+            (_sid ??= new VoiceThreeReads(SidModel)).Write(_io, register, value);
         var context = Context();
         if (register == 0x18 && context != WriteContext.Call)
             VolumeWritesOutsideCalls++;
-        if (Keep?.Invoke(context) == false)
+        if (Kept(new TimedWrite(_io, register, value), context) is not { } kept)
             return;
-        _sidWrites.Add(new TimedWrite(_io, register, value));
+        _sidWrites.Add(kept);
         _sidWriteContexts.Add(context);
     }
+
+    private TimedWrite? Kept(TimedWrite write, WriteContext context) => Keep is { } keep ? keep(write, context) : write;
 
     private byte ReadSid(int chip, int register)
     {
@@ -663,9 +730,7 @@ public sealed class C64 : IMemoryBus
                     return Latch(chip, _chip.Read(_io, chip, register));
                 if (chip > 0)
                     return Latch(chip, 0);
-                EnsureSid();
-                ClockSidTo(_io);
-                return Latch(chip, _sid!.Read(register));
+                return Latch(chip, (_sid ??= new VoiceThreeReads(SidModel)).Read(_io, register));
             default:
                 return _io - _busSince[chip] < BusHolds ? _busValue[chip] : (byte)0;
         }
@@ -679,27 +744,98 @@ public sealed class C64 : IMemoryBus
         return (byte)value;
     }
 
-    /// <summary>The model, started the first time it is needed and brought up to now by playing it
-    /// every write made so far.</summary>
-    private void EnsureSid()
-    {
-        if (_sid is not null)
-            return;
+    // ------------------------------------------------------------------ where it is, kept
 
-        _sid = new VoiceThree();
-        _sidCycle = 0;
-        foreach (var write in _sidWrites)
-        {
-            ClockSidTo(write.Cycle);
-            _sid.Write(write.Register, write.Value);
-        }
+    /// <summary>All there is to where a C64 is in a tune, between two instructions, for another playing
+    /// the same tune to go on from: some 66 KB.</summary>
+    internal sealed class Snapshot
+    {
+        public required long Cycle { get; init; }
+        public required byte[] Ram { get; init; }
+        public required byte[] Colour { get; init; }
+        public required byte[] SidRegisters { get; init; }
+        public required byte[] BusValue { get; init; }
+        public required long[] BusSince { get; init; }
+        public required bool[] WrittenPages { get; init; }
+        public required (bool Nmi, int Sp)[] Interrupts { get; init; }
+        public required Quiet[] Quiet { get; init; }
+        public required Mos6502 Cpu { get; init; }
+        public required Cia Cia1 { get; init; }
+        public required Cia Cia2 { get; init; }
+        public required Vic Vic { get; init; }
+        public required long? FirstCall { get; init; }
+        public required long NmiEdge { get; init; }
+        public required bool MaskedBefore { get; init; }
+        public required int Port { get; init; }
+        public required int Direction { get; init; }
+
+        /// <summary>The chip read, once the tune has read it: where it goes from there may hang on what it
+        /// read, so only a C64 with a SID of <see cref="SidModel"/> can go on from here.</summary>
+        public required VoiceThreeReads? Sid { get; init; }
+        public required ChipModel SidModel { get; init; }
     }
 
-    private void ClockSidTo(long cycle)
+    /// <summary>Where it is now; null for a C64 with a Sound Expander, whose FM chip is not kept.</summary>
+    internal Snapshot? Keeping()
     {
-        if (cycle <= _sidCycle)
-            return;
-        _sid!.Clock(cycle - _sidCycle);
-        _sidCycle = cycle;
+        if (Expander is not null)
+            return null;
+        var (cia1, cia2, vic) = (new Cia(), new Cia(), new Vic(Vic.CyclesPerLine, Vic.Lines));
+        cia1.CopyFrom(Cia1);
+        cia2.CopyFrom(Cia2);
+        vic.CopyFrom(Vic);
+        return new Snapshot
+        {
+            Cycle = Cpu.Cycles,
+            Ram = [.. _ram],
+            Colour = [.. _colour],
+            SidRegisters = [.. _sidRegisters],
+            BusValue = [.. _busValue],
+            BusSince = [.. _busSince],
+            WrittenPages = [.. _writtenPages],
+            Interrupts = [.. _interrupts],
+            Quiet = [.. _quiet.Select(q =>
+            {
+                var kept = new Quiet();
+                kept.CopyFrom(q);
+                return kept;
+            })],
+            Cpu = Cpu.Copy(),
+            Cia1 = cia1,
+            Cia2 = cia2,
+            Vic = vic,
+            FirstCall = _calls.Count > 0 ? _calls[0] : null,
+            NmiEdge = _nmiEdge,
+            MaskedBefore = _maskedBefore,
+            Port = _port,
+            Direction = _direction,
+            Sid = _sid is { HasBeenRead: true } read ? read.Copy() : null,
+            SidModel = SidModel,
+        };
+    }
+
+    /// <summary>Goes on from <paramref name="kept"/>, of a C64 playing the same tune. What has been
+    /// recorded here stays as it is.</summary>
+    internal void GoOnFrom(Snapshot kept)
+    {
+        kept.Ram.CopyTo(_ram, 0);
+        kept.Colour.CopyTo(_colour, 0);
+        kept.SidRegisters.CopyTo(_sidRegisters, 0);
+        kept.BusValue.CopyTo(_busValue, 0);
+        kept.BusSince.CopyTo(_busSince, 0);
+        kept.WrittenPages.CopyTo(_writtenPages, 0);
+        _interrupts.Clear();
+        _interrupts.AddRange(kept.Interrupts);
+        for (int chip = 0; chip < _quiet.Length; chip++)
+            _quiet[chip].CopyFrom(kept.Quiet[chip]);
+        Cpu.CopyFrom(kept.Cpu);
+        Cia1.CopyFrom(kept.Cia1);
+        Cia2.CopyFrom(kept.Cia2);
+        Vic.CopyFrom(kept.Vic);
+        if (_calls.Count == 0 && kept.FirstCall is { } first)
+            _calls.Add(first);
+        (_nmiEdge, _maskedBefore, _port, _direction) = (kept.NmiEdge, kept.MaskedBefore, kept.Port, kept.Direction);
+        (_synced, _nextEvent, _stepAt, _instructionStart) = (kept.Cycle, 0, -1, -1);
+        Bank();
     }
 }

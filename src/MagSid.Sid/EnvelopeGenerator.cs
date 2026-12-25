@@ -57,6 +57,16 @@ public sealed class EnvelopeGenerator
 
     private EnvelopeState _state;
 
+    /// <summary>Goes on from where <paramref name="other"/> is.</summary>
+    public void CopyFrom(EnvelopeGenerator other)
+    {
+        (_rateCounter, _ratePeriod) = (other._rateCounter, other._ratePeriod);
+        (_exponentialCounter, _exponentialCounterPeriod) = (other._exponentialCounter, other._exponentialCounterPeriod);
+        (_envelopeCounter, _holdZero) = (other._envelopeCounter, other._holdZero);
+        (_attack, _decay, _sustain, _release) = (other._attack, other._decay, other._sustain, other._release);
+        (_gate, _state) = (other._gate, other._state);
+    }
+
     public EnvelopeGenerator() => Reset();
 
     public void Reset()

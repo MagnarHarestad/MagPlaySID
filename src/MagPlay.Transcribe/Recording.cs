@@ -69,6 +69,10 @@ public sealed class Recording
     /// <summary>The cycle the recording ends on.</summary>
     public required long End { get; init; }
 
+    /// <summary>The control registers sound is streamed through beside the player's own writes, their notes
+    /// heard from the stream - see <see cref="Transcribe.Streamed"/>; null for a tune with none.</summary>
+    public Streamed? Streamed { get; init; }
+
     public int WriteCount => CallWrites.Sum(c => c.Count) + Between.Count;
 
     public static Recording Record(SidFile file, int song, double seconds)
@@ -84,41 +88,80 @@ public sealed class Recording
     /// the loop or <paramref name="seconds"/>. What a view of the tune needs, in one run and without
     /// the digi it may stream beside its music. The player is found in its first ten seconds. A song
     /// whose music repeats sooner than its memory does is as long as its music - see SongPeriods.
+    /// A song known to have no length that can be measured, only the <paramref name="listed"/> one, is played
+    /// through once, not for all of <paramref name="maxSeconds"/>. Where the C64 is, every few seconds of it, is
+    /// kept in <paramref name="places"/>, for a jump to go on from.
     /// </summary>
     public static (Recording Recording, SidSongLength.Result? Length) RecordWhole(SidFile file, int song,
-        double seconds = 600, double maxSeconds = C64SongLength.MaxSeconds, CancellationToken cancel = default)
+        double seconds = 600, double maxSeconds = C64SongLength.MaxSeconds, CancellationToken cancel = default,
+        double? listed = null, C64Places? places = null)
     {
-        var player = Record(file, song, Math.Min(10, seconds)).Player;
+        var opening = SidTune.Load(file, song);
+        opening.RunUnlessHalted((long)(Math.Min(10, seconds) * Machines.ClockHz(opening.Computer.Machine)));
+        var first = Of(opening.Computer, frames: file.IsBasic);
+        var player = first.Player;
+        var streamed = first.Streamed is { } found ? new Streamed(found.Registers) : null;
         var tune = SidTune.Load(file, song);
+        tune.Places = places;
         // Init's writes too, before the first call: the volume, envelopes and waveforms the player's
         // notes are played with.
-        tune.Computer.Keep = context => context == player || tune.Computer.Calls.Count == 0;
-        var length = C64SongLength.Measure(tune, maxSeconds, cancel);
+        tune.Computer.Keep = (write, context) =>
+            streamed is not null && streamed.Has(write.Register) ? streamed.Hear(write)
+            : context == player || tune.Computer.Calls.Count == 0 ? write : null;
+        // Raster interrupts that only stream sound, line after line, are looked at a run at a time.
+        if (player is not WriteContext.Call && opening.Computer.Calls.Count > MostCalls * opening.Computer.Cycle / Machines.ClockHz(opening.Computer.Machine))
+            tune.Computer.CallsApart = StreamedCallsApart;
+        double clock = Machines.ClockHz(tune.Computer.Machine);
+        SidSongLength.Result? heard = null;
+        // The memory of a tune that streams its sound hardly ever comes round, the stream being somewhere else
+        // in its sample or its waveform each time. Its notes do, and are listened to now and then on the way.
+        double listen = FirstListen;
+        bool HeardAgain()
+        {
+            if (streamed is null || listed is not null || tune.Computer.Cycle < listen * clock)
+                return false;
+            listen *= 1.5;
+            heard = SongPeriods.Refine(Of(tune.Computer, player, frames: file.IsBasic, streamed: streamed), null);
+            return heard is not null;
+        }
+        if (listed is { } known)
+            maxSeconds = Math.Min(maxSeconds, known + 1);
+        var length = C64SongLength.Measure(tune, maxSeconds, cancel, HeardAgain);
         cancel.ThrowIfCancellationRequested();
         // Sharpened by the SID writes recorded - but not for a tune whose FM chip plays it all while its
         // SIDs stay silent, no voice gated or with a waveform: the recording holds no FM writes, and
         // FDance27's SIDs, written the same every frame, made a loop of a fiftieth of a second.
-        var recorded = Of(tune.Computer, player, frames: file.IsBasic);
+        var recorded = Of(tune.Computer, player, frames: file.IsBasic, streamed: streamed);
         bool fmAlone = file.RequiresFmOpl
             && Music.Frames(recorded, out _).All(voice => voice.All(frame => (frame.Control & 0xF1) == 0));
-        if (!fmAlone)
+        if (heard is not null)
+            length = heard;
+        else if (!fmAlone && (length is not null || listed is null))
             length = SongPeriods.Refine(recorded, length);
 
-        double clock = Machines.ClockHz(tune.Computer.Machine);
-        double keep = length is null ? seconds : Math.Min(seconds, length.Total.TotalSeconds + 1);
+        double keep = Math.Min(seconds, (length?.Total.TotalSeconds ?? listed ?? seconds) + 1);
         if (tune.Computer.Cycle < keep * clock)
             tune.RunUnlessHalted((long)(keep * clock) - tune.Computer.Cycle);
         // A tune with no length that halts the CPU while it is recorded has ended there.
         if (length is null && C64SongLength.Halted(tune) is { } halted)
             (length, keep) = (halted, halted.Total.TotalSeconds + 1);
-        return (Of(tune.Computer, player, end: (long)(keep * clock), frames: file.IsBasic), length);
+        return (Of(tune.Computer, player, end: (long)(keep * clock), frames: file.IsBasic, streamed: streamed), length);
     }
+
+    /// <summary>The seconds a tune that streams its sound has played when its notes are first looked through for
+    /// a repeat.</summary>
+    private const double FirstListen = 180;
+
+    /// <summary>The cycles between interrupts that stream sound for the next to be the first of a new run.</summary>
+    private const int StreamedCallsApart = 500;
 
     /// <summary>What <paramref name="computer"/> has played so far - up to <paramref name="end"/>
     /// when given - with the player its writes show, unless <paramref name="player"/> is given. With
     /// <paramref name="frames"/>, a player outside the calls is framed in sixtieths of a second: a
-    /// BASIC tune's, whose POKEs come as BASIC gets to them.</summary>
-    public static Recording Of(MagPlay.C64.C64 computer, WriteContext? player = null, long? end = null, bool frames = false)
+    /// BASIC tune's, whose POKEs come as BASIC gets to them. <paramref name="streamed"/> is what was heard
+    /// of the registers streamed, for a computer that kept only that of them - the player given then too.</summary>
+    public static Recording Of(MagPlay.C64.C64 computer, WriteContext? player = null, long? end = null, bool frames = false,
+                               Streamed? streamed = null)
     {
         // Every chip's writes in the order made: the first chip's, and each other's numbered from
         // $20 a chip.
@@ -134,12 +177,25 @@ public sealed class Recording
             all = [.. all.OrderBy(w => w.First.Cycle)];
         all = [.. all.Where(w => w.First.Cycle < until)];
 
-        player ??= PlayerOf(all, computer.Machine);
+        if (player is null)
+        {
+            // Sound streamed through a register is not its player's writing: the player is told by the rest.
+            var streams = Streamed.Find(all, Machines.ClockHz(computer.Machine));
+            player = streams.Count == 0 ? PlayerOf(all, computer.Machine)
+                : PlayerOf([.. all.Where(w => !streams.Contains((w.Second, w.First.Register)))], computer.Machine)
+                  ?? PlayerOf(all, computer.Machine);
+            if (streams.Where(s => s.Context == player && Streamed.IsControl(s.Register)).Select(s => s.Register).ToList() is { Count: > 0 } registers)
+            {
+                streamed = new Streamed(registers);
+                all = [.. all.Select(w => streamed.Has(w.First.Register) ? (First: streamed.Hear(w.First), w.Second) : (w.First, w.Second))
+                          .Where(w => w.First is not null).Select(w => (w.First!.Value, w.Second))];
+            }
+        }
         List<long> calls = player switch
         {
             WriteContext.Call => [.. computer.Calls.Where(c => c < until)],
             not null when frames => [.. Sixtieths(computer, until)],
-            { } outside => Framed(Bursts(all.Where(w => w.Second == outside).Select(w => w.First.Cycle)),
+            { } outside => Framed(Bursts(all.Where(w => w.Second == outside && streamed?.Has(w.First.Register) != true).Select(w => w.First.Cycle)),
                                   Machines.CyclesPerFrame(computer.Machine), until),
             _ => [.. computer.Calls.Where(c => c < until)],
         };
@@ -154,19 +210,23 @@ public sealed class Recording
         {
             while (call + 1 < calls.Count && calls[call + 1] <= write.Cycle)
                 call++;
-            if (context == player && call >= 0)
+            if ((context == player || streamed?.Has(write.Register) == true) && call >= 0)
                 callWrites[call].Add(write);
             else
                 between.Add(write);
         }
 
         double clock = Machines.ClockHz(computer.Machine);
+        if (streamed is not null)
+            foreach (int control in streamed.Registers)
+                Tune(callWrites, calls, control - 4, streamed.Pitches(control, calls, until, clock));
         bool digi = computer.VolumeWritesOutsideCalls >= DigiWritesPerSecond * Math.Max(1, computer.Cycle / clock);
         return new Recording
         {
             Machine = computer.Machine,
             Chips = chips,
             Player = player,
+            Streamed = streamed,
             Calls = calls,
             Basic = frames && player is not null and not WriteContext.Call,
             CallWrites = callWrites,
@@ -174,6 +234,23 @@ public sealed class Recording
             End = until,
             Samples = digi ? [.. computer.DataRuns.Where(run => run.Cycle < until && IsSample(run, clock))] : [],
         };
+    }
+
+    /// <summary>A streamed voice's frequency writes changed for those of the notes it is heard to play -
+    /// none where it plays none, but for a voice that never plays one, whose own are left.</summary>
+    private static void Tune(List<TimedWrite>[] callWrites, List<long> calls, int frequency, int[] pitches)
+    {
+        if (!Array.Exists(pitches, p => p >= 0))
+            return;
+        int before = -1;
+        for (int c = 0; c < callWrites.Length; c++)
+        {
+            callWrites[c].RemoveAll(w => w.Register == frequency || w.Register == frequency + 1);
+            if (pitches[c] < 0 || pitches[c] == before)
+                continue;
+            before = pitches[c];
+            callWrites[c].InsertRange(0, [new TimedWrite(calls[c], frequency, before & 0xFF), new TimedWrite(calls[c], frequency + 1, before >> 8)]);
+        }
     }
 
     /// <summary>Whether a run of data read is a digi's sample: read on over

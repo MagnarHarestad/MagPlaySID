@@ -26,6 +26,16 @@ public sealed class Cia
     private int _flags;
     private readonly byte[] _registers = new byte[16];
 
+    /// <summary>Goes on from where <paramref name="other"/> is.</summary>
+    public void CopyFrom(Cia other)
+    {
+        (_cycle, _mask, _flags) = (other._cycle, other._mask, other._flags);
+        (_counterA, _latchA, _controlA) = (other._counterA, other._latchA, other._controlA);
+        (_counterB, _latchB, _controlB) = (other._counterB, other._latchB, other._controlB);
+        (Interrupt, InterruptSince, UnderflowsA) = (other.Interrupt, other.InterruptSince, other.UnderflowsA);
+        other._registers.CopyTo(_registers, 0);
+    }
+
     /// <summary>The chip's interrupt line: an underflow it is told to report is waiting.</summary>
     public bool Interrupt { get; private set; }
 

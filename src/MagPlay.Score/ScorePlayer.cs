@@ -279,7 +279,7 @@ public sealed class ScorePlayer
         }
 
         Glide(voice);
-        if (call > 0 || voice.NoteAtCall > 0)
+        if (call > 0 || voice.NoteAtCall > 0 || voice.Row.Effects.Any(e => e is Portamento { AtOnce: true }))
             PitchEffects(voice, call);
 
         if (!OnFirstCall(voice))
@@ -436,7 +436,7 @@ public sealed class ScorePlayer
                 voice.Note = Math.Clamp(row.Note.Note + voice.Transpose, 0, _score.NoteTable.Length - 1);
                 voice.GlideTarget = NoteFrequency(voice, voice.Note);
                 voice.GlideSpeed = Math.Max(1, glide.Speed);
-                voice.GlideWaits = true;
+                voice.GlideWaits = !glide.AtOnce;
                 if (glide.Speed == 0)
                 {
                     voice.Frequency = voice.GlideTarget.Value;

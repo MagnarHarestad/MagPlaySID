@@ -14,8 +14,9 @@ public abstract record Effect
     public abstract string Label { get; }
 }
 
-/// <summary>1xx/2xx: the frequency moves by <paramref name="Speed"/> a call - up when positive.</summary>
-public sealed record Portamento(int Speed) : Effect
+/// <summary>1xx/2xx: the frequency moves by <paramref name="Speed"/> a call - up when positive - from the
+/// row's second call on, or with <paramref name="AtOnce"/> from its first.</summary>
+public sealed record Portamento(int Speed, bool AtOnce = false) : Effect
 {
     public override string Label => Speed >= 0 ? $"1{Hex(Speed)}" : $"2{Hex(-Speed)}";
 
@@ -23,8 +24,9 @@ public sealed record Portamento(int Speed) : Effect
 }
 
 /// <summary>3xx: the pitch glides to the row's note by <paramref name="Speed"/> a call instead of
-/// starting it, on through the rows after until it is there; 0 ties the note on at once - legato.</summary>
-public sealed record TonePortamento(int Speed) : Effect
+/// starting it, on through the rows after until it is there; 0 ties the note on at once - legato. It
+/// moves from the row's second call on, or with <paramref name="AtOnce"/> from its first.</summary>
+public sealed record TonePortamento(int Speed, bool AtOnce = false) : Effect
 {
     public override string Label => $"3{Portamento.Hex(Speed)}";
 }

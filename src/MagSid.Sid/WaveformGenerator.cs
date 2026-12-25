@@ -76,6 +76,14 @@ public sealed class WaveformGenerator
         Reset();
     }
 
+    /// <summary>Goes on from where <paramref name="other"/> is, an oscillator of the same chip model.</summary>
+    public void CopyFrom(WaveformGenerator other)
+    {
+        (_floatingOutput, _floatingCycles, _msbRising) = (other._floatingOutput, other._floatingCycles, other._msbRising);
+        (_accumulator, _shiftRegister, _freq, _pw) = (other._accumulator, other._shiftRegister, other._freq, other._pw);
+        (_waveform, _test, _ringMod, _sync) = (other._waveform, other._test, other._ringMod, other._sync);
+    }
+
     public void SetSyncSource(WaveformGenerator source)
     {
         _syncSource = source;

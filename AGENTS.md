@@ -89,6 +89,17 @@ agent's own memory stays on the computer it was written on, so anything every co
   song it is. Tune samples count on over the repeats. `PlayerWindow.CameToEnd` decides: a song that comes
   round by itself (`ComesRound`) just plays on; the others have their next round made ready on another
   thread and joined at the exact sample. The repeat belongs to the song: another tune or sub-song clears it.
+- **Jumping in a .sid** (`C64Places.cs`): while a tune is measured, the C64's whole state is kept every 4 s
+  (`C64.Snapshot`), and a jump goes on from the nearest one. Anything new that has a state in the C64 (a chip's
+  field, a CPU flag) must be in its `CopyFrom`, or a jump sounds different from playing there.
+- **The time bar before the length is known**: `PlayerWindow.BarLength` is the length measured, or until then the
+  likely one of HVSC's list (`_likelyLength`), which never ends a song.
+- **The CPU reads and writes plain RAM straight** by two page tables that `C64.Bank()` sets. Whatever watches or
+  changes what is behind an address must call it.
+- **Tunes that make their own waves** (`Streamed.cs`): a register written over 1000 times a second is no note;
+  the notes come from how often the test bit starts the wave again.
+- **The instrument panel** (`ScoreView.DrawPanel`): wave, pulse and filter have places set by the view's height alone, so
+  nothing in it moves with the music. Keep it so.
 - **Selected tunes** (`PlaylistStrip.Selection.cs`): Shift or Ctrl and a click marks tunes (`IsMarked`), to be dragged or
   added together. It is apart from the list box's `SelectedItem`, which is the tune playing and moves with it.
 - **Repeat, shuffle and the DJ** (`PlayerWindow.ByIcon`): a click on an icon that is not lit opens its menu, and leaving

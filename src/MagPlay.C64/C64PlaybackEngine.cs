@@ -155,6 +155,8 @@ public sealed class C64PlaybackEngine : IWaveProvider, IScopeSource, ISidPort
         {
             bool is8580 = model is { } chosen ? chosen == ChipModel.Mos8580
                 : chip == 0 ? file.Is8580 : file.ExtraSids8580[chip - 1];
+            if (chip == 0)
+                _model = is8580 ? ChipModel.Mos8580 : ChipModel.Mos6581;
             _chips[chip] = new SidChip();
             _chips[chip].SetChipModel(is8580 ? ChipModel.Mos8580 : ChipModel.Mos6581);
             _chips[chip].SetSamplingParameters(ClockHz, SamplingMethod.Interpolate, SampleRate);
@@ -254,10 +256,12 @@ public sealed class C64PlaybackEngine : IWaveProvider, IScopeSource, ISidPort
 
     /// <summary>The tune run on, unheard, to sample <paramref name="target"/> - for a jump: the C64
     /// alone, its SID writes only kept, to a few seconds before; then with the chips, so they sound
-    /// as the music has them there. A tune that reads a chip's oscillator or envelope has the chips
+    /// as the music has them there. A tune that reads the first chip's oscillator or envelope is answered by a
+    /// model of them alone; one that reads another chip's has the chips
     /// run along from that read on, so it goes the way it would. The tune's samples, its rows' and
-    /// its scopes', count on from there.</summary>
-    public void SkipTo(long target, CancellationToken cancel = default)
+    /// its scopes', count on from there. With <paramref name="places"/>, kept by another C64 that has played
+    /// the tune already, it is run from the last of them before, not from where it is.</summary>
+    public void SkipTo(long target, CancellationToken cancel = default, C64Places? places = null)
     {
         if (target <= 0)
             return;
@@ -267,6 +271,10 @@ public sealed class C64PlaybackEngine : IWaveProvider, IScopeSource, ISidPort
         if (fastUntil > _tune.Computer.Cycle)
         {
             _skipping = true;
+            _skipReads = new VoiceThreeReads(_chips[0], _model, _chipCycle);
+            if (_fm is null && !File.IsSidplayer
+                && places?.Before(fastUntil, _model) is { } kept && kept.Cycle > _tune.Computer.Cycle)
+                GoOnFrom(kept);
             while (_skipping && _tune.Computer.Cycle < fastUntil)
             {
                 cancel.ThrowIfCancellationRequested();
@@ -277,7 +285,9 @@ public sealed class C64PlaybackEngine : IWaveProvider, IScopeSource, ISidPort
                 // The chips take up from here: what was written to them is where the music is.
                 _skipping = false;
                 _chipCycle = _tune.Computer.Cycle;
+                _skipReads.TakeTo(_chips[0], _chipCycle);
             }
+            _skipReads = null;
         }
         while (_tune.Computer.Cycle < targetCycle)
         {
@@ -297,6 +307,28 @@ public sealed class C64PlaybackEngine : IWaveProvider, IScopeSource, ISidPort
         lock (_scopeLock)
             _scopeWritten = target;
     }
+
+    /// <summary>The C64 taken to a place kept, and the chips' registers to what was in them there.</summary>
+    private void GoOnFrom(C64.Snapshot kept)
+    {
+        _tune.Computer.GoOnFrom(kept);
+        for (int chip = 0; chip < Math.Min(_chips.Length, kept.Quiet.Length); chip++)
+        {
+            var registers = kept.Quiet[chip].Registers;
+            for (int register = 0; register < registers.Length; register++)
+            {
+                _chips[chip].Write(register, registers[register]);
+                _registers[chip][register] = registers[register];
+            }
+        }
+        _skipReads = kept.Sid?.Copy() ?? new VoiceThreeReads(_chips[0], _model, kept.Cycle);
+    }
+
+    /// <summary>The first chip as it is read while <see cref="_skipping"/>.</summary>
+    private VoiceThreeReads? _skipReads;
+
+    /// <summary>What the first chip is.</summary>
+    private readonly ChipModel _model;
 
     /// <summary>The cycles Sidplayer music's FLG commands were played on - each a song's next line of
     /// words - in order; a stereo tune's two players flagging together counted once.</summary>
@@ -636,6 +668,8 @@ public sealed class C64PlaybackEngine : IWaveProvider, IScopeSource, ISidPort
             return;
         if (!_skipping)
             ClockTo(cycle);
+        else if (chip == 0)
+            _skipReads!.Write(cycle, register, value);
         _chips[chip].Write(register, value);
         _registers[chip][register] = value & 0xFF;
         if (chip == 0 && register == 0x18 && !PlaysDigi)
@@ -696,9 +730,11 @@ public sealed class C64PlaybackEngine : IWaveProvider, IScopeSource, ISidPort
         if (_skipping)
         {
             // The oscillator or envelope read - the music may wait on it, or take a random number
-            // from it: from here the chips run along.
+            // from it: the first chip's are known, for another's the chips run along from here.
             if ((register & 0x1F) is not (0x1B or 0x1C))
                 return (byte)_chips[chip].Read(register);
+            if (chip == 0)
+                return (byte)_skipReads!.Read(cycle, register & 0x1F);
             _skipping = false;
             _chipCycle = cycle;
         }

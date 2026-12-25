@@ -1,5 +1,6 @@
 using MagPlay.Score;
 using MagSid.Playback;
+using MagSid.Sid;
 
 namespace MagPlay.C64;
 
@@ -58,7 +59,10 @@ public sealed class SidTune
         if (file.IsBasic)
             return LoadBasic(file, song, sid, record);
 
-        var machine = new C64(file.IsNtsc ? Machine.Ntsc : Machine.Pal, file.ExtraSids, sid, record);
+        var machine = new C64(file.IsNtsc ? Machine.Ntsc : Machine.Pal, file.ExtraSids, sid, record)
+        {
+            SidModel = file.Is8580 ? ChipModel.Mos8580 : ChipModel.Mos6581,
+        };
         if (file.RequiresFmOpl)
             machine.Expander = new SoundExpander(Machines.ClockHz(machine.Machine));
         // What the KERNAL leaves for a tune that asks which machine it is on, to set its pitches and
@@ -94,7 +98,7 @@ public sealed class SidTune
     /// </summary>
     private static SidTune LoadBasic(SidFile file, int song, ISidPort? sid, bool record)
     {
-        var machine = new C64(file.IsNtsc ? Machine.Ntsc : Machine.Pal, file.ExtraSids, sid, record);
+        var machine = new C64(file.IsNtsc ? Machine.Ntsc : Machine.Pal, file.ExtraSids, sid, record) { SidModel = file.Is8580 ? ChipModel.Mos8580 : ChipModel.Mos6581 };
         if (file.RequiresFmOpl)
             machine.Expander = new SoundExpander(Machines.ClockHz(machine.Machine));
         BasicRoms.Install(machine);
@@ -114,6 +118,10 @@ public sealed class SidTune
     /// <summary>Runs the tune on for <paramref name="cycles"/> cycles.</summary>
     public void Run(long cycles) => Computer.RunUntil(Computer.Cycle + cycles);
 
+    /// <summary>Where the tune's places are kept as <see cref="RunUnlessHalted"/> plays through them; null
+    /// for nowhere.</summary>
+    public C64Places? Places { get; set; }
+
     /// <summary>Whether the tune has halted the CPU with a JAM - which a real 6510 cannot get out of
     /// either, so that what it played up to there is all it plays.</summary>
     public bool Halted { get; private set; }
@@ -126,7 +134,16 @@ public sealed class SidTune
             return false;
         try
         {
-            Run(cycles);
+            if (Places is not { } places)
+            {
+                Run(cycles);
+                return true;
+            }
+            for (long end = Computer.Cycle + cycles; Computer.Cycle < end;)
+            {
+                Run(Math.Min(end - Computer.Cycle, C64Places.Slice));
+                places.Pass(Computer);
+            }
             return true;
         }
         catch (SidPlaybackException ex) when (ex.Halts)

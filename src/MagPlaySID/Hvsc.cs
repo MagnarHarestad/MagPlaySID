@@ -30,6 +30,9 @@ internal static class Hvsc
 
     private static string ListPath => System.IO.Path.Combine(Root, "DOCUMENTS", "Songlengths.md5");
 
+    /// <summary>The list downloaded for browsing HVSC online, when it has been.</summary>
+    public static string? OwnList => File.Exists(ListPath) ? ListPath : null;
+
     /// <summary>Whether the list can be read without HVSC online: from the user's copy, or kept.</summary>
     public static bool ListHere => HvscArchive.ListFile is not null || File.Exists(ListPath);
 

@@ -92,6 +92,34 @@ internal static class SongLengths
         HvscLengths.TryGetValue(key, out var songs) && songs.TryGetValue(song.ToString(CultureInfo.InvariantCulture), out var text)
             ? Parse(text) : null;
 
+    /// <summary>
+    /// The length <paramref name="song"/> is likely to have, before it has been measured: as it was when the
+    /// tune was played before, or else what HVSC says - its whole list is read when it is on this computer,
+    /// by <paramref name="fileKey"/>, the MD5 of the tune's file. Null for a tune nothing is known of. Not
+    /// for the window's thread: the list is some five megabytes.
+    /// </summary>
+    public static TimeSpan? Likely(string key, string? fileKey, int song)
+    {
+        if (Hvsc(key, song) is { } unmeasured)
+            return unmeasured;
+        if (fileKey is null || (HvscArchive.ListFile ?? MagPlaySid.Hvsc.OwnList) is not { } list)
+            return null;
+        try
+        {
+            foreach (var line in File.ReadLines(list))
+            {
+                if (line.Length <= fileKey.Length || line[fileKey.Length] != '=' || !line.StartsWith(fileKey, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                var lengths = line[(fileKey.Length + 1)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                return song >= 1 && song <= lengths.Length ? Parse(lengths[song - 1]) : null;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+        return null;
+    }
+
     /// <summary>The user's length for a song set, or with null taken away - kept in songlengths.json
     /// by the tune's key, with its name.</summary>
     public static void SetUser(string key, string path, string tune, int song, TimeSpan? length)
