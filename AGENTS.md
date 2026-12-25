@@ -126,6 +126,12 @@ agent's own memory stays on the computer it was written on, so anything every co
   scene is split in three shaders, built one per picture behind the plain fallback. A chimney's place is
   worked out both in C# (`Chimney`) and in the shader (`town`): change them together. SkSL here also has
   no `mod` and no `atan` of two numbers.
+- **How fast a meter is** depends on the card's own speed, which falls to a tenth when it has little to do: a
+  meter that takes 3 ms flat out took 10 at sixty pictures a second, and 25 at the card's idle speed. Time it at the
+  pace of the window, or on Windows' software device (ANGLE's WARP), whose times are steady. `PixelBudget` times the Christmas meter now and then and makes
+  fewer pixels when it is too slow. In its shader, `town` and `team` leave out what is far away by boxes round each
+  group of things (a box too small makes edges disappear), and `ReachSource` first finds how far each 4 by 4
+  square of rays goes through clear air.
 - **The Dancer meter** (`Player/FaceView.cs`, menu name Dancer, class still Face): a dancer posed by a
   skeleton of 19 bones. Her model is `Player/Face/dancer.gz`, made from Blender's human base mesh by
   `3d-objects/export-dancer.py` (how to run it is at its top). No embedded resource may be named
@@ -147,9 +153,9 @@ agent's own memory stays on the computer it was written on, so anything every co
     by reflection, set its camera fields, call `DrawSelf` on an `SKSurface` and save PNGs. That is how
     her shape has been checked; such tools belong in a scratch folder, not the repo.
 
-## 6. State (2026-12-25)
+## 6. State (2026-12-26)
 
-Released 2.11 (`v2.11`): heavy digi tunes open and jump at once, song lengths take in filter sweeps, a clearer instrument panel. 2.10: several tunes selected and carried, the sound first when the computer is busy, glides in the notes, the Dancer's clothes. 2.9: repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
+Released 2.12 (`v2.12`): the Christmas meter is lighter and keeps up with slower graphics cards. 2.11: heavy digi tunes open and jump at once, song lengths take in filter sweeps, a clearer instrument panel. 2.10: several tunes selected and carried, the sound first when the computer is busy, glides in the notes, the Dancer's clothes. 2.9: repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
 fireworks and Christmas sleigh. 2.6: the user's copy of
 HVSC keeps itself up to date (`HvscKeeper.cs`,
 `HvscPlaceWindow.cs`: asked once where it is to be kept, copied there, then updated; playlists follow

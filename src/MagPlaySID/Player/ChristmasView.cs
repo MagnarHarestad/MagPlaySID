@@ -17,7 +17,7 @@ namespace MagPlaySid.Player;
 /// </summary>
 internal sealed class ChristmasView : ShaderMeterView
 {
-    private static readonly SKRuntimeEffect? City = Compile(CitySource), Sky = Compile(SkySource), Team = Compile(TeamSource), Finish = Compile(FilmSource);
+    private static readonly SKRuntimeEffect? Reach = Compile(ReachSource), City = Compile(CitySource), Sky = Compile(SkySource), Team = Compile(TeamSource), Finish = Compile(FilmSource);
 
     /// <summary>Drawn in <see cref="DrawSelf"/>, not by the base's one shader.</summary>
     protected override SKRuntimeEffect? Effect => null;
@@ -35,7 +35,7 @@ internal sealed class ChristmasView : ShaderMeterView
     {
         Fly(look);
         Film(width / height);
-        if (gpu is null || Sky is null || City is null || Team is null || Finish is null)
+        if (gpu is null || Sky is null || Reach is null || City is null || Team is null || Finish is null)
             Plain(canvas, width, height, look);
         else
             Filmed(canvas, gpu, width, height, look);
@@ -362,21 +362,26 @@ internal sealed class ChristmasView : ShaderMeterView
     // ---------------------------------------------------------------------------------------------
     // With the graphics card.
 
+    /// <summary>The side of the squares of the picture whose way through clear air is found for all their
+    /// rays at once, in the scene's pixels: as in the shader.</summary>
+    private const int Square = 4;
+
     private static readonly (SKRuntimeEffect? Effect, SKBlendMode How)[] Layers =
-        [(Sky, SKBlendMode.Src), (City, SKBlendMode.SrcOver), (Team, SKBlendMode.SrcOver)];
+        [(Sky, SKBlendMode.Src), (Reach, SKBlendMode.Src), (City, SKBlendMode.SrcOver), (Team, SKBlendMode.SrcOver)];
 
     /// <summary>How far the building of the layers' shaders has come on this graphics card.</summary>
     private int _built;
 
     private GRContext? _gpu;
     private int _w, _h;
-    private SKSurface? _scene, _near, _far, _out;
+    private SKSurface? _scene, _clear, _near, _far, _out;
 
     private bool Surfaces(GRContext gpu, int w, int h)
     {
         if (_gpu != gpu || _w != w || _h != h || _out is null)
         {
             _scene?.Dispose();
+            _clear?.Dispose();
             _near?.Dispose();
             _far?.Dispose();
             _out?.Dispose();
@@ -388,22 +393,25 @@ internal sealed class ChristmasView : ShaderMeterView
             SKSurface? Make(int part) => SKSurface.Create(gpu, false,
                 new SKImageInfo(Math.Max(1, (w + part - 1) / part), Math.Max(1, (h + part - 1) / part), SKColorType.Rgba8888, SKAlphaType.Premul));
             _scene = Make(1);
+            _clear = Make(Square);
             _near = Make(2);
             _far = Make(8);
             _out = Make(1);
         }
-        return _scene is not null && _near is not null && _far is not null && _out is not null;
+        return _scene is not null && _clear is not null && _near is not null && _far is not null && _out is not null;
     }
 
     private readonly float[] _parcelAt = new float[Parcels * 4], _parcelTurn = new float[Parcels * 4], _given = new float[Gifts * 4];
+
+    private readonly PixelBudget _budget = new(1_300_000);
 
     private static float[] Three(Vector3 v) => [v.X, v.Y, v.Z];
 
     private void Filmed(SKCanvas canvas, GRContext gpu, float width, float height, Look look)
     {
         float scale = Math.Max(0.5f, canvas.TotalMatrix.ScaleX);
-        // Every pixel's ray is followed through the city: at most about 1.3 million of them.
-        float detail = Math.Min(1, MathF.Sqrt(1_300_000 / (width * height * scale * scale)));
+        // Every pixel's ray is followed through the city: only as many as the graphics card has time for.
+        float detail = Math.Min(1, MathF.Sqrt(_budget.Most / (width * height * scale * scale)));
         int w = Math.Max(1, (int)(width * scale * detail)), h = Math.Max(1, (int)(height * scale * detail));
         if (!Surfaces(gpu, w, h))
             return;
@@ -465,9 +473,15 @@ internal sealed class ChristmasView : ShaderMeterView
             Set("parcelAt", _parcelAt);
             Set("parcelTurn", _parcelTurn);
             Set("given", _given);
-            using var shader = effect.ToShader(true, uniforms, new SKRuntimeEffectChildren(effect));
+            var children = new SKRuntimeEffectChildren(effect);
+            using var clearNow = children.Contains("clear") ? _clear!.Snapshot() : null;
+            using var clear = clearNow?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+            if (clear is not null)
+                children["clear"] = clear;
+            using var shader = effect.ToShader(true, uniforms, children);
             using var paint = new SKPaint { Shader = shader, BlendMode = how };
-            _scene!.Canvas.DrawRect(0, 0, building ? 1 : w, building ? 1 : h, paint);
+            var on = effect == Reach ? _clear! : _scene!;
+            on.Canvas.DrawRect(0, 0, building ? 1 : w, building ? 1 : h, paint);
         }
         _scene!.Canvas.ResetMatrix();
         // The graphics card's driver builds each shader the first time it is drawn with, a second or
@@ -480,6 +494,7 @@ internal sealed class ChristmasView : ShaderMeterView
             Plain(canvas, width, height, look);
             return;
         }
+        bool timed = _budget.Begin(gpu);
         foreach (var (effect, how) in Layers)
             Lay(effect!, how);
         Air(w, h, 900);
@@ -488,7 +503,19 @@ internal sealed class ChristmasView : ShaderMeterView
         // What is bright glows: the lights, the windows, the moon.
         Shrink(_scene, _near!, 0.5f, Math.Max(1, h * 0.003f), 0.62f);
         Shrink(_near!, _far!, 0.25f, Math.Max(1, h * 0.006f));
-        using var sceneNow = _scene.Snapshot();
+        Finished(canvas, width, height, detail);
+        if (timed)
+        {
+            canvas.Flush();
+            _budget.End(gpu, w * h);
+        }
+    }
+
+    /// <summary>The picture with its glow, onto the window.</summary>
+    private void Finished(SKCanvas canvas, float width, float height, float detail)
+    {
+        int w = _w, h = _h;
+        using var sceneNow = _scene!.Snapshot();
         using var nearNow = _near!.Snapshot();
         using var farNow = _far!.Snapshot();
         using var scene = sceneNow.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
@@ -498,6 +525,15 @@ internal sealed class ChristmasView : ShaderMeterView
         using (var shader = Finish!.ToShader(true, new SKRuntimeEffectUniforms(Finish), children))
         using (var paint = new SKPaint { Shader = shader, BlendMode = SKBlendMode.Src, FilterQuality = SKFilterQuality.Low })
         {
+            if (detail >= 1)
+            {
+                // As many pixels as the window has: straight there.
+                canvas.Save();
+                canvas.Scale(width / w, height / h);
+                canvas.DrawRect(0, 0, w, h, paint);
+                canvas.Restore();
+                return;
+            }
             _out!.Canvas.ResetMatrix();
             _out.Canvas.DrawRect(0, 0, w, h, paint);
         }
@@ -565,6 +601,7 @@ internal sealed class ChristmasView : ShaderMeterView
     // reflect, loops of a fixed length. A distance to a thing is in metres; what the thing is made
     // of goes with it as a number, in y.
     private const string Common = """
+        const float SQUARE = 4.0;
         uniform float2 resolution;
         uniform float3 eye;
         uniform float3 ahead;
@@ -866,8 +903,8 @@ internal sealed class ChristmasView : ShaderMeterView
         }
         """;
 
-    // The streets of houses, laid over the sky and the towers.
-    private const string CitySource = Common + """
+    // The distance to the streets of houses.
+    private const string TownCode = """
         // ---- The city --------------------------------------------------------------------------
 
         // Streets lie 56 m apart: x across the nearest one.
@@ -875,7 +912,9 @@ internal sealed class ChristmasView : ShaderMeterView
             return x - 56.0 * floor(x / 56.0 + 0.5);
         }
 
-        float2 town(float3 p) {
+        // Each group of things is worked out only near it: further from it than away, the distance to
+        // a box round it will do. The shadows need the things' own a little further off than the rays do.
+        float2 town(float3 p, float away) {
             float street = floor(p.x / 56.0 + 0.5);
             float x = p.x - 56.0 * street;
             float s = x >= 0.0 ? 1.0 : -1.0;
@@ -886,96 +925,169 @@ internal sealed class ChristmasView : ShaderMeterView
             float odd = rest(kind, 2.0);
 
             // Snow: ploughed off the street into banks, deep on the gardens.
-            float lump = noise(p.xz * 0.9) * 0.16;
-            float ground = 0.32 * ease(4.6, 5.3, ax) + 0.32 * exp(-(ax - 5.4) * (ax - 5.4) * 5.0) * (0.6 + lump * 4.0) + lump * ease(5.0, 8.5, ax);
-            float2 d = float2((p.y - ground) * 0.85, 1.0);
+            float2 d = float2(p.y - 0.9, 1.0);
+            if (d.x < away) {
+                float lump = noise(p.xz * 0.9) * 0.16;
+                float ground = 0.32 * ease(4.6, 5.3, ax) + 0.32 * exp(-(ax - 5.4) * (ax - 5.4) * 5.0) * (0.6 + lump * 4.0) + lump * ease(5.0, 8.5, ax);
+                d.x = (p.y - ground) * 0.85;
+            }
 
             // The house: walls, a roof over them, a chimney.
             float3 h = float3(ax - 17.0, p.y, z);
             float wall = odd > 0.5 ? 7.2 : 4.6;
-            float d1 = box(h - float3(0.0, wall * 0.5, 0.0), float3(4.6, wall * 0.5, 5.6));
-            // A lower wing toward the street, on some.
-            if (kind > 1.5 && kind < 3.5) {
-                d1 = min(d1, box(h - float3(-5.4, 1.45, 2.6), float3(1.6, 1.45, 2.4)));
-                d = nearer(d, box(h - float3(-5.4, 3.08, 2.6), float3(1.9, 0.18, 2.7)), 3.0);
+            // The eaves are the widest of it: 7.2 m to each side where they face the next house.
+            float off = box(h - float3(-0.4, 0.5 * wall + 2.2, 0.0), float3(7.0, 0.5 * wall + 2.2, 7.3));
+            if (off > away) {
+                d.x = min(d.x, off);
+            } else {
+                float d1 = box(h - float3(0.0, wall * 0.5, 0.0), float3(4.6, wall * 0.5, 5.6));
+                // A lower wing toward the street, on some.
+                if (kind > 1.5 && kind < 3.5) {
+                    d1 = min(d1, box(h - float3(-5.4, 1.45, 2.6), float3(1.6, 1.45, 2.4)));
+                    d = nearer(d, box(h - float3(-5.4, 3.08, 2.6), float3(1.9, 0.18, 2.7)), 3.0);
+                }
+                d = nearer(d, d1, 2.0);
+                float3 r = kind < 2.5 ? h : h.zyx;
+                float2 half2 = kind < 2.5 ? float2(5.2, 6.2) : float2(6.2, 5.2);
+                float slope = 3.1 / half2.x;
+                float roof = (abs(r.x) * slope + (r.y - wall) - 3.1) / sqrt(1.0 + slope * slope);
+                // A shell on top, open under the eaves; the gables under it are wall.
+                float shell = max(max(roof - 0.12, -roof - 0.16), max(abs(r.z) - half2.y, wall - 0.35 - r.y));
+                d = nearer(d, shell, 3.0);
+                d = nearer(d, max(max(roof, abs(r.z) - half2.y + 0.6), wall - 0.2 - r.y), 2.0);
+                float3 c = h - float3(odd < 0.5 ? 2.2 : -2.2, wall + 2.1, kind < 1.5 ? 2.0 : -2.0);
+                float stack = max(box(c, float3(0.62, 2.1, 0.62)), -box(c - float3(0.0, 2.1, 0.0), float3(0.38, 0.7, 0.38)));
+                d = nearer(d, stack, 4.0);
+                d = nearer(d, max(box(c - float3(0.0, 1.85, 0.0), float3(0.76, 0.12, 0.76)), -box(c - float3(0.0, 2.1, 0.0), float3(0.38, 0.7, 0.38))), 4.0);
+                // The porch: a step, a small roof on two posts.
+                d = nearer(d, box(h - float3(-5.5, 2.75, -1.6), float3(1.1, 0.12, 1.5)), 3.0);
+                d = nearer(d, max(length(float2(h.x + 6.4, abs(h.z + 1.6) - 1.3)) - 0.09, p.y - 2.7), 8.0);
             }
-            d = nearer(d, d1, 2.0);
-            float3 r = kind < 2.5 ? h : h.zyx;
-            float2 half2 = kind < 2.5 ? float2(5.2, 6.2) : float2(6.2, 5.2);
-            float slope = 3.1 / half2.x;
-            float roof = (abs(r.x) * slope + (r.y - wall) - 3.1) / sqrt(1.0 + slope * slope);
-            // A shell on top, open under the eaves; the gables under it are wall.
-            float shell = max(max(roof - 0.12, -roof - 0.16), max(abs(r.z) - half2.y, wall - 0.35 - r.y));
-            d = nearer(d, shell, 3.0);
-            d = nearer(d, max(max(roof, abs(r.z) - half2.y + 0.6), wall - 0.2 - r.y), 2.0);
-            float3 c = h - float3(odd < 0.5 ? 2.2 : -2.2, wall + 2.1, kind < 1.5 ? 2.0 : -2.0);
-            float stack = max(box(c, float3(0.62, 2.1, 0.62)), -box(c - float3(0.0, 2.1, 0.0), float3(0.38, 0.7, 0.38)));
-            d = nearer(d, stack, 4.0);
-            d = nearer(d, max(box(c - float3(0.0, 1.85, 0.0), float3(0.76, 0.12, 0.76)), -box(c - float3(0.0, 2.1, 0.0), float3(0.38, 0.7, 0.38))), 4.0);
-            // The porch: a step, a small roof on two posts.
-            d = nearer(d, box(h - float3(-5.5, 2.75, -1.6), float3(1.1, 0.12, 1.5)), 3.0);
-            d = nearer(d, max(length(float2(h.x + 6.4, abs(h.z + 1.6) - 1.3)) - 0.09, p.y - 2.7), 8.0);
 
             // A fir in the garden, hung with lights; a snowman on some lots.
             float3 f = float3(ax - 9.6, p.y - 0.2, z - 6.0);
             float fr = length(f.xz);
-            float tier = fract(f.y * 0.95);
-            float fir = (fr - max(0.0, 1.0 - f.y / 5.2) * (1.55 + 0.5 * (1.0 - tier) + 0.1 * sin(f.x * 7.0 + f.y * 3.0) * sin(f.z * 7.0))) * 0.5;
-            d = nearer(d, max(fir, max(0.5 - f.y, f.y - 5.2)), 5.0);
-            d = nearer(d, max(fr - 0.16, f.y - 0.8), 6.0);
+            off = max(fr - 2.3, f.y - 5.3);
+            if (off > away) {
+                d.x = min(d.x, off);
+            } else {
+                float tier = fract(f.y * 0.95);
+                float fir = (fr - max(0.0, 1.0 - f.y / 5.2) * (1.55 + 0.5 * (1.0 - tier) + 0.1 * sin(f.x * 7.0 + f.y * 3.0) * sin(f.z * 7.0))) * 0.5;
+                d = nearer(d, max(fir, max(0.5 - f.y, f.y - 5.2)), 5.0);
+                d = nearer(d, max(fr - 0.16, f.y - 0.8), 6.0);
+            }
             if (kind > 0.5 && kind < 2.5) {
                 float3 m = float3(ax - 9.4, p.y - 0.75, z + 4.2);
-                float man = blend(blend(length(m) - 0.62, length(m - float3(0.0, 0.8, 0.0)) - 0.44, 0.1), length(m - float3(0.0, 1.42, 0.0)) - 0.3, 0.06);
-                d = nearer(d, man, 14.0);
-                d = nearer(d, max(length((m - float3(0.0, 1.8, 0.0)).xz) - (m.y < 1.7 ? 0.36 : 0.22), abs(m.y - 1.86) - 0.2), 13.0);
+                off = length(m - float3(0.0, 0.7, 0.0)) - 1.5;
+                if (off > away) {
+                    d.x = min(d.x, off);
+                } else {
+                    float man = blend(blend(length(m) - 0.62, length(m - float3(0.0, 0.8, 0.0)) - 0.44, 0.1), length(m - float3(0.0, 1.42, 0.0)) - 0.3, 0.06);
+                    d = nearer(d, man, 14.0);
+                    d = nearer(d, max(length((m - float3(0.0, 1.8, 0.0)).xz) - (m.y < 1.7 ? 0.36 : 0.22), abs(m.y - 1.86) - 0.2), 13.0);
+                }
             }
 
             // A palm by the pavement, lights wound round its trunk, snow on its leaves.
             float3 t = float3(ax - 7.6 - 0.25 * sin(p.y * 0.35), p.y, z + 6.6);
             float tr = length(t.xz);
-            d = nearer(d, max(tr - 0.2 + 0.03 * sin(p.y * 9.0), p.y - 7.4), 7.0);
-            if (p.y > 4.5 && tr < 4.5) {
-                float a = angle(t.z, t.x) * 9.0 / 6.28318;
-                float leaf = (abs(fract(a) - 0.5) / 9.0 * 6.28318) * tr;
-                float droop = 7.5 + 0.55 * tr - 0.3 * tr * tr + 0.25 * sin(floor(a) * 2.4) * tr * 0.5;
-                float blade = max(max(abs(p.y - droop) - 0.07 + leaf * 0.12, leaf - 0.34 * ease(2.9, 0.6, tr) - 0.02), tr - 2.9);
-                d = nearer(d, blade * 0.5, 15.0);
+            off = max(tr - 3.0, p.y - 8.4);
+            if (off > away) {
+                d.x = min(d.x, off);
+            } else {
+                d = nearer(d, max(tr - 0.2 + 0.03 * sin(p.y * 9.0), p.y - 7.4), 7.0);
+                if (p.y > 4.5 && tr < 4.5) {
+                    float a = angle(t.z, t.x) * 9.0 / 6.28318;
+                    float leaf = (abs(fract(a) - 0.5) / 9.0 * 6.28318) * tr;
+                    float droop = 7.5 + 0.55 * tr - 0.3 * tr * tr + 0.25 * sin(floor(a) * 2.4) * tr * 0.5;
+                    float blade = max(max(abs(p.y - droop) - 0.07 + leaf * 0.12, leaf - 0.34 * ease(2.9, 0.6, tr) - 0.02), tr - 2.9);
+                    d = nearer(d, blade * 0.5, 15.0);
+                }
             }
 
-            // A street lamp, and lights hung over the street from it to the one across.
-            float pole = max(length(float2(ax - 6.5, z)) - 0.09, p.y - 6.6);
-            pole = min(pole, box(float3(ax - 5.7, p.y - 6.6, z), float3(0.85, 0.06, 0.06)));
-            d = nearer(d, pole, 8.0);
-            d = nearer(d, box(float3(ax - 5.0, p.y - 6.5, z), float3(0.4, 0.07, 0.16)), 9.0);
-            float hang = 5.5 + ax * ax * 0.042;
-            d = nearer(d, max((length(float2(p.y - hang, z)) - 0.06 - 0.05 * abs(sin(x * 5.0))) * 0.7, ax - 5.1), 10.0);
-            if (ax < 1.5) {
-                // A star in the middle.
-                float2 q = float2(x, p.y - 5.2);
-                float a = angle(q.x, q.y);
-                float star = length(q) * (0.8 + 0.42 * abs(fract(a * 5.0 / 6.28318 + 0.5) - 0.5) * 2.0) - 0.62;
-                d = nearer(d, max(star * 0.6, abs(z) - 0.07), 16.0);
-            }
+            off = max(ax - 6.7, p.y - 6.8);
+            if (off > away) {
+                d.x = min(d.x, off);
+            } else {
+                // A street lamp, and lights hung over the street from it to the one across.
+                float pole = max(length(float2(ax - 6.5, z)) - 0.09, p.y - 6.6);
+                pole = min(pole, box(float3(ax - 5.7, p.y - 6.6, z), float3(0.85, 0.06, 0.06)));
+                d = nearer(d, pole, 8.0);
+                d = nearer(d, box(float3(ax - 5.0, p.y - 6.5, z), float3(0.4, 0.07, 0.16)), 9.0);
+                float hang = 5.5 + ax * ax * 0.042;
+                d = nearer(d, max((length(float2(p.y - hang, z)) - 0.06 - 0.05 * abs(sin(x * 5.0))) * 0.7, ax - 5.1), 10.0);
+                if (ax < 1.5) {
+                    // A star in the middle.
+                    float2 q = float2(x, p.y - 5.2);
+                    float a = angle(q.x, q.y);
+                    float star = length(q) * (0.8 + 0.42 * abs(fract(a * 5.0 / 6.28318 + 0.5) - 0.5) * 2.0) - 0.62;
+                    d = nearer(d, max(star * 0.6, abs(z) - 0.07), 16.0);
+                }
 
-            // Cars, one way on each side.
-            float where = s > 0.0 ? cars.x : cars.z;
-            float cz = p.z - where;
-            cz = cz - 36.0 * floor(cz / 36.0 + 0.5);
-            float3 v = float3(ax - 2.4, p.y, cz * s);
-            float body = box(v - float3(0.0, 0.62, 0.0), float3(0.82, 0.2, 2.1)) - 0.12;
-            float cabin = box(float3(v.x * (1.0 + 0.28 * max(0.0, v.y - 0.9)), v.y - 1.12, v.z * (1.0 + 0.5 * max(0.0, v.y - 0.85)) + 0.25), float3(0.74, 0.3, 1.15)) - 0.06;
-            d = nearer(d, body, 11.0);
-            d = nearer(d, cabin * 0.85, 12.0);
-            float3 wheel = float3(abs(v.x) - 0.84, v.y - 0.34, abs(v.z) - 1.35);
-            d = nearer(d, max(length(wheel.yz) - 0.34, abs(wheel.x) - 0.12), 13.0);
+                // Cars, one way on each side.
+                off = p.y - 1.6;
+                if (off > away) {
+                    d.x = min(d.x, off);
+                } else {
+                    float where = s > 0.0 ? cars.x : cars.z;
+                    float cz = p.z - where;
+                    cz = cz - 36.0 * floor(cz / 36.0 + 0.5);
+                    float3 v = float3(ax - 2.4, p.y, cz * s);
+                    float body = box(v - float3(0.0, 0.62, 0.0), float3(0.82, 0.2, 2.1)) - 0.12;
+                    float cabin = box(float3(v.x * (1.0 + 0.28 * max(0.0, v.y - 0.9)), v.y - 1.12, v.z * (1.0 + 0.5 * max(0.0, v.y - 0.85)) + 0.25), float3(0.74, 0.3, 1.15)) - 0.06;
+                    d = nearer(d, body, 11.0);
+                    d = nearer(d, cabin * 0.85, 12.0);
+                    float3 wheel = float3(abs(v.x) - 0.84, v.y - 0.34, abs(v.z) - 1.35);
+                    d = nearer(d, max(length(wheel.yz) - 0.34, abs(wheel.x) - 0.12), 13.0);
+                }
+            }
 
             // What stands on the next lot, over the street or on the next one is not known here:
-            // no longer steps than to there.
-            float edge = min(9.7 - abs(z), min(ax + 1.3, 28.0 - ax + 5.0));
+            // no longer steps than to there. The next lot's garden is lower and nearer than its house.
+            float edge = min(min(10.8 - abs(z), max(9.7 - abs(z), max(ax - 10.6, p.y - 8.4))),
+                             min(min(ax + 9.6, 32.4 - ax), max(ax + 1.3, p.y - 7.4)));
             d.x = min(d.x, max(edge, 0.25));
             return d;
         }
 
+        // How far along a ray the houses begin, coming from above: under the highest chimney.
+        float roofs(float down) {
+            return eye.y > 11.6 ? (down < 0.0 ? (11.6 - eye.y) / down : 1000.0) : 0.0;
+        }
+
+        """;
+
+    // How far the rays of a small square of the picture all go before the first of them can meet
+    // anything, as a share of 300 m in two bytes: one ray for the square, as wide as the square is.
+    private const string ReachSource = Common + TownCode + """
+        half4 main(float2 at) {
+            at = floor(at) * SQUARE + 0.5 * SQUARE;
+            float2 uv = float2(at.x - 0.5 * resolution.x, 0.5 * resolution.y - at.y) / resolution.y;
+            float3 rd = normalize(ahead * focal + right * uv.x + up * uv.y) + 0.00001;
+            float wide = 0.75 * SQUARE / (resolution.y * focal);
+            float t = roofs(rd.y - wide);
+            float last = min(300.0, (91.0 - (rd.x > 0.0 ? 1.0 : -1.0) * eye.x) / max(abs(rd.x) - wide, 0.0001));
+            if (t < last) {
+                for (int i = 0; i < 80; i++) {
+                    float d = town(eye + rd * t, 0.6).x;
+                    float r = wide * t;
+                    if (d < r * 1.15 + 0.02) {
+                        break;
+                    }
+                    t += sqrt(d * d - r * r);
+                    if (t > last) {
+                        break;
+                    }
+                }
+            }
+            float far = t > last ? 65535.0 : floor(t / 300.0 * 65535.0);
+            float high1 = floor(far / 256.0);
+            return half4(half(high1 / 255.0), half((far - high1 * 256.0) / 255.0), 0.0, 1.0);
+        }
+        """;
+
+    // The streets of houses, laid over the sky and the towers.
+    private const string CitySource = Common + "uniform shader clear;\n" + TownCode + """
         half4 main(float2 at) {
             float2 uv = float2(at.x - 0.5 * resolution.x, 0.5 * resolution.y - at.y) / resolution.y;
             float3 rd = normalize(ahead * focal + right * uv.x + up * uv.y);
@@ -986,7 +1098,9 @@ internal sealed class ChristmasView : ShaderMeterView
             // The streets of houses end where the towers begin.
             float start = (91.0 - (rd.x > 0.0 ? 1.0 : -1.0) * eye.x) / abs(rd.x);
             // The streets of houses: only under the highest chimney, only where the houses are.
-            float t = eye.y > 11.6 ? (rd.y < 0.0 ? (11.6 - eye.y) / rd.y : 1000.0) : 0.0;
+            // From where the small picture made first says that the air is clear to.
+            float2 ahead1 = floor(sample(clear, floor(at / SQUARE) + 0.5).rg * 255.0 + 0.5);
+            float t = max(roofs(rd.y), (ahead1.x * 256.0 + ahead1.y) / 65535.0 * 300.0);
             float last = min(300.0, start);
             float made = 0.0;
             // One loop does it all, and town() is written in it once: first along the ray until it
@@ -1004,7 +1118,7 @@ internal sealed class ChristmasView : ShaderMeterView
                 for (int i = 0; i < 136; i++) {
                     float3 corner = stage < 1.5 ? float3(1.0, -1.0, -1.0) : stage < 2.5 ? float3(-1.0, -1.0, 1.0) : stage < 3.5 ? float3(-1.0, 1.0, -1.0) : float3(1.0);
                     float3 q = stage < 0.5 ? eye + rd * t : stage < 4.5 ? p + corner * small : stage < 5.5 ? p + n * 0.5 : stage < 6.5 ? p + n * 1.6 : p + n * 0.05 + moon * far;
-                    float2 d = town(q);
+                    float2 d = town(q, stage < 4.5 ? 0.6 : 2.4);
                     if (stage < 0.5) {
                         if (d.x < 0.0007 * t || i > 112) {
                             made = d.y;
@@ -1035,7 +1149,8 @@ internal sealed class ChristmasView : ShaderMeterView
                     } else {
                         free = min(free, 7.0 * d.x / far);
                         far += clamp(d.x, 0.25, 2.4);
-                        if (far > 16.0 || free < 0.02) {
+                        // Over the highest chimney there is nothing left to be in the way.
+                        if (far > 16.0 || free < 0.02 || p.y + moon.y * far > 11.6) {
                             break;
                         }
                     }
@@ -1294,63 +1409,74 @@ internal sealed class ChristmasView : ShaderMeterView
         float2 team(float3 p) {
             float ax = abs(p.x);
             float3 q = float3(ax, p.y, p.z);
-            // The sleigh: a tub open at the top, higher behind, its front curled up.
-            float rise = 0.5 + 0.34 * ease(0.1, -1.2, p.z) + 0.1 * ease(0.6, 1.4, p.z);
-            float3 b = p - float3(0.0, 0.42 + rise * 0.5, 0.0);
-            float wide = 0.72 + 0.1 * (p.y - 0.4);
-            float outer = box(b, float3(wide, rise, 1.28 + 0.16 * (p.y - 0.4))) - 0.08;
-            float inner = box(b - float3(0.0, 0.35, 0.0), float3(wide - 0.04, rise + 0.1, 1.2));
-            float tub = max(outer, -inner);
-            float2 d = float2(tub * 0.85, 30.0);
-            float curl = max(abs(length(p.yz - float2(1.22, 1.5)) - 0.24) - 0.05, ax - 0.84);
-            d = nearer(d, curl, 31.0);
-            d = nearer(d, max(abs(outer) - 0.045, abs(b.y - rise - 0.03) - 0.05), 31.0);
-            // The runners, their fronts curled too.
-            float run = stick(q, float3(0.66, -0.3, -1.7), float3(0.66, -0.3, 1.5), 0.05, 0.05);
-            float3 r = q - float3(0.66, 0.16, 1.5);
-            run = min(run, max(length(float2(length(r.yz) - 0.46, r.x)) - 0.05, -r.z - 0.02));
-            run = min(run, min(stick(q, float3(0.66, -0.3, -0.8), float3(0.6, 0.15, -0.7), 0.035, 0.035), stick(q, float3(0.66, -0.3, 0.8), float3(0.6, 0.15, 0.7), 0.035, 0.035)));
-            d = nearer(d, run, 31.0);
-            // The sack behind him, parcels out of it.
-            float sack = length((p - float3(0.0, 1.3, -0.68)) * float3(0.95, 0.85, 1.15)) - 0.6 + 0.025 * sin(p.x * 11.0) * sin(p.y * 9.0);
-            d = nearer(d, sack * 0.85, 32.0);
-            d = nearer(d, box(p - float3(-0.3, 1.98, -0.75), float3(0.2, 0.2, 0.2)), 33.0);
-            d = nearer(d, box(p - float3(0.2, 2.03, -0.85), float3(0.17, 0.27, 0.17)), 34.0);
-            // Santa.
-            float coat = blend(length((p - float3(0.0, 1.18, 0.22)) * float3(1.0, 1.0, 1.0)) - 0.47, length(p - float3(0.0, 1.6, 0.16)) - 0.33, 0.25);
-            float3 hand = mix(float3(0.24, 1.42, 0.86), float3(1.02, 2.1, 0.0), toss);
-            float3 elbow = mix(float3(0.5, 1.3, 0.5), float3(0.74, 1.62, 0.02), toss);
-            float arm = min(stick(p, float3(0.33, 1.68, 0.16), elbow, 0.14, 0.12), stick(p, elbow, hand, 0.12, 0.1));
-            arm = min(arm, min(stick(p, float3(-0.33, 1.68, 0.16), float3(-0.5, 1.3, 0.5), 0.14, 0.12), stick(p, float3(-0.5, 1.3, 0.5), float3(-0.24, 1.42, 0.84), 0.12, 0.1)));
-            coat = blend(coat, arm, 0.08);
-            coat = min(coat, stick(q, float3(0.2, 0.95, 0.4), float3(0.24, 0.92, 0.98), 0.17, 0.15));
-            d = nearer(d, coat, 35.0);
-            d = nearer(d, min(length(p - hand) - 0.115, length(p - float3(-0.24, 1.42, 0.86)) - 0.115), 36.0);
-            d = nearer(d, max(abs(p.y - 1.22) - 0.055, length(p - float3(0.0, 1.18, 0.22)) - 0.485), 36.0);
-            d = nearer(d, box(p - float3(0.0, 1.22, 0.7), float3(0.08, 0.075, 0.02)), 31.0);
-            float head = length(p - float3(0.0, 2.02, 0.22)) - 0.215;
-            d = nearer(d, min(head, length(p - float3(0.0, 2.02, 0.45)) - 0.05), 37.0);
-            float beard = blend(length((p - float3(0.0, 1.84, 0.34)) * float3(1.0, 0.85, 1.2)) - 0.2, length((p - float3(0.0, 1.95, 0.38)) * float3(0.8, 1.5, 1.0)) - 0.13, 0.05);
-            float trim = length(float2(length((p - float3(0.0, 2.13, 0.2)).xz) - 0.2, p.y - 2.13)) - 0.065;
-            float white = min(beard, min(trim, length(p - float3(0.05, 2.36, -0.32)) - 0.085));
-            white = min(white, length(p - mix(elbow, hand, 0.8)) - 0.125);
-            white = min(white, length(p - float3(-0.3, 1.4, 0.76)) - 0.125);
-            white = min(white, max(abs(p.x) - 0.06, length(p - float3(0.0, 1.18, 0.22)) - 0.49));
-            d = nearer(d, white, 38.0);
-            d = nearer(d, min(stick(p, float3(0.0, 2.16, 0.2), float3(0.02, 2.46, 0.02), 0.19, 0.1), stick(p, float3(0.02, 2.46, 0.02), float3(0.05, 2.38, -0.28), 0.1, 0.05)), 35.0);
+            // The reins and the shaft between the pairs.
+            float2 d = float2(stick(q, float3(0.24, 1.4, 0.9), float3(0.3, 0.98, 9.2), 0.014, 0.014), 25.0);
+            d = nearer(d, stick(p, float3(0.0, 0.45, 1.3), float3(0.0, 0.72, 10.6), 0.03, 0.02), 31.0);
+            // The sleigh and Santa, and a reindeer, only near them: else the distance to a box round them.
+            float off = box(p - float3(0.0, 1.12, 0.12), float3(1.2, 1.55, 2.0));
+            if (off > 0.3) {
+                d.x = min(d.x, off);
+            } else {
+                // The sleigh: a tub open at the top, higher behind, its front curled up.
+                float rise = 0.5 + 0.34 * ease(0.1, -1.2, p.z) + 0.1 * ease(0.6, 1.4, p.z);
+                float3 b = p - float3(0.0, 0.42 + rise * 0.5, 0.0);
+                float wide = 0.72 + 0.1 * (p.y - 0.4);
+                float outer = box(b, float3(wide, rise, 1.28 + 0.16 * (p.y - 0.4))) - 0.08;
+                float inner = box(b - float3(0.0, 0.35, 0.0), float3(wide - 0.04, rise + 0.1, 1.2));
+                float tub = max(outer, -inner);
+                d = nearer(d, tub * 0.85, 30.0);
+                float curl = max(abs(length(p.yz - float2(1.22, 1.5)) - 0.24) - 0.05, ax - 0.84);
+                d = nearer(d, curl, 31.0);
+                d = nearer(d, max(abs(outer) - 0.045, abs(b.y - rise - 0.03) - 0.05), 31.0);
+                // The runners, their fronts curled too.
+                float run = stick(q, float3(0.66, -0.3, -1.7), float3(0.66, -0.3, 1.5), 0.05, 0.05);
+                float3 r = q - float3(0.66, 0.16, 1.5);
+                run = min(run, max(length(float2(length(r.yz) - 0.46, r.x)) - 0.05, -r.z - 0.02));
+                run = min(run, min(stick(q, float3(0.66, -0.3, -0.8), float3(0.6, 0.15, -0.7), 0.035, 0.035), stick(q, float3(0.66, -0.3, 0.8), float3(0.6, 0.15, 0.7), 0.035, 0.035)));
+                d = nearer(d, run, 31.0);
+                // The sack behind him, parcels out of it.
+                float sack = length((p - float3(0.0, 1.3, -0.68)) * float3(0.95, 0.85, 1.15)) - 0.6 + 0.025 * sin(p.x * 11.0) * sin(p.y * 9.0);
+                d = nearer(d, sack * 0.85, 32.0);
+                d = nearer(d, box(p - float3(-0.3, 1.98, -0.75), float3(0.2, 0.2, 0.2)), 33.0);
+                d = nearer(d, box(p - float3(0.2, 2.03, -0.85), float3(0.17, 0.27, 0.17)), 34.0);
+                // Santa.
+                float coat = blend(length((p - float3(0.0, 1.18, 0.22)) * float3(1.0, 1.0, 1.0)) - 0.47, length(p - float3(0.0, 1.6, 0.16)) - 0.33, 0.25);
+                float3 hand = mix(float3(0.24, 1.42, 0.86), float3(1.02, 2.1, 0.0), toss);
+                float3 elbow = mix(float3(0.5, 1.3, 0.5), float3(0.74, 1.62, 0.02), toss);
+                float arm = min(stick(p, float3(0.33, 1.68, 0.16), elbow, 0.14, 0.12), stick(p, elbow, hand, 0.12, 0.1));
+                arm = min(arm, min(stick(p, float3(-0.33, 1.68, 0.16), float3(-0.5, 1.3, 0.5), 0.14, 0.12), stick(p, float3(-0.5, 1.3, 0.5), float3(-0.24, 1.42, 0.84), 0.12, 0.1)));
+                coat = blend(coat, arm, 0.08);
+                coat = min(coat, stick(q, float3(0.2, 0.95, 0.4), float3(0.24, 0.92, 0.98), 0.17, 0.15));
+                d = nearer(d, coat, 35.0);
+                d = nearer(d, min(length(p - hand) - 0.115, length(p - float3(-0.24, 1.42, 0.86)) - 0.115), 36.0);
+                d = nearer(d, max(abs(p.y - 1.22) - 0.055, length(p - float3(0.0, 1.18, 0.22)) - 0.485), 36.0);
+                d = nearer(d, box(p - float3(0.0, 1.22, 0.7), float3(0.08, 0.075, 0.02)), 31.0);
+                float head = length(p - float3(0.0, 2.02, 0.22)) - 0.215;
+                d = nearer(d, min(head, length(p - float3(0.0, 2.02, 0.45)) - 0.05), 37.0);
+                float beard = blend(length((p - float3(0.0, 1.84, 0.34)) * float3(1.0, 0.85, 1.2)) - 0.2, length((p - float3(0.0, 1.95, 0.38)) * float3(0.8, 1.5, 1.0)) - 0.13, 0.05);
+                float trim = length(float2(length((p - float3(0.0, 2.13, 0.2)).xz) - 0.2, p.y - 2.13)) - 0.065;
+                float white = min(beard, min(trim, length(p - float3(0.05, 2.36, -0.32)) - 0.085));
+                white = min(white, length(p - mix(elbow, hand, 0.8)) - 0.125);
+                white = min(white, length(p - float3(-0.3, 1.4, 0.76)) - 0.125);
+                white = min(white, max(abs(p.x) - 0.06, length(p - float3(0.0, 1.18, 0.22)) - 0.49));
+                d = nearer(d, white, 38.0);
+                d = nearer(d, min(stick(p, float3(0.0, 2.16, 0.2), float3(0.02, 2.46, 0.02), 0.19, 0.1), stick(p, float3(0.02, 2.46, 0.02), float3(0.05, 2.38, -0.28), 0.1, 0.05)), 35.0);
+            }
             // The team before him: four pairs, and Rudolph alone in front.
             float n = clamp(floor((p.z - 3.3) / 1.95 + 0.5), 0.0, 4.0);
             float3 e = float3(p.x, p.y - 0.12, p.z - 3.3 - n * 1.95);
             if (n < 3.5) {
                 e.x = ax - 0.58;
             }
-            float2 a = deer(e, n);
-            if (a.x < d.x) {
-                d = a;
+            off = box(e - float3(0.0, 0.98, 0.15), float3(0.5, 1.3, 1.25));
+            if (off > 0.3) {
+                d.x = min(d.x, off);
+            } else {
+                float2 a = deer(e, n);
+                if (a.x < d.x) {
+                    d = a;
+                }
             }
-            // The reins and the shaft between the pairs.
-            d = nearer(d, stick(q, float3(0.24, 1.4, 0.9), float3(0.3, 0.98, 9.2), 0.014, 0.014), 25.0);
-            d = nearer(d, stick(p, float3(0.0, 0.45, 1.3), float3(0.0, 0.72, 10.6), 0.03, 0.02), 31.0);
             return d;
         }
 
