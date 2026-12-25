@@ -16,23 +16,24 @@ namespace MagPlaySid;
 internal sealed class ArchivesWindow : Window
 {
     private readonly Settings _settings;
+    private readonly HvscKeeper _hvsc;
     private readonly Action<MusicSource?> _changed;
     private readonly TextBlock _local = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _online = new() { TextWrapping = TextWrapping.Wrap, Opacity = 0.8 };
     private readonly Button _download = new() { MinWidth = 80 };
-    private readonly Button _useFolder = new() { Content = "Use a folder...", MinWidth = 80 };
+    private readonly Button _useFolder = new() { Content = "Use another copy...", MinWidth = 80 };
     private readonly Button _from7z = new() { Content = "Install from a .7z...", MinWidth = 80 };
-    private readonly Button _forget = new() { Content = "Stop using it...", MinWidth = 80 };
+    private readonly Button _forget = new() { Content = "Play it online instead...", MinWidth = 80 };
     private readonly ProgressBar _bar = new() { Minimum = 0, Maximum = 1, Height = 6 };
     private readonly TextBlock _step = new() { TextWrapping = TextWrapping.Wrap };
     private readonly Button _stop = new() { Content = "Cancel", MinWidth = 80, HorizontalAlignment = HorizontalAlignment.Right };
     private readonly StackPanel _working = new() { Spacing = 8, IsVisible = false };
     private readonly CheckBox _show = new() { Content = "Show HVSC above the playlists" };
-    private readonly CheckBox _tell = new() { Content = "Tell me when a newer HVSC is out than my copy" };
+    private readonly CheckBox _tell = new() { Content = "Keep my HVSC up to date by itself" };
     private readonly TextBlock _modlandList = new() { TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _modlandKept = new() { TextWrapping = TextWrapping.Wrap, Opacity = 0.8 };
-    private readonly Button _modlandFetch = new() { Content = "Fetch the list again", MinWidth = 80 };
-    private readonly Button _modlandEmpty = new() { Content = "Remove the kept modules...", MinWidth = 80 };
+    private readonly Button _modlandFetch = new() { Content = "Update the list now", MinWidth = 80 };
+    private readonly Button _modlandEmpty = new() { Content = "Delete the kept tunes...", MinWidth = 80 };
     private readonly CheckBox _modlandShow = new() { Content = "Show Modland above the playlists" };
     private int? _modlandCount;
     private (int Count, long Bytes)? _modlandKeptSize;
@@ -44,11 +45,11 @@ internal sealed class ArchivesWindow : Window
     private readonly Dictionary<string, long?> _updateSizes = [];
     private string? _latestFailure;
     private bool _asking = true;
-    private CancellationTokenSource? _work;
 
-    public ArchivesWindow(Settings settings, Action<MusicSource?> changed)
+    public ArchivesWindow(Settings settings, HvscKeeper hvsc, Action<MusicSource?> changed)
     {
         _settings = settings;
+        _hvsc = hvsc;
         _changed = changed;
         Title = "Music archives";
         Width = 640;
@@ -57,7 +58,7 @@ internal sealed class ArchivesWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
         _show.IsChecked = !settings.HideHvsc;
-        _tell.IsChecked = settings.TellNewHvsc;
+        _tell.IsChecked = settings.UpdateHvsc;
         _show.IsCheckedChanged += (_, _) =>
         {
             _settings.HideHvsc = _show.IsChecked != true;
@@ -75,14 +76,14 @@ internal sealed class ArchivesWindow : Window
         _modlandEmpty.Click += (_, _) => _ = EmptyModlandAsync();
         _tell.IsCheckedChanged += (_, _) =>
         {
-            _settings.TellNewHvsc = _tell.IsChecked == true;
+            _settings.UpdateHvsc = _tell.IsChecked == true;
             _settings.Save();
         };
         _download.Click += (_, _) => _ = DownloadAsync();
         _useFolder.Click += (_, _) => _ = UseFolderAsync();
         _from7z.Click += (_, _) => _ = From7zAsync();
         _forget.Click += (_, _) => _ = ForgetAsync();
-        _stop.Click += (_, _) => _work?.Cancel();
+        _stop.Click += (_, _) => _hvsc.Cancel();
         _working.Children.Add(_step);
         _working.Children.Add(_bar);
         _working.Children.Add(_stop);
@@ -98,7 +99,7 @@ internal sealed class ArchivesWindow : Window
             _show,
             _tell);
         var modland = Card(
-            new TextBlock { Text = "Modland - the Amiga's and the PC's modules", FontWeight = FontWeight.SemiBold, FontSize = 15 },
+            new TextBlock { Text = "Modland - music from the Amiga and the PC", FontWeight = FontWeight.SemiBold, FontSize = 15 },
             _modlandList,
             _modlandKept,
             new WrapPanel { Children = { Spaced(_modlandFetch), Spaced(_modlandEmpty) } },
@@ -111,9 +112,8 @@ internal sealed class ArchivesWindow : Window
             {
                 new TextBlock
                 {
-                    Text = "The collections MagPlaySID browses above the playlists. A copy of HVSC on this computer is used first, and "
-                         + "nothing is asked of HVSC online while it is there. Without one - and for Modland - each tune is fetched "
-                         + "online as it is played, and kept: it plays again with no line.",
+                    Text = "HVSC has nearly all the music ever made for the C64; Modland has music from the Amiga and the PC. "
+                         + "Both are above your playlists, ready to play.",
                     TextWrapping = TextWrapping.Wrap,
                 },
                 card,
@@ -128,10 +128,12 @@ internal sealed class ArchivesWindow : Window
             _ = MeasureModlandAsync();
             await AskOnlineAsync();
         };
-        Closing += (_, _) => _work?.Cancel();
+        // Closed while HVSC is worked on, it goes on: its row above the playlists says how far it is.
+        _hvsc.Told += ShowWork;
+        Closed += (_, _) => _hvsc.Told -= ShowWork;
     }
 
-    public static Task ShowAsync(Window owner, Settings settings, Action<MusicSource?> changed) => new ArchivesWindow(settings, changed).ShowDialog(owner);
+    public static Task ShowAsync(Window owner, Settings settings, HvscKeeper hvsc, Action<MusicSource?> changed) => new ArchivesWindow(settings, hvsc, changed).ShowDialog(owner);
 
     private static Border Card(params Control[] children)
     {
@@ -190,23 +192,37 @@ internal sealed class ArchivesWindow : Window
                 _updateSizes[url] = await MusicWeb.SizeAsync(url, CancellationToken.None) is > 0 and var size ? size : null;
     }
 
+    private bool _shownBusy;
+
+    /// <summary>How far the work on HVSC is; the rest of the window too, as it starts and ends.</summary>
+    private void ShowWork()
+    {
+        var (step, part) = _hvsc.Now;
+        _step.Text = part < 1 ? $"{step}... {part * 100:0}%" : $"{step}...";
+        _bar.Value = part;
+        // Something with no measure to it, at the end of a step: the bar goes on moving meanwhile.
+        _bar.IsIndeterminate = part >= 1;
+        if (_shownBusy != _hvsc.Busy)
+            ShowState();
+    }
+
     private void ShowState()
     {
         string? folder = HvscArchive.Folder;
         int? mine = folder is null ? null : HvscArchive.VersionOf(folder);
-        bool busy = _work is not null;
+        bool busy = _shownBusy = _hvsc.Busy;
         if (folder is null)
-            _local.Text = "On this computer: none. Tunes are fetched from HVSC online as they are played, and kept.";
+            _local.Text = "You play it online: each tune is fetched as you play it. Download all of it to have it without the Internet.";
         else
         {
             int count = HvscArchive.CountTunes(folder);
-            _local.Text = $"On this computer: {(mine is { } v ? $"HVSC #{v}" : "HVSC")}, {count.ToString("N0", CultureInfo.CurrentCulture)} tunes, played from{Environment.NewLine}{folder}";
+            _local.Text = $"You have {(mine is { } v ? $"HVSC #{v}" : "HVSC")} on this computer, {count.ToString("N0", CultureInfo.CurrentCulture)} tunes, in{Environment.NewLine}{folder}";
         }
 
         bool older = _latest is { } latest && (mine is null || latest.Version > mine);
-        _online.Text = _asking ? "Online: asking HVSC which version is the newest..."
-            : _latestFailure is { } failure ? $"Online: {failure}."
-            : _latest is { } newest ? $"Online: HVSC #{newest.Version} is the newest.{(folder is not null && older ? " Your copy is older." : folder is not null ? " Your copy is up to date." : "")}"
+        _online.Text = _asking ? "Looking for a newer version..."
+            : _latestFailure is not null ? "HVSC could not be reached just now, to see if there is a newer version."
+            : _latest is { } newest ? folder is null ? $"The newest is HVSC #{newest.Version}." : older ? $"A newer version is out: HVSC #{newest.Version}." : "It is the newest version."
             : "";
 
         string size = _latestSize is { } bytes ? $" ({bytes / (1024.0 * 1024.0):0} MB)" : "";
@@ -232,52 +248,13 @@ internal sealed class ArchivesWindow : Window
     {
         if (_latest is not { } latest)
             return;
-        if (HvscArchive.Folder is { } folder && Updates() is { } updates)
+        if (HvscArchive.Folder is { } folder)
         {
-            await UpdateInPlaceAsync(folder, latest, updates);
-            return;
+            if (await HvscPlaceWindow.AskAsync(this, folder, latest.Version) is { } place)
+                await _hvsc.UpdateAsync(this, latest, place, asked: true);
         }
-        if (await ParentAsync() is { } parent)
-            await InstallAsync(latest.CompleteUrl, parent);
-    }
-
-    /// <summary>The user's copy updated where it is, by HVSC's updates; when that cannot be done, the
-    /// whole of HVSC offered in its place.</summary>
-    private async Task UpdateInPlaceAsync(string folder, HvscRelease latest, IReadOnlyList<(int Version, string Url)> updates)
-    {
-        using var work = _work = new CancellationTokenSource();
-        _step.Text = "Starting...";
-        _bar.Value = 0;
-        ShowState();
-        string? failure = null;
-        try
-        {
-            var progress = new Progress<(string Step, double Part)>(told =>
-            {
-                _step.Text = $"{told.Step}... {told.Part * 100:0}%";
-                _bar.Value = told.Part;
-            });
-            await HvscArchive.UpdateAsync(folder, updates, progress, work.Token);
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception ex) when (MusicWeb.Failed(ex))
-        {
-            failure = ex.Message;
-        }
-        finally
-        {
-            _work = null;
-            // The list read again: the copy may have moved on by an update or more, even when a later one failed.
-            Use(folder);
-        }
-        if (failure is not null && IsVisible
-            && await MessageWindow.AskAsync(this, "HVSC could not be updated",
-                   $"The update could not be applied: {failure}.{Environment.NewLine}{Environment.NewLine}Your copy is as it was before it. "
-                   + $"Download the whole of HVSC #{latest.Version}{(_latestSize is { } bytes ? $" ({bytes / (1024.0 * 1024.0):0} MB)" : "")} in its place instead?",
-                   "Download it", "Cancel"))
-            await InstallAsync(latest.CompleteUrl, Path.GetDirectoryName(Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar))!);
+        else if (await ParentAsync() is { } parent)
+            await _hvsc.InstallAsync(this, latest.CompleteUrl, parent);
     }
 
     private async Task From7zAsync()
@@ -290,7 +267,7 @@ internal sealed class ArchivesWindow : Window
         });
         if (files.Count == 0 || files[0].TryGetLocalPath() is not { } archive || await ParentAsync() is not { } parent)
             return;
-        await InstallAsync(archive, parent);
+        await _hvsc.InstallAsync(this, archive, parent);
     }
 
     /// <summary>Where HVSC is to go: in place of the user's copy, when they say so; else a folder they choose.</summary>
@@ -316,39 +293,6 @@ internal sealed class ArchivesWindow : Window
         return null;
     }
 
-    private async Task InstallAsync(string archive, string parent)
-    {
-        using var work = _work = new CancellationTokenSource();
-        _step.Text = "Starting...";
-        _bar.Value = 0;
-        ShowState();
-        string? failure = null;
-        try
-        {
-            var progress = new Progress<(string Step, double Part)>(told =>
-            {
-                _step.Text = $"{told.Step}... {told.Part * 100:0}%";
-                _bar.Value = told.Part;
-            });
-            string installed = await HvscArchive.InstallAsync(archive, parent, progress, work.Token);
-            Use(installed);
-        }
-        catch (OperationCanceledException)
-        {
-        }
-        catch (Exception ex) when (MusicWeb.Failed(ex))
-        {
-            failure = ex.Message;
-        }
-        finally
-        {
-            _work = null;
-            ShowState();
-        }
-        if (failure is not null && IsVisible)
-            await MessageWindow.ShowAsync(this, "HVSC could not be installed", failure);
-    }
-
     private async Task UseFolderAsync()
     {
         var folders = await StorageProvider.OpenFolderPickerAsync(new FolderPickerOpenOptions
@@ -359,7 +303,11 @@ internal sealed class ArchivesWindow : Window
         if (folders.Count == 0)
             return;
         if (folders[0].TryGetLocalPath() is { } chosen && HvscArchive.Find(chosen) is { } found)
-            Use(found);
+        {
+            // Another copy: asked, before its first update, if it is to stay where it is.
+            _settings.HvscPlaced = false;
+            await UseAsync(found);
+        }
         else
             await MessageWindow.ShowAsync(this, "No HVSC there",
                 $"There is no HVSC in {folders[0].Name}: choose its C64Music folder - the one with DOCUMENTS{Path.DirectorySeparatorChar}Songlengths.md5 in it - or the folder that holds it.");
@@ -371,17 +319,13 @@ internal sealed class ArchivesWindow : Window
             || !await MessageWindow.AskAsync(this, "Stop using your copy?",
                    $"Stop using the copy of HVSC in {folder}? Its files stay where they are; tunes are fetched from HVSC online again.", "Stop using it", "Cancel"))
             return;
-        Use(null);
+        await UseAsync(null);
     }
 
-    /// <summary>The user's copy of HVSC from now on - none for null - kept, and the list read again from it.</summary>
-    private void Use(string? folder)
+    /// <summary>The user's copy of HVSC from now on - none for null.</summary>
+    private async Task UseAsync(string? folder)
     {
-        _settings.HvscArchive = folder;
-        _settings.Save();
-        HvscArchive.Folder = folder;
-        Hvsc.Reset();
-        _changed(MusicSource.Hvsc);
+        await _hvsc.UseAsync(folder, HvscArchive.Folder);
         ShowState();
     }
 
@@ -410,12 +354,11 @@ internal sealed class ArchivesWindow : Window
     {
         var culture = CultureInfo.CurrentCulture;
         _modlandList.Text = Modland.ListFetched is { } fetched
-            ? $"The list: {(_modlandCount is { } count ? $"{count.ToString("N0", culture)} modules" : "the modules")} in the formats played here - "
-              + $"Protracker, Soundtracker, Fasttracker, Screamtracker 3, Impulse Tracker and OpenMPT - fetched {fetched.ToString("d", culture)}, and again once a week."
-            : "The list: not fetched yet. It is fetched - 6 MB - when Modland is first opened above the playlists.";
-        _modlandKept.Text = _modlandKeptSize is not { } kept ? "Kept on this computer: counting..."
-            : kept.Count == 0 ? "Kept on this computer: none yet. Each module is kept as it is first played."
-            : $"Kept on this computer: {(kept.Count == 1 ? "1 module" : $"{kept.Count.ToString("N0", culture)} modules")}, "
+            ? $"You play it online{(_modlandCount is { } count ? $": {count.ToString("N0", culture)} tunes" : "")}. The list of them is from {fetched.ToString("d", culture)}, and is updated by itself every week."
+            : "You play it online. The list of its tunes, 6 MB, is fetched the first time you open Modland.";
+        _modlandKept.Text = _modlandKeptSize is not { } kept ? "Tunes you have played: counting..."
+            : kept.Count == 0 ? "The tunes you play are kept on this computer, so they play without the Internet too. None yet."
+            : $"{(kept.Count == 1 ? "1 tune you have played is" : $"{kept.Count.ToString("N0", culture)} tunes you have played are")} kept on this computer, "
               + $"{kept.Bytes / (1024.0 * 1024.0):0.0} MB, in{Environment.NewLine}{Modland.Root}";
         _modlandFetch.IsEnabled = !_modlandBusy;
         _modlandEmpty.IsEnabled = !_modlandBusy && _modlandKeptSize is { Count: > 0 };
@@ -424,7 +367,7 @@ internal sealed class ArchivesWindow : Window
     private async Task FetchModlandAsync()
     {
         _modlandBusy = true;
-        _modlandFetch.Content = "Fetching the list...";
+        _modlandFetch.Content = "Updating the list...";
         ShowModland();
         string? failure = null;
         try
@@ -438,7 +381,7 @@ internal sealed class ArchivesWindow : Window
             failure = ex.Message;
         }
         _modlandBusy = false;
-        _modlandFetch.Content = "Fetch the list again";
+        _modlandFetch.Content = "Update the list now";
         ShowModland();
         if (failure is not null && IsVisible)
             await MessageWindow.ShowAsync(this, "Modland's list could not be fetched", $"{failure}. The list kept is played from as before.");

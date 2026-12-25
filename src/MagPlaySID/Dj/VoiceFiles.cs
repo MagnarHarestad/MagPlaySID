@@ -157,8 +157,8 @@ internal static class VoiceFiles
         if (Platform is not { } rid || !Engines.ContainsKey(rid))
             throw new MusicSourceException("there is no speech engine for this computer's system and processor");
         var parts = ToDownload(kokoro);
-        // Unpacking a voice - bzip2 - takes about as long as downloading it on a fast line: it has its share of the bar.
-        static long Unpacking(Part part) => part.Voice ? part.Size / 2 : 0;
+        // Unpacking a voice - bzip2 - takes as long as downloading it, or longer on a fast line: it has as much of the bar.
+        static long Unpacking(Part part) => part.Voice ? part.Size : 0;
         long total = Math.Max(1, parts.Sum(p => p.Size + Unpacking(p))), before = 0;
         bool engine = parts.Contains(VoicePart), voices = parts.Contains(KokoroPart);
 
@@ -211,6 +211,7 @@ internal static class VoiceFiles
             if (voices)
                 await File.WriteAllTextAsync(Path.Combine(kokoroBuilding, "ready.txt"), KokoroEdition, cancel);
 
+            progress.Report(("Putting it in place...", 1));
             // The voice in use is let go of before its files are taken away - and started again with Kokoro's.
             VoiceEngine.Shared.Stop();
             if (engine)
@@ -290,6 +291,7 @@ internal static class VoiceFiles
         string root = Path.GetFullPath(into) + Path.DirectorySeparatorChar;
         using var stream = new Told(File.OpenRead(archive), told);
         using var reader = ReaderFactory.OpenReader(stream, new ReaderOptions());
+        stream.Unpacking = true;
         while (reader.MoveToNextEntry())
         {
             cancel.ThrowIfCancellationRequested();
@@ -317,10 +319,14 @@ internal static class VoiceFiles
     {
         private long _toldAt;
 
+        /// <summary>Set once the archive has been opened. It is read through to its end as it is, only to
+        /// tell what kind it is: told then, the bar stood at 100% while all of it was still to be unpacked.</summary>
+        public bool Unpacking { get; set; }
+
         public override int Read(byte[] buffer, int offset, int count)
         {
             int read = file.Read(buffer, offset, count);
-            if (file.Position - _toldAt >= 1 << 19)
+            if (Unpacking && file.Position - _toldAt >= 1 << 19)
             {
                 _toldAt = file.Position;
                 told(file.Position / (double)file.Length);

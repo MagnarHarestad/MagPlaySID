@@ -60,6 +60,11 @@ internal sealed partial class PlaylistStrip
         public string Prefix => Source.Name + ":";
 
         public string Where => Source.OnThisPc ? "on this PC" : "online";
+
+        /// <summary>What is said on its row in place of how many tunes it has - that it is being updated.</summary>
+        public string? Note { get; set; }
+
+        public void ShowCount() => RowCount.Text = Note ?? Catalog?.Count.ToString("N0", System.Globalization.CultureInfo.CurrentCulture) ?? Where;
     }
 
     private readonly Browsed[] _browsed = [.. MusicSource.All.Select(s => new Browsed(s))];
@@ -366,9 +371,29 @@ internal sealed partial class PlaylistStrip
         browsed.Catalog = null;
         browsed.Folder = null;
         browsed.Error = null;
-        browsed.RowCount.Text = browsed.Where;
+        browsed.ShowCount();
         if (_at == browsed && !browsed.Loading)
             _ = LoadCollectionAsync(browsed);
+    }
+
+    /// <summary>What is going on with a collection said on its row, with <paramref name="tip"/> as the pointer
+    /// rests on it; null for how many tunes it has, as usual.</summary>
+    public void ShowCollectionNote(MusicSource source, string? note, string? tip = null)
+    {
+        var browsed = Of(source);
+        browsed.Note = note;
+        browsed.ShowCount();
+        ToolTip.SetTip(browsed.Row, tip ?? source.Tip);
+    }
+
+    /// <summary>Tunes of the playlists in another place now - HVSC copied elsewhere, or updated - by the
+    /// paths they had: played from there, and kept so.</summary>
+    public void TunesMoved(IReadOnlyDictionary<string, string> moved)
+    {
+        foreach (var tune in _lists.SelectMany(p => p.OwnOrder).Where(t => moved.ContainsKey(t.Path)))
+            tune.MovedTo(moved[tune.Path]);
+        Favourites.Moved(moved);
+        Favourites.Save(_favourites);
     }
 
     /// <summary>A playlist chosen: no collection shown.</summary>
@@ -393,7 +418,8 @@ internal sealed partial class PlaylistStrip
         {
             browsed.Catalog = await browsed.Source.CatalogAsync();
             browsed.Folder = browsed.Catalog.Folder(browsed.Wanted) ?? browsed.Catalog.Root;
-            browsed.RowCount.Text = browsed.Catalog.Count.ToString("N0", System.Globalization.CultureInfo.CurrentCulture);
+            browsed.Note = null;
+            browsed.ShowCount();
         }
         catch (Exception ex) when (ex is MusicSourceException or IOException or UnauthorizedAccessException)
         {

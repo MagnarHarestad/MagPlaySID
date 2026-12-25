@@ -104,8 +104,17 @@ internal sealed class Settings
     /// <summary>Whether Modland's entry is left out above the playlists - for those who play no module.</summary>
     public bool HideModland { get; set; }
 
-    /// <summary>Whether MagPlaySID tells, as it starts, that a newer HVSC is out than the user's copy.</summary>
-    public bool TellNewHvsc { get; set; } = true;
+    /// <summary>Whether the user's copy of HVSC is kept the newest by itself. Kept under the name it had
+    /// while a newer HVSC was only told of, so those who turned that off are left alone.</summary>
+    [System.Text.Json.Serialization.JsonPropertyName("TellNewHvsc")]
+    public bool UpdateHvsc { get; set; } = true;
+
+    /// <summary>Whether the user has said where HVSC is to be kept: asked once, before the first update.</summary>
+    public bool HvscPlaced { get; set; }
+
+    /// <summary>The newest HVSC the user would not have downloaded whole, when their copy could not be
+    /// updated to it: not offered again.</summary>
+    public int HvscDeclined { get; set; }
 
     /// <summary>How the window is drawn on Windows - Menu > Graphics; stepped down by MagPlaySID itself
     /// when the screen shows nothing of the window.</summary>

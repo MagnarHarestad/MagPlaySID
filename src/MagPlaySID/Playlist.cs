@@ -66,7 +66,10 @@ internal sealed class PlaylistTune : Observable
         _title = System.IO.Path.GetFileNameWithoutExtension(path);
     }
 
-    public string Path { get; }
+    public string Path { get; private set; }
+
+    /// <summary>The tune's file is in another place now.</summary>
+    public void MovedTo(string path) => Path = path;
 
     public string Title { get => _title; set => Set(ref _title, value); }
 
@@ -392,6 +395,20 @@ internal static class Favourites
             _firstSongs[Path.GetFullPath(path)] = first;
         else
             _firstSongs.Remove(Path.GetFullPath(path));
+    }
+
+    /// <summary>The tunes a first song has been chosen for.</summary>
+    public static IEnumerable<string> FirstSongPaths => _firstSongs.Keys;
+
+    /// <summary>Tunes in another place now: the first songs and repeats chosen for them kept.</summary>
+    public static void Moved(IReadOnlyDictionary<string, string> moved)
+    {
+        foreach (var chosen in new[] { _firstSongs, _repeats })
+            foreach (var (path, value) in chosen.Where(c => moved.ContainsKey(c.Key)).ToList())
+            {
+                chosen.Remove(path);
+                chosen[Path.GetFullPath(moved[path])] = value;
+            }
     }
 
     /// <summary>How many times in all the tune at <paramref name="path"/> plays before the next -

@@ -249,6 +249,9 @@ internal sealed class PlayerWindow : Window
     private bool _wholeTranscribed;
     private CancellationTokenSource? _transcribing;
 
+    /// <summary>Keeps the user's copy of HVSC the newest.</summary>
+    private readonly HvscKeeper _hvsc;
+
     public PlayerWindow(string? path = null)
     {
         Title = UpdateCheck.Product;
@@ -260,11 +263,19 @@ internal sealed class PlayerWindow : Window
         // The user's own copy of HVSC, when it is there: a drive taken out leaves it kept, unused.
         HvscArchive.Folder = _settings.HvscArchive is { } archive ? HvscArchive.Find(archive) : null;
         // An update of it cut short - MagPlaySID stopped half way - undone: the copy as it was before.
+        // Not while another MagPlaySID is updating it.
         if (HvscArchive.Folder is { } copy)
-            HvscUpdate.Recover(copy);
+        {
+            using var held = HvscArchive.Hold();
+            if (held is not null)
+                HvscUpdate.Recover(copy);
+        }
+        _hvsc = new HvscKeeper(this, _settings) { Follow = FollowHvscAsync, Listed = TunePaths };
         _strip = new PlaylistStrip(this) { PlaylistsHeight = _settings.PlaylistsHeight };
         _strip.ShowCollectionRow(MusicSource.Hvsc, !_settings.HideHvsc);
         _strip.ShowCollectionRow(MusicSource.Modland, !_settings.HideModland);
+        _hvsc.Changed += () => _strip.CollectionChanged(MusicSource.Hvsc);
+        _hvsc.Told += ShowHvscWork;
         _strip.Play += (playlist, tune) =>
         {
             _foundRun = null;
@@ -438,6 +449,7 @@ internal sealed class PlayerWindow : Window
             _settings.Save();
             _timer.Stop();
             _transcribing?.Cancel();
+            _hvsc.Cancel();
             StopPlayback();
             StopPiano();
             _saying?.Dispose();
@@ -462,7 +474,7 @@ internal sealed class PlayerWindow : Window
         Opened += async (_, _) =>
         {
             await CheckForUpdatesAsync();
-            await TellNewHvscAsync();
+            await _hvsc.KeepNewAsync();
         };
         // The piano's stream opened in the background, a moment after the window: opened at the
         // first key struck, it held the window half a second; not at once either, so a tune the app
@@ -1433,7 +1445,7 @@ internal sealed class PlayerWindow : Window
     }
 
     /// <summary>The Music archives window: where HVSC and Modland come from, and whether they are shown.</summary>
-    private Task ShowArchivesAsync() => ArchivesWindow.ShowAsync(this, _settings, source =>
+    private Task ShowArchivesAsync() => ArchivesWindow.ShowAsync(this, _settings, _hvsc, source =>
     {
         _strip.ShowCollectionRow(MusicSource.Hvsc, !_settings.HideHvsc);
         _strip.ShowCollectionRow(MusicSource.Modland, !_settings.HideModland);
@@ -1441,24 +1453,42 @@ internal sealed class PlayerWindow : Window
             _strip.CollectionChanged(source);
     });
 
-    /// <summary>Told, as MagPlaySID starts, that a newer HVSC is out than the user's copy - from HVSC's
-    /// version API, and only when they have a copy and want to know.</summary>
-    private async Task TellNewHvscAsync()
+    /// <summary>HVSC being copied or updated, told on its row above the playlists as the music plays on;
+    /// and once it is in, which HVSC it is now.</summary>
+    private void ShowHvscWork()
     {
-        if (!_settings.TellNewHvsc || HvscArchive.Folder is not { } folder || HvscArchive.VersionOf(folder) is not { } mine)
-            return;
-        HvscRelease latest;
-        try
+        if (_hvsc.Busy)
         {
-            latest = await HvscArchive.LatestAsync(CancellationToken.None);
+            var (step, part) = _hvsc.Now;
+            _strip.ShowCollectionNote(MusicSource.Hvsc, step.StartsWith("Copying", StringComparison.Ordinal) ? $"copying {part * 100:0}%" : "updating...",
+                                      $"{step}... {part * 100:0}%");
         }
-        catch (Exception ex) when (MusicWeb.Failed(ex))
-        {
+        else
+            _strip.ShowCollectionNote(MusicSource.Hvsc, null);
+    }
+
+    /// <summary>Where every tune the user has is: in the playlists, playing, and last played.</summary>
+    private HashSet<string> TunePaths() =>
+        _strip.Lists.SelectMany(p => p.OwnOrder).Concat(_queue?.OwnOrder ?? []).Select(t => t.Path)
+            .Concat(Favourites.FirstSongPaths).Concat(new[] { _path, _settings.LastTune }.OfType<string>()).ToHashSet();
+
+    /// <summary>The playlists' tunes that were in the copy of HVSC in <paramref name="from"/> played from the
+    /// one in <paramref name="to"/>, where the update may have moved them.</summary>
+    private async Task FollowHvscAsync(string from, string to, IReadOnlyDictionary<string, string> moves)
+    {
+        var paths = TunePaths();
+        var moved = await Task.Run(() => HvscArchive.Follow(paths, from, to, moves));
+        if (moved.Count == 0)
             return;
-        }
-        if (latest.Version > mine && await MessageWindow.AskAsync(this, "A newer HVSC",
-                $"HVSC #{latest.Version} is out - your copy is #{mine}. Open Music archives to update it?", "Open Music archives", "Not now"))
-            await ShowArchivesAsync();
+        // The one playing first: its playlist may be none of the strip's own.
+        foreach (var tune in (_queue?.OwnOrder ?? []).Where(t => moved.ContainsKey(t.Path)))
+            tune.MovedTo(moved[tune.Path]);
+        _strip.TunesMoved(moved);
+        if (_path is { } playing)
+            _path = moved.GetValueOrDefault(playing, playing);
+        if (_settings.LastTune is { } last)
+            _settings.LastTune = moved.GetValueOrDefault(last, last);
+        _settings.Save();
     }
 
     /// <summary>The first start asks whether to look for updates - off until the user says yes,

@@ -14,7 +14,7 @@
 <header class="bar">
   <div class="wrap">
     <a class="brand" href="./"><img src="favicon.png" alt="">MagPlaySID</a>
-    <span class="pill" id="version">v2.5</span>
+    <span class="pill" id="version">v2.6</span>
     <nav>
       <a href="#films">Films</a><a href="#highlights">Highlights</a><a href="#features">Features</a><a href="#start">Get started</a><a href="#how">How it works</a><a href="https://github.com/MagnarHarestad/MagPlaySID">Source</a>
     </nav>
@@ -34,9 +34,9 @@
         <a class="btn main" id="windows" href="https://github.com/MagnarHarestad/MagPlaySID/releases/latest">
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M3 5.5 10.5 4.5v7H3zM11.5 4.3 21 3v8.5h-9.5zM3 12.5h7.5v7L3 18.5zM11.5 12.5H21V21l-9.5-1.3z"/></svg>
           Download for Windows</a>
-        <a class="btn ghost" id="macos-arm64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v2.5/MagPlaySID-2.5-macos-arm64.zip">macOS · Apple Silicon</a>
-        <a class="btn ghost" id="macos-x64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v2.5/MagPlaySID-2.5-macos-x64.zip">macOS · Intel</a>
-        <a class="btn ghost" id="linux-x64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v2.5/MagPlaySID-2.5-linux-x64.tar.gz">Linux · x64</a>
+        <a class="btn ghost" id="macos-arm64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v2.6/MagPlaySID-2.6-macos-arm64.zip">macOS · Apple Silicon</a>
+        <a class="btn ghost" id="macos-x64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v2.6/MagPlaySID-2.6-macos-x64.zip">macOS · Intel</a>
+        <a class="btn ghost" id="linux-x64" href="https://github.com/MagnarHarestad/MagPlaySID/releases/download/v2.6/MagPlaySID-2.6-linux-x64.tar.gz">Linux · x64</a>
       </div>
       <p class="meta">Free and open source · nothing to install, .NET is inside · released <time id="released" datetime="2026-12-21">2026-12-21</time> · <a id="notes" href="https://github.com/MagnarHarestad/MagPlaySID/releases/latest">release notes</a> · <a href="#mac">opening it on a Mac</a></p>
       <ul class="hero-list">
@@ -240,7 +240,7 @@
             <dt data-n="12">Playlists</dt><dd>Drop a folder, or <b>♥ Add to playlist</b>. Drag tunes into your order, sort, search them all, open and save M3U.</dd>
             <dt data-n="13">HVSC online</dt><dd>All 61,000 tunes of the High Voltage SID Collection to browse and search, fetched as they play.</dd>
             <dt data-n="14">Modland</dt><dd>166,000 modules to browse or search; a folder downloads as a playlist.</dd>
-            <dt data-n="15">Music archives</dt><dd>HVSC on your computer, kept up to date with its own small updates.</dd>
+            <dt data-n="15">Music archives</dt><dd>HVSC on your computer, kept up to date by itself, where you choose to have it.</dd>
             <dt data-n="16">Export</dt><dd>Sound as WAV, AIFF, FLAC, MP3, Ogg, Opus or AAC; notes as sheet music, MusicXML, text or MIDI.</dd>
           </dl>
         </div>
@@ -360,7 +360,7 @@
 </footer>
 
 <script>
-// The version, the release date and the downloads follow the latest release; v2.5 stands until
+// The version, the release date and the downloads follow the latest release; v2.6 stands until
 // GitHub answers, or if it does not.
 fetch('https://api.github.com/repos/MagnarHarestad/MagPlaySID/releases/latest')
   .then(response => response.ok ? response.json() : null)

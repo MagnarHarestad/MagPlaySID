@@ -101,8 +101,10 @@ internal sealed class VoiceDownloadWindow : Window
         _step.Foreground = null;
         var progress = new Progress<(string Step, double Part)>(p =>
         {
-            _step.Text = p.Step;
+            _step.Text = p.Part < 1 ? $"{p.Step} {p.Part * 100:0}%" : p.Step;
             _bar.Value = p.Part;
+            // All but the last touch done: the bar goes on moving, or it would look as if it had stopped.
+            _bar.IsIndeterminate = p.Part >= 1;
         });
         try
         {

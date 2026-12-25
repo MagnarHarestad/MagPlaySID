@@ -108,7 +108,8 @@ agent's own memory stays on the computer it was written on, so anything every co
     by reflection, set its camera fields, call `DrawSelf` on an `SKSurface` and save PNGs. That is how
     her shape has been checked; such tools belong in a scratch folder, not the repo.
 
-## 6. State (2026-12-23)
+## 6. State (2026-12-25)
 
-Released 2.5 (`v2.5`): films play on the computer's own decoders, on Windows and on a Mac, with no
-VLC to download. The website (`docs/index.html`, `style.css`, `site.js`) has been redesigned.
+Released 2.6 (`v2.6`): the user's copy of HVSC keeps itself up to date (`HvscKeeper.cs`,
+`HvscPlaceWindow.cs`: asked once where it is to be kept, copied there, then updated; playlists follow
+the tunes an update moves). 2.5 brought films on a Mac; the website was redesigned after it.

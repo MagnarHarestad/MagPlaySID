@@ -3,7 +3,11 @@ using System.Net.Http.Headers;
 namespace MagPlaySid;
 
 /// <summary>A music source - HVSC, or a tune of it - could not be had: the message says why, for the user.</summary>
-internal sealed class MusicSourceException(string message) : Exception(message);
+internal class MusicSourceException(string message) : Exception(message);
+
+/// <summary>The user's copy of HVSC cannot be updated by HVSC's updates, however often it is tried: the
+/// whole of the newest is to be downloaded instead.</summary>
+internal sealed class HvscUnfitException(string message) : MusicSourceException(message);
 
 /// <summary>
 /// What the music sources share on the web: files fetched from the first mirror that answers, written

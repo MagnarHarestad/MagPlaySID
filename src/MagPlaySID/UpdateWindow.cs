@@ -104,6 +104,9 @@ internal sealed class UpdateWindow : Window
         {
             _step.Text = p.Step;
             _bar.Value = p.Part;
+            // Downloaded, and still to be checked, unpacked and put in place: the bar goes on moving, or it
+            // would look as if it had stopped.
+            _bar.IsIndeterminate = p.Part >= 1;
         });
         try
         {

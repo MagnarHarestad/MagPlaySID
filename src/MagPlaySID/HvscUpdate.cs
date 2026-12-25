@@ -28,7 +28,7 @@ internal static class HvscUpdate
 
     private static readonly Encoding Latin1 = Encoding.Latin1;
 
-    /// <summary>An update's script read into its steps. Throws <see cref="MusicSourceException"/> on a
+    /// <summary>An update's script read into its steps. Throws <see cref="HvscUnfitException"/> on a
     /// command MagPlaySID does not know that has anything to do, or a line it cannot place - nothing is
     /// done then, and the whole of HVSC is downloaded instead.</summary>
     public static List<HvscStep> Parse(string script)
@@ -49,20 +49,20 @@ internal static class HvscUpdate
                 continue;
             }
             if (command is null)
-                throw new MusicSourceException($"the update's script has {Quote(line)} before any command, on line {i + 1}");
+                throw new HvscUnfitException($"the update's script has {Quote(line)} before any command, on line {i + 1}");
             if (pending.Count == 0)
             {
                 if (!line.StartsWith('/'))
-                    throw new MusicSourceException($"the update's script has {Quote(line)} where a path should be, on line {i + 1}");
+                    throw new HvscUnfitException($"the update's script has {Quote(line)} where a path should be, on line {i + 1}");
                 pendingLine = i + 1;
             }
             pending.Add(line);
             int wanted = Pairs.Contains(command) ? 2
                 : command == "DELETE" ? 1
                 : Edits.TryGetValue(command, out int values) ? 1 + values
-                : throw new MusicSourceException($"the update's script asks for {command}, which MagPlaySID cannot do yet (line {i + 1})");
+                : throw new HvscUnfitException($"the update's script asks for {command}, which MagPlaySID cannot do yet (line {i + 1})");
             if (Pairs.Contains(command) && pending.Count == 2 && !line.StartsWith('/'))
-                throw new MusicSourceException($"the update's script has {Quote(line)} where a path should be, on line {i + 1}");
+                throw new HvscUnfitException($"the update's script has {Quote(line)} where a path should be, on line {i + 1}");
             if (pending.Count == wanted)
             {
                 steps.Add(new HvscStep(command, pendingLine, [.. pending]));
@@ -70,11 +70,11 @@ internal static class HvscUpdate
             }
         }
         if (pending.Count > 0)
-            throw new MusicSourceException($"the update's script ends in the middle of {command} on line {pendingLine}");
+            throw new HvscUnfitException($"the update's script ends in the middle of {command} on line {pendingLine}");
         foreach (var step in steps)
             foreach (var path in step.Command == "DELETE" || Pairs.Contains(step.Command) ? step.Args : step.Args[..1])
                 if (path.Split('/').Any(part => part is "." or "..") || path.Contains('\\') || path.Contains(':'))
-                    throw new MusicSourceException($"the update's script names {Quote(path)}, outside HVSC (line {step.Line})");
+                    throw new HvscUnfitException($"the update's script names {Quote(path)}, outside HVSC (line {step.Line})");
         return steps;
     }
 
@@ -90,19 +90,22 @@ internal static class HvscUpdate
     /// <summary>
     /// The update unpacked in <paramref name="unpacked"/> - its update folder in it - applied to the copy
     /// in <paramref name="c64Music"/>. Every tune is checked against the new list after, and the copy
-    /// put back as it was on any failure or a cancel. Throws <see cref="MusicSourceException"/> saying why.
+    /// put back as it was on any failure or a cancel. Returns the tunes it moved: their new paths in HVSC,
+    /// by the ones they had. A tune of <paramref name="listed"/> - the ones in the user's playlists - that
+    /// HVSC has let go of is kept with those played from HVSC online. Throws <see cref="HvscUnfitException"/> saying why.
     /// </summary>
-    public static void Apply(string c64Music, string unpacked, int version, IProgress<(string Step, double Part)> progress, CancellationToken cancel)
+    public static IReadOnlyDictionary<string, string> Apply(string c64Music, string unpacked, int version, IProgress<(string Step, double Part)> progress, CancellationToken cancel,
+                                                            IReadOnlySet<string>? listed = null)
     {
         string update = Path.Combine(unpacked, "update");
         string scriptFile = Path.Combine(update, $"Update{version}.hvs");
         if (!File.Exists(scriptFile))
             scriptFile = Directory.Exists(update) ? Directory.EnumerateFiles(update, "Update*.hvs").FirstOrDefault() ?? scriptFile : scriptFile;
         if (!File.Exists(scriptFile))
-            throw new MusicSourceException($"the update holds no script for HVSC #{version}");
+            throw new HvscUnfitException($"the update holds no script for HVSC #{version}");
         var steps = Parse(File.ReadAllText(scriptFile, Latin1));
 
-        var journal = new Journal(c64Music);
+        var journal = new Journal(c64Music, listed);
         try
         {
             for (int i = 0; i < steps.Count; i++)
@@ -117,10 +120,11 @@ internal static class HvscUpdate
 
             progress.Report(($"Checking HVSC #{version}", 0));
             if (Check(c64Music, progress, $"Checking HVSC #{version}", cancel) is { } wrong)
-                throw new MusicSourceException($"after the update, {wrong}");
+                throw new HvscUnfitException($"after the update, {wrong}");
             if (HvscArchive.VersionOf(c64Music) != version)
-                throw new MusicSourceException($"after the update, the copy does not say it is HVSC #{version}");
+                throw new HvscUnfitException($"after the update, the copy does not say it is HVSC #{version}");
             journal.Done();
+            return journal.Moves;
         }
         catch
         {
@@ -135,7 +139,7 @@ internal static class HvscUpdate
         string Where(string path) =>
             Path.Combine([path.StartsWith("/update/", StringComparison.OrdinalIgnoreCase) || path.Equals("/update", StringComparison.OrdinalIgnoreCase) ? unpacked : c64Music,
                           .. path.Split('/', StringSplitOptions.RemoveEmptyEntries)]);
-        string Fail(string why) => throw new MusicSourceException($"{step.Command} on line {step.Line} of the update's script: {why}");
+        string Fail(string why) => throw new HvscUnfitException($"{step.Command} on line {step.Line} of the update's script: {why}");
 
         switch (step.Command)
         {
@@ -308,7 +312,8 @@ internal static class HvscUpdate
         var missing = new System.Collections.Concurrent.ConcurrentBag<string>();
         var differ = new System.Collections.Concurrent.ConcurrentBag<string>();
         int done = 0;
-        Parallel.ForEach(listed, new ParallelOptions { CancellationToken = cancel, MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount - 1) }, tune =>
+        // Half the processor: it is done while the user listens.
+        Parallel.ForEach(listed, new ParallelOptions { CancellationToken = cancel, MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 2) }, tune =>
         {
             string file = Path.Combine([c64Music, .. tune.Key.Split('/')]);
             try
@@ -342,11 +347,11 @@ internal static class HvscUpdate
             return null;
         var said = new List<string>();
         if (!missing.IsEmpty)
-            said.Add($"{missing.Count:N0} of its tunes are missing - {missing.OrderBy(m => m, StringComparer.Ordinal).First()}");
+            said.Add($"{(missing.Count == 1 ? "1 tune is" : $"{missing.Count:N0} tunes are")} missing - {missing.OrderBy(m => m, StringComparer.Ordinal).First()}");
         if (!differ.IsEmpty)
-            said.Add($"{differ.Count:N0} differ from HVSC's - {differ.OrderBy(d => d, StringComparer.Ordinal).First()}");
+            said.Add($"{(differ.Count == 1 ? "1 tune is" : $"{differ.Count:N0} tunes are")} not as HVSC has them - {differ.OrderBy(d => d, StringComparer.Ordinal).First()}");
         if (extra.Count > 0)
-            said.Add($"{extra.Count:N0} are not in HVSC's list - {extra[0]}");
+            said.Add($"{(extra.Count == 1 ? "1 tune is" : $"{extra.Count:N0} tunes are")} not from HVSC - {extra[0]}");
         return string.Join("; ", said);
     }
 
@@ -361,10 +366,16 @@ internal static class HvscUpdate
         private readonly string _root;
         private readonly string _log;
         private readonly HashSet<string> _touched = new(StringComparer.OrdinalIgnoreCase);
+        private readonly IReadOnlySet<string>? _listed;
         private int _kept;
 
-        public Journal(string c64Music)
+        /// <summary>Where the copy's files have been moved in it: by the path in HVSC each had before the
+        /// update, the one it has now.</summary>
+        public Dictionary<string, string> Moves { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public Journal(string c64Music, IReadOnlySet<string>? listed = null)
         {
+            _listed = listed;
             _folder = UndoFolder(c64Music);
             _root = Path.GetFullPath(c64Music).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             if (Directory.Exists(_folder))
@@ -408,11 +419,34 @@ internal static class HvscUpdate
             Touch(to);
             Touch(from);
             File.Move(from, to, overwrite: true);
+            if (InCopy(from) && InCopy(to))
+                Moved(InHvsc(from), InHvsc(to));
+        }
+
+        private string InHvsc(string path) => Path.GetFullPath(path)[_root.Length..].Replace(Path.DirectorySeparatorChar, '/');
+
+        /// <summary>The path a file had before the update, which may have moved it since.</summary>
+        private string FirstPath(string now) =>
+            Moves.FirstOrDefault(m => string.Equals(m.Value, now, StringComparison.OrdinalIgnoreCase)).Key ?? now;
+
+        private void Moved(string from, string to)
+        {
+            // One moved before is followed on from where it was at first. A new tune, put where one has
+            // moved from and then moved itself, had no path before: the old one's is not taken over.
+            string first = FirstPath(from);
+            if (first != from || !Moves.ContainsKey(from))
+                Moves[first] = to;
         }
 
         public void Delete(string path)
         {
             Touch(path);
+            if (_listed is not null && InCopy(path) && FirstPath(InHvsc(path)) is var first && _listed.Contains(first))
+            {
+                string kept = Hvsc.LocalPath(first);
+                Directory.CreateDirectory(Path.GetDirectoryName(kept)!);
+                File.Copy(path, kept, overwrite: true);
+            }
             File.Delete(path);
         }
 
