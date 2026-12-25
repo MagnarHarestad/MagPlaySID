@@ -83,6 +83,9 @@ public interface ITrackerPlayer
     /// <summary>The song stopped itself.</summary>
     bool Stopped { get; }
 
+    /// <summary>The row the song has come to, and the speed, tempo and global volume it plays it at.</summary>
+    (int Order, int Row, int Speed, int Tempo, int Volume) Place { get; }
+
     /// <summary>Renders stereo frames, from -1 to 1. Given <paramref name="channels"/>, each
     /// channel's own sound from <paramref name="at"/> on; given <paramref name="states"/>, what it
     /// plays - see <see cref="TrackerModules.Pack"/>; given <paramref name="rows"/>, the place heard -
@@ -118,15 +121,30 @@ public static class TrackerModules
     public static TimeSpan? Measure(ITrackerModule module) => MeasureEnd(module)?.Length;
 
     /// <summary>How long the song plays before it comes round to a row played before, or stops -
-    /// played through with no sound made - and whether it stops there; null when it does neither
-    /// within an hour.</summary>
-    public static (TimeSpan Length, bool Stops)? MeasureEnd(ITrackerModule module)
+    /// played through with no sound made - whether it stops there, and where it comes round to: null
+    /// when it stops, or plays that row at another speed or volume than the first time, as a song
+    /// that sets its tempo on the way does. Null when it does neither within an hour.</summary>
+    public static (TimeSpan Length, bool Stops, TimeSpan? RoundTo)? MeasureEnd(ITrackerModule module)
     {
         var player = module.CreatePlayer(1000);
         double seconds = 0;
+        // Each row's first time: when it came, and how it was played.
+        var place = player.Place;
+        var first = new Dictionary<(int Order, int Row), (double Seconds, (int, int, int, int, int) Place)> { [(place.Order, place.Row)] = (0, place) };
         while (!player.Looped && !player.Stopped && seconds < 3600)
+        {
             seconds += player.SilentTick();
-        return player.Looped || player.Stopped ? (TimeSpan.FromSeconds(seconds), player.Stopped && !player.Looped) : null;
+            if (!player.Looped && (player.Place.Order, player.Place.Row) != (place.Order, place.Row))
+            {
+                place = player.Place;
+                first.TryAdd((place.Order, place.Row), (seconds, place));
+            }
+        }
+        if (!player.Looped && !player.Stopped)
+            return null;
+        TimeSpan? roundTo = player.Looped && !player.Stopped && first.TryGetValue((player.Place.Order, player.Place.Row), out var before)
+            && before.Place == player.Place ? TimeSpan.FromSeconds(before.Seconds) : null;
+        return (TimeSpan.FromSeconds(seconds), player.Stopped && !player.Looped, roundTo);
     }
 
     /// <summary>A channel's state as one number: its note in eighths of a semitone in bits 0-10,

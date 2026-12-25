@@ -10,7 +10,8 @@ namespace MagPlay.Audio;
 /// <summary>
 /// An AAC recording - an .m4a, its frames in an MP4 file, or an .aac, a stream of ADTS frames -
 /// decoded by SharpJaad (MIT) in managed code, AAC-LC and HE-AAC alike, the same on every system.
-/// An .m4a starts where its edit list says, past the encoder's priming, as other players start it.
+/// An .m4a starts and ends where its edit list says, without the silence the encoder put before and
+/// after the music, as other players play it: a song that is repeated then goes round with no gap.
 /// </summary>
 public sealed class AacDecoder : AudioDecoder
 {
@@ -26,6 +27,10 @@ public sealed class AacDecoder : AudioDecoder
 
     /// <summary>Frames still to drop at the start: the encoder's priming, or the rest of a jump.</summary>
     private long _drop;
+
+    /// <summary>Frames of the music left: what comes after them is only the encoder's filling of its
+    /// last frame. All there is, when the file does not say.</summary>
+    private long _left = long.MaxValue;
 
     /// <summary>Frames each AAC frame decodes to: 1024, or 2048 with HE-AAC's doubled rate.</summary>
     private readonly int _perFrame;
@@ -80,10 +85,15 @@ public sealed class AacDecoder : AudioDecoder
             profile = "HE-AAC";
         Description = $"{profile}, {SampleRate / 1000.0:0.#} kHz";
 
-        // An .m4a starts where its edit list does: past the priming the encoder put before the music.
+        // An .m4a starts where its edit list does, past the priming the encoder put before the music,
+        // and ends with it.
         // An .aac has no index: its length is its frames, counted by their headers alone.
         if (mp4)
-            _drop = EditListStart(stream, SampleRate);
+        {
+            (_drop, long length) = EditList(stream, SampleRate);
+            if (length > 0)
+                _left = length;
+        }
         else if (CountAdtsFrames(stream) is > 0 and var frames)
             Duration = TimeSpan.FromSeconds(frames * (double)_perFrame / SampleRate);
     }
@@ -137,12 +147,13 @@ public sealed class AacDecoder : AudioDecoder
                 _drop -= dropped / Channels;
                 continue;
             }
-            int n = Math.Min(interleaved.Length - written, _count - _at);
+            int n = (int)Math.Min(Math.Min(interleaved.Length - written, _count - _at), Math.Min(_left, int.MaxValue / Channels) * Channels);
             n -= n % Channels;
             if (n <= 0)
                 break;
             _decoded.AsSpan(_at, n).CopyTo(interleaved[written..]);
             _at += n;
+            _left -= n / Channels;
             written += n;
         }
         return written;
@@ -154,6 +165,7 @@ public sealed class AacDecoder : AudioDecoder
     {
         if (frames <= 0)
             return;
+        _left = Math.Max(0, _left - frames);
         long left = frames + _drop;
         _drop = 0;
         // What is decoded already counts first.
@@ -257,14 +269,15 @@ public sealed class AacDecoder : AudioDecoder
     }
 
     /// <summary>Where the first edit of an MP4's first track starts its media, in frames at
-    /// <paramref name="rate"/>: the encoder's priming; 0 when it has no edit list.</summary>
-    private static long EditListStart(Stream stream, int rate)
+    /// <paramref name="rate"/> - the encoder's priming - and how long it plays it. The start is 0 when
+    /// it has no edit list, the length 0 when it does not say or has more edits than the one.</summary>
+    private static (long Start, long Length) EditList(Stream stream, int rate)
     {
         try
         {
             long keep = stream.Position;
             var reader = new BinaryReader(stream, Encoding.ASCII, leaveOpen: true);
-            long timescale = 0, start = -1;
+            long timescale = 0, movieScale = 0, start = -1, length = 0;
             void Walk(long from, long to, int depth)
             {
                 long at = from;
@@ -285,12 +298,16 @@ public sealed class AacDecoder : AudioDecoder
                         return;
                     if (type is "moov" or "trak" or "edts" or "mdia")
                         Walk(at + header, at + size, depth + 1);
-                    else if (type == "mdhd" && timescale == 0)
+                    else if (type is "mvhd" or "mdhd" && (type == "mvhd" ? movieScale : timescale) == 0)
                     {
                         int version = reader.ReadByte();
                         reader.ReadBytes(3);
                         reader.ReadBytes(version == 1 ? 16 : 8);
-                        timescale = BigEndian(reader.ReadUInt32());
+                        long scale = BigEndian(reader.ReadUInt32());
+                        if (type == "mvhd")
+                            movieScale = scale;
+                        else
+                            timescale = scale;
                     }
                     else if (type == "elst" && start < 0)
                     {
@@ -299,7 +316,10 @@ public sealed class AacDecoder : AudioDecoder
                         long entries = BigEndian(reader.ReadUInt32());
                         if (entries > 0)
                         {
-                            reader.ReadBytes(version == 1 ? 8 : 4);
+                            // The length is in the whole file's own units, the start in the track's.
+                            length = version == 1 ? (long)BigEndian64(reader.ReadUInt64()) : BigEndian(reader.ReadUInt32());
+                            if (entries > 1)
+                                length = 0;
                             start = version == 1 ? (long)BigEndian64(reader.ReadUInt64()) : (int)BigEndian(reader.ReadUInt32());
                         }
                     }
@@ -310,13 +330,14 @@ public sealed class AacDecoder : AudioDecoder
             }
             Walk(0, stream.Length, 0);
             stream.Position = keep;
-            if (start <= 0 || timescale <= 0)
-                return 0;
-            return (long)Math.Round(start * (double)rate / timescale);
+            if (start < 0 || timescale <= 0)
+                return (0, 0);
+            return ((long)Math.Round(start * (double)rate / timescale),
+                    movieScale > 0 ? (long)Math.Round(length * (double)rate / movieScale) : 0);
         }
         catch (Exception ex) when (ex is IOException or EndOfStreamException or ArgumentException)
         {
-            return 0;
+            return (0, 0);
         }
     }
 

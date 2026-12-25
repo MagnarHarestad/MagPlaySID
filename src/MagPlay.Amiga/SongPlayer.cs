@@ -74,6 +74,8 @@ public sealed class SongPlayer : ITrackerPlayer
 
     public bool Stopped { get; private set; }
 
+    public (int Order, int Row, int Speed, int Tempo, int Volume) Place => (_order, _row, _speed, _tempo, _globalVolume);
+
     public void SetMuted(int channel, bool muted)
     {
         if ((uint)channel < (uint)_channels.Length)

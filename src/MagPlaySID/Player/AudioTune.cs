@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
 using MagPlay.Audio;
 using NAudio.Wave;
@@ -20,6 +21,8 @@ internal interface IPolyphonicTune
 /// half of each side and the mix kept, for the scopes. Its two voices are the left and the right.
 /// The notes heard in it - given as the transcription finds them - say what the piano lights and
 /// what the meters dance to: the highest note sounding as the first voice, the lowest as the second.
+/// Played again, its reader goes from its last sample straight to its first, as if one followed the
+/// other in the file.
 /// </summary>
 internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
 {
@@ -43,6 +46,21 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
     private long _aheadWritten, _aheadTaken;
     private volatile bool _ended;
     private volatile string? _failure;
+
+    /// <summary><see cref="RestartAt"/>; below 0 for none.</summary>
+    private long _restartAt = -1;
+    private readonly AutoResetEvent _asked = new(false);
+
+    /// <summary>The times the reader has started the recording again, not yet come to by the device: the
+    /// sample read ahead each starts at, and the decoder it is read from.</summary>
+    private readonly ConcurrentQueue<(long Taken, AudioDecoder Decoder)> _starts = new();
+
+    /// <summary>The time through the recording the device is at, last, and the one before: each one's
+    /// number, the tune's sample it started on, and its decoder.</summary>
+    private volatile (int Number, long Tune, AudioDecoder Decoder)[] _passes;
+
+    /// <summary>The films opened, one for each time through: the oldest is let go of when long over.</summary>
+    private readonly List<IDisposable> _films = [];
 
     // What was heard, for the scopes and the clock.
     private readonly object _lock = new();
@@ -69,12 +87,14 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
             _turns[0] = (0, start, 1);
             _tuneSample = _written = start;
         }
-        Decoder = decoder;
+        _passes = [(0, 0, decoder)];
+        if (decoder is MagPlaySid.Video.VideoDecoder)
+            _films.Add(decoder);
         SourceRate = decoder.SampleRate;
         SourceChannels = decoder.Channels;
         Duration = decoder.Duration;
         Description = decoder.Description;
-        _reader = new Thread(() => ReadAhead(decoder)) { IsBackground = true, Name = "Recording read-ahead", Priority = ThreadPriority.AboveNormal };
+        _reader = new Thread(() => ReadAhead(decoder, start)) { IsBackground = true, Name = "Recording read-ahead", Priority = ThreadPriority.AboveNormal };
         _reader.Start();
         // A moment of it ready before the device asks - a quarter second - but not waited for long:
         // this is the window's thread, and a file still coming off iCloud held it two seconds. Read
@@ -94,8 +114,34 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
 
     public int Voices => 2;
     public string? Failure => _failure;
-    /// <summary>What the sound is read from - a film's, its picture too.</summary>
-    public AudioDecoder Decoder { get; }
+    /// <summary>What the sound the device is at is read from.</summary>
+    private AudioDecoder Decoder => _passes[^1].Decoder;
+
+    /// <summary>The film whose picture goes with the tune's sample <paramref name="at"/>; null for a
+    /// recording that is none.</summary>
+    public MagPlaySid.Video.VideoDecoder? FilmAt(long at) => Of(at).Decoder as MagPlaySid.Video.VideoDecoder;
+
+    private (int Number, long Tune, AudioDecoder Decoder) Of(long at)
+    {
+        var passes = _passes;
+        return at >= passes[^1].Tune ? passes[^1] : passes[0];
+    }
+
+    public (int Restarts, long Sample) PassAt(long at)
+    {
+        var pass = Of(at);
+        return (pass.Number, at - pass.Tune);
+    }
+
+    public long? RestartAt
+    {
+        get => Volatile.Read(ref _restartAt) is >= 0 and var at ? at : null;
+        set
+        {
+            if (Interlocked.Exchange(ref _restartAt, value ?? -1) != (value ?? -1))
+                _asked.Set();
+        }
+    }
 
     /// <summary>Paused or going on - its decoder told, so a film's picture stops with its sound.</summary>
     public bool Paused
@@ -147,47 +193,73 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
 
     // ------------------------------------------------------------------ reading ahead
 
-    private void ReadAhead(AudioDecoder decoder)
+    /// <param name="made">Where in the recording it starts, in samples at <see cref="SampleRate"/>.</param>
+    private void ReadAhead(AudioDecoder decoder, long made)
     {
+        AudioDecoder? open = decoder;
         try
         {
             int channels = decoder.Channels;
             var resampler = new Resampler(decoder.SampleRate, SampleRate, 2);
             var read = new float[4096 * channels];
             var stereo = new float[4096 * 2];
-            var made = new float[16384];
+            var output = new float[16384];
             // A steady offset taken out: some recordings' silence sits well off zero, and the step
             // from the stream's true silence to it clicks in the speakers as a tune starts, stops and
             // ends. A high-pass at 5 Hz, far below anything heard, started from the first sample so
-            // the start itself is silent.
+            // the start itself is silent. It and the resampler go on over the join where the recording
+            // starts again, so one that is made to go round does, with nothing to hear.
             float keep = 1 - (2 * MathF.PI * 5 / decoder.SampleRate);
             float inL = 0, inR = 0, outL = 0, outR = 0;
             bool first = true;
             while (!_stopping)
             {
-                int got = decoder.Read(read);
-                int count;
-                if (got == 0)
+                // Its end: the file's, or before it where it is to start again sooner.
+                long end = RestartAt ?? ITunePlayback.AtItsEnd;
+                int got = made < end && open is not null ? open.Read(read) : 0;
+                if (got > 0)
                 {
-                    count = resampler.Flush(ref made);
-                    Put(made.AsSpan(0, count));
+                    int frames = got / channels;
+                    for (int i = 0; i < frames; i++)
+                    {
+                        // Mono to both sides; more than two channels, the first two.
+                        float l = read[i * channels], r = channels > 1 ? read[(i * channels) + 1] : l;
+                        if (first)
+                            (inL, inR, first) = (l, r, false);
+                        outL = l - inL + (keep * outL);
+                        outR = r - inR + (keep * outR);
+                        (inL, inR) = (l, r);
+                        stereo[2 * i] = outL;
+                        stereo[(2 * i) + 1] = outR;
+                    }
+                    int count = (int)Math.Min(resampler.Process(stereo.AsSpan(0, frames * 2), ref output) / 2, end - made);
+                    Put(output.AsSpan(0, count * 2));
+                    made += count;
+                    continue;
+                }
+
+                // The file let go of; a film kept, its picture still being shown while the last of its
+                // sound, read ahead, plays.
+                if (open is not MagPlaySid.Video.VideoDecoder)
+                    open?.Dispose();
+                open = null;
+                if (made <= 0 || !WaitToStartAgain(resampler, ref output))
                     break;
-                }
-                int frames = got / channels;
-                for (int i = 0; i < frames; i++)
+                // Set to be longer than it is: silence to there.
+                if (RestartAt is { } longer and not ITunePlayback.AtItsEnd && made < longer)
                 {
-                    // Mono to both sides; more than two channels, the first two.
-                    float l = read[i * channels], r = channels > 1 ? read[(i * channels) + 1] : l;
-                    if (first)
-                        (inL, inR, first) = (l, r, false);
-                    outL = l - inL + (keep * outL);
-                    outR = r - inR + (keep * outR);
-                    (inL, inR) = (l, r);
-                    stereo[2 * i] = outL;
-                    stereo[(2 * i) + 1] = outR;
+                    int silent = (int)Math.Min(4096, longer - made);
+                    Array.Clear(output, 0, silent * 2);
+                    Put(output.AsSpan(0, silent * 2));
+                    made += silent;
+                    continue;
                 }
-                count = resampler.Process(stereo.AsSpan(0, frames * 2), ref made);
-                Put(made.AsSpan(0, count));
+                open = MagPlaySid.Video.Films.Open(_path);
+                if (open is MagPlaySid.Video.VideoDecoder)
+                    KeepFilm(open);
+                _starts.Enqueue((Interlocked.Read(ref _aheadWritten), open));
+                _ended = false;
+                made = 0;
             }
         }
         catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or EndOfStreamException
@@ -197,11 +269,45 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
         }
         finally
         {
-            // A film's decoder is kept to its end: its picture is still being shown while the last of
-            // its sound, read ahead, plays. Let go of with the tune.
-            if (decoder is not MagPlaySid.Video.VideoDecoder || _stopping)
-                decoder.Dispose();
+            if (open is not MagPlaySid.Video.VideoDecoder || _stopping)
+                open?.Dispose();
             _ended = true;
+        }
+    }
+
+    /// <summary>The recording read to its end: waited here until it is to start again, the last of its
+    /// sound given out when it is nearly come to and it is not. False when the tune is let go of.</summary>
+    private bool WaitToStartAgain(Resampler resampler, ref float[] output)
+    {
+        while (!_stopping)
+        {
+            if (RestartAt is not null)
+                return true;
+            if (!_ended && Interlocked.Read(ref _aheadWritten) - Interlocked.Read(ref _aheadTaken) < SampleRate / 4)
+            {
+                int last = resampler.Flush(ref output);
+                Put(output.AsSpan(0, last));
+                _ended = true;
+            }
+            _asked.WaitOne(50);
+        }
+        return false;
+    }
+
+    /// <summary>A film opened for another time through kept till the tune is let go of - or, those that
+    /// play on and on, till a few times later.</summary>
+    private void KeepFilm(AudioDecoder film)
+    {
+        lock (_films)
+        {
+            _films.Add(film);
+            int over = _films.Count - _starts.Count - 4;
+            if (over > 0)
+            {
+                foreach (var old in _films.Take(over))
+                    old.Dispose();
+                _films.RemoveRange(0, over);
+            }
         }
     }
 
@@ -262,8 +368,9 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
         {
             for (int i = 0; i < frames; i++)
             {
+                bool held = AtNextStart();
                 long available = Interlocked.Read(ref _aheadWritten) - _aheadTaken;
-                if (available < rate && !_ended)
+                if (available < rate && !_ended && !held)
                 {
                     // Not read in time: silence, and the tune stands still until it is.
                     output[(i * 2)..].Clear();
@@ -282,7 +389,9 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
                 for (int j = 0; j < rate; j++)
                 {
                     float sl = 0, sr = 0;
-                    if (_aheadTaken < Interlocked.Read(ref _aheadWritten))
+                    if (j > 0)
+                        held = AtNextStart();
+                    if (!held && _aheadTaken < Interlocked.Read(ref _aheadWritten))
                     {
                         int slot = (int)(_aheadTaken % Ahead) * 2;
                         sl = _ahead[slot];
@@ -311,6 +420,20 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
         _wanted.Set();
         _applied = volume;
         return frames * 4;
+    }
+
+    /// <summary>Come to where the recording starts again: gone on to if it is still to be, and noted;
+    /// true when it is not, and what was read ahead of it is not to be heard.</summary>
+    private bool AtNextStart()
+    {
+        if (_starts.IsEmpty || !_starts.TryPeek(out var start) || start.Taken != _aheadTaken)
+            return false;
+        if (Volatile.Read(ref _restartAt) < 0)
+            return true;
+        _starts.TryDequeue(out _);
+        var last = _passes[^1];
+        _passes = [last, (last.Number + 1, _written, start.Decoder)];
+        return false;
     }
 
     private void Turn(int rate)
@@ -404,7 +527,7 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
     public int KeysAt(long at, Span<(int Key, float Strength)> keys)
     {
         Span<HeardNote> sounding = stackalloc HeardNote[32];
-        int count = NotesAt(at / (double)SampleRate, sounding);
+        int count = NotesAt(PassAt(at).Sample / (double)SampleRate, sounding);
         int n = 0;
         for (int i = 0; i < count && n < keys.Length; i++)
             keys[n++] = (sounding[i].Pitch - 12, 0.35f + (0.65f * sounding[i].Strength));
@@ -415,7 +538,7 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
     /// says it, so the meters that dance to notes dance to these.</summary>
     public (int Frequency, int Control, int Envelope) VoiceAt(int voice, long at)
     {
-        double seconds = at / (double)SampleRate;
+        double seconds = PassAt(at).Sample / (double)SampleRate;
         Span<HeardNote> sounding = stackalloc HeardNote[32];
         int count = NotesAt(seconds, sounding);
         if (count == 0)
@@ -443,9 +566,12 @@ internal sealed class AudioTune : ITunePlayback, IPolyphonicTune, IDisposable
     {
         _stopping = true;
         _wanted.Set();
+        _asked.Set();
         _reader.Join(1000);
         _wanted.Dispose();
-        if (Decoder is MagPlaySid.Video.VideoDecoder film)
-            film.Dispose();
+        _asked.Dispose();
+        lock (_films)
+            foreach (var film in _films)
+                film.Dispose();
     }
 }

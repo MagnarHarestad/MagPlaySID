@@ -737,6 +737,20 @@ internal sealed class PlayerWindow : Window
             if (e.Source != _meterFull && e.GetCurrentPoint(spectrumHost).Properties.IsLeftButtonPressed)
                 ChooseMeter(Meters.After(_settings.Meter, 1));
         };
+        // The wheel goes through them too: down to the next, up to the one before. A step at a time,
+        // however finely the wheel or a touchpad counts it. Not over a film, whose picture hides them.
+        double turned = 0;
+        spectrumHost.PointerWheelChanged += (_, e) =>
+        {
+            if (_videoView.IsVisible || e.Delta.Y == 0)
+                return;
+            e.Handled = true;
+            turned = Math.Sign(turned) == -Math.Sign(e.Delta.Y) ? e.Delta.Y : turned + e.Delta.Y;
+            if (Math.Abs(turned) < 0.999)
+                return;
+            ChooseMeter(Meters.After(_settings.Meter, turned < 0 ? 1 : -1));
+            turned = 0;
+        };
         ShowMeter();
 
         // The Retro view: read-only - it follows the music; a click picks the voice whose
@@ -2373,14 +2387,89 @@ internal sealed class PlayerWindow : Window
             ShowEmpty();
     }
 
-    /// <summary>Whether the playlist's tune has played: its whole length once - to where it would
-    /// start again - or the tune stopped.</summary>
-    private bool TuneEnded(ITunePlayback engine, long at)
+    /// <summary>The time through the song being heard, of the engine playing: the times it started again by
+    /// itself, and since then those the music came round to where it repeats.</summary>
+    private (int Restarts, long Rounds) _round;
+
+    /// <summary>Whether the length is the one the user set, to be kept to whatever the music does.</summary>
+    private bool _lengthSet;
+
+    /// <summary>
+    /// Whether the song has come to its end and something is to be done about it - or the tune stopped.
+    /// One to be played again is not started again here: the engine playing goes round by itself, with
+    /// no gap in the sound, and each time it does is counted. True only if it should have and did not.
+    /// </summary>
+    private bool CameToEnd(ITunePlayback engine, long at)
     {
+        bool again = RepeatsAgain();
+        TimeSpan? end = EndOfSong(engine, again);
+        bool comesRound = again && (end is null || ComesRound(engine));
+        engine.RestartAt = !again || comesRound ? null
+            : engine is AudioTune && !_lengthSet ? ITunePlayback.AtItsEnd
+            : (long)(end!.Value.TotalSeconds * C64PlaybackEngine.SampleRate);
         if (engine.Failure is not null)
             return true;
-        TimeSpan? end = _length?.Total ?? (_lengthUnknown ? UnmeasuredLength : null);
-        return end is { } length && at / (double)C64PlaybackEngine.SampleRate >= Math.Max(ShortestSongSeconds, length.TotalSeconds);
+
+        var (restarts, sample) = engine.PassAt(at);
+        double heard = sample / (double)C64PlaybackEngine.SampleRate;
+        var round = (restarts, RoundsBy(engine, heard));
+        bool wentRound = round.CompareTo(_round) > 0;
+        if (again)
+        {
+            if (wentRound)
+            {
+                _round = round;
+                _played++;
+                ShowRepeat();
+            }
+            // The engine was to go back to the start, and has not: no other could be made.
+            return !wentRound && !comesRound && engine is not AudioTune && end is { } late && heard > late.TotalSeconds + LateAgain;
+        }
+        if (_queueTune is null || _finished)
+        {
+            // Nothing follows it: it plays on, and a repeat chosen later is counted from then.
+            _round = round;
+            return false;
+        }
+        return wentRound || (end is { } last && heard >= last.TotalSeconds && !ComesRound(engine));
+    }
+
+    /// <summary>The seconds past its end a song is given to start again by itself, before it is made to.</summary>
+    private const double LateAgain = 3;
+
+    /// <summary>Where the song ends: its length, or a while when that cannot be measured - then, played on
+    /// and on, nowhere; null while it is not known.</summary>
+    private TimeSpan? EndOfSong(ITunePlayback engine, bool again)
+    {
+        if (_length is { } length)
+            return TimeSpan.FromSeconds(Math.Max(engine is AudioTune && again ? 0 : ShortestSongSeconds, length.Total.TotalSeconds));
+        return _lengthUnknown && !(again && RepeatTimes == Favourites.Forever && engine is not AudioTune) ? UnmeasuredLength : null;
+    }
+
+    /// <summary>
+    /// Whether the song, left to play on, comes round to itself as its composer made it: that is how it is
+    /// played again then, its notes ringing on over the join. Not one that stops, nor one with a
+    /// length set by the user; nor one whose repeating part is a small piece of it - the long note or
+    /// the few bars it comes to rest on - which would be heard for ever in place of the song; nor one
+    /// with words, which are sung from their first line.
+    /// </summary>
+    private bool ComesRound(ITunePlayback engine) =>
+        engine is not AudioTune && _words is null && _length is { EndsQuiet: false, LoopFrames: > 0 } length
+        && length.LoopFrames * 4L >= length.TotalFrames
+        && (length.Loop.TotalSeconds >= ShortestSongSeconds || length.LoopStartFrame * 8L <= length.LoopFrames);
+
+    /// <summary>How many times the music has come round by <paramref name="heard"/> seconds of it: after its
+    /// whole length once, and then after each repeat of the part that repeats - a very short one counted
+    /// as many at a time as make up the least a song is given.</summary>
+    private long RoundsBy(ITunePlayback engine, double heard)
+    {
+        if (!ComesRound(engine) || _length is not { } length)
+            return 0;
+        double loop = length.Loop.TotalSeconds, first = length.Total.TotalSeconds;
+        if (first < ShortestSongSeconds)
+            first += Math.Ceiling((ShortestSongSeconds - first) / loop) * loop;
+        double each = Math.Ceiling(ShortestSongSeconds / loop - 1e-9) * loop;
+        return heard < first ? 0 : 1 + (long)((heard - first) / each);
     }
 
     /// <summary>Plays the tune at <paramref name="path"/> - from <paramref name="firstSong"/>, or the
@@ -2721,7 +2810,7 @@ internal sealed class PlayerWindow : Window
         try
         {
             _engine = prepared ?? (_recording is { } recording ? new AudioTune(recording, TakeDecoder(recording))
-                : _module is { } module ? new ModuleTune(module) : new C64Tune(new C64PlaybackEngine(_file!, song, ChosenChip)));
+                : _module is { } module ? new ModuleTune(module) : new C64Tune(new C64PlaybackEngine(_file!, song, ChosenChip), ChosenChip));
             if (_engine is AudioTune audio && _recording is { } heard && _heardNotes.TryGetValue(heard, out var notes))
                 audio.SetNotes(notes);
             _engine.Volume = _volumeKnob.Gain;
@@ -2784,6 +2873,7 @@ internal sealed class PlayerWindow : Window
             return;
         }
 
+        _round = default;
         ShowPaused(false);
         _engine.Speed = FastForwardingSpeed();
         _fastForward.Lit = _fastForwarding;
@@ -3009,9 +3099,11 @@ internal sealed class PlayerWindow : Window
             if (_module != module || task.IsFaulted)
                 return;
             var measured = task.Result;
-            int frames = measured is { } end ? (int)Math.Round(end.Length.TotalSeconds * 50) : 0;
-            _measured = frames > 0 ? new SidSongLength.Result(frames, frames, EndsQuiet: measured!.Value.Stops) : null;
-            _lengthUnknown = frames == 0;
+            // In milliseconds, so where it comes round to is told as finely each time.
+            int whole = measured is { } end ? (int)Math.Round(end.Length.TotalMilliseconds) : 0;
+            int from = measured?.RoundTo is { } round ? (int)Math.Round(round.TotalMilliseconds) : whole;
+            _measured = whole > 0 ? new SidSongLength.Result(whole, from, 1000, EndsQuiet: measured!.Value.Stops) : null;
+            _lengthUnknown = whole == 0;
             _lengthsChosen = true;
             ChooseLength();
         }), TaskScheduler.Default);
@@ -3154,6 +3246,7 @@ internal sealed class PlayerWindow : Window
             return new SidSongLength.Result(frames, frames);
         }
         string? from = null;
+        _lengthSet = SongLengths.User(hvsc, path, _song) is not null;
         if (SongLengths.User(hvsc, path, _song) is { } own)
             (_length, from) = (Given(own), "the length is the one you set");
         else if (_measured is not null)
@@ -3227,8 +3320,13 @@ internal sealed class PlayerWindow : Window
     {
         if (_file is not { } file || song < 1 || song > file.Songs || song == _song)
             return;
+        // The repeat was for the song playing till now.
+        if (_path is { } path)
+            PlaylistStrip.ChooseRepeat(path, null);
+        _played = 0;
         _song = song;
         Restart();
+        ShowRepeat();
     }
 
     /// <summary>Fast-forward on while it is held, off when it is let go - held on, as a key held
@@ -3354,7 +3452,7 @@ internal sealed class PlayerWindow : Window
     /// when what plays is not a film.</summary>
     private void ShowFilm(ITunePlayback engine, long at)
     {
-        if (engine is AudioTune { Decoder: Video.VideoDecoder film } tune)
+        if (engine is AudioTune tune && tune.FilmAt(at) is { } film)
         {
             if (!_videoView.IsVisible || _videoView.Decoder != film)
             {
@@ -3364,7 +3462,7 @@ internal sealed class PlayerWindow : Window
                 if (_fullFrom is not null && !_videoView.FullScreen)
                     _videoView.FullScreen = true;
             }
-            _videoView.Update(at, PositionWithinSong(at), _length?.Total ?? tune.Duration, engine.Paused);
+            _videoView.Update(tune.PassAt(at).Sample, PositionWithinSong(at), _length?.Total ?? tune.Duration, engine.Paused);
         }
         else if (_videoView.IsVisible)
         {
@@ -3383,7 +3481,7 @@ internal sealed class PlayerWindow : Window
         ShowFilm(engine, at);
         // The words of a Singalong song, moved on by its FLGs as they are heard.
         if (_words is not null && engine is C64Tune sung)
-            _wordsView.ShowLine(sung.Engine.FlagsBy(at));
+            _wordsView.ShowLine(sung.FlagsBy(at));
         ShowNextTune();
         if (engine.PlaysDigi)
             BuildScopes(engine.Voices, digi: true);
@@ -3392,17 +3490,18 @@ internal sealed class PlayerWindow : Window
             engine.Speed = FastForwardingSpeed();
             _fastForward.Badge = engine.PlayingSpeed > 1 ? $"{engine.PlayingSpeed}x" : null;
         }
-        if ((_queueTune is not null || RepeatsAgain()) && !_finished && !engine.Paused && TuneEnded(engine, at))
+        if (CameToEnd(engine, at) && (_queueTune is not null || RepeatsAgain()) && !_finished && !engine.Paused)
         {
             // On to the next song or tune: faded into, from where this one would start again, if asked.
             _crossfadeArmed = _settings.Crossfade && engine.Failure is null;
-            if (engine.Failure is null && NextEverySong() is { } nextSong)
-                PlaySong(nextSong);
-            else if (RepeatsAgain() && engine.Failure is null)
+            if (RepeatsAgain() && engine.Failure is null)
             {
+                // It did not start again by itself: started here.
                 _crossfadeArmed = false;
                 PlayAgain();
             }
+            else if (engine.Failure is null && NextEverySong() is { } nextSong)
+                PlaySong(nextSong);
             else
             {
                 // The next tune of the list, introduced by the DJ if its line is ready.
@@ -3430,7 +3529,7 @@ internal sealed class PlayerWindow : Window
             _neon?.Update(_spectrum.Relative, at);
             _ninja?.Update(engine, at);
             _dire?.Update(engine, at);
-            _outrun?.Update(_spectrum.Relative, at, _length?.Total.TotalSeconds);
+            _outrun?.Update(_spectrum.Relative, (long)(PositionWithinSong(at).TotalSeconds * C64PlaybackEngine.SampleRate), _length?.Total.TotalSeconds);
             foreach (var view in _shaderMeters.Values)
                 view.Update(_spectrum.Relative, at);
             foreach (var scope in _scopes)
@@ -3450,11 +3549,11 @@ internal sealed class PlayerWindow : Window
         if (_songPills.Children.ElementAtOrDefault(_song - 1) is SongPill playing)
             playing.Progress = _length is { Total.TotalSeconds: > 0 } measured ? position / measured.Total : 0;
         if (engine is C64Tune c64 && _transcription is not null)
-            _view.SetCycle(c64.Engine.CycleAt(position.TotalSeconds * C64PlaybackEngine.SampleRate));
+            _view.SetCycle(c64.CycleAt(position.TotalSeconds * C64PlaybackEngine.SampleRate));
         else if (engine is ModuleTune module)
             _moduleView.Show(module, at);
         else if (engine is AudioTune audio)
-            _audioView.Show(audio, at);
+            _audioView.Show(audio, audio.PassAt(at).Sample);
         if (engine.Failure is { } failure && !_details.Text!.StartsWith("The tune stopped", StringComparison.Ordinal))
         {
             _chipText = null;
@@ -3516,7 +3615,7 @@ internal sealed class PlayerWindow : Window
             return;
         _details.Text = DescribeFile();
         // Changed inside the tune as it plays - faded down and up around it - not made again.
-        playing.Engine.UseChip(ChosenChip);
+        playing.UseChip(ChosenChip);
     }
 
     // ------------------------------------------------------------------ repeat
@@ -3533,35 +3632,28 @@ internal sealed class PlayerWindow : Window
             PlaylistStrip.ChooseRepeat(leaving, null);
     }
 
-    /// <summary>Whether the tune is to play again when it ends.</summary>
+    /// <summary>Whether the song is to play again when it ends.</summary>
     private bool RepeatsAgain() => RepeatTimes is { } times && (times == Favourites.Forever || _played + 1 < times);
 
-    /// <summary>The tune from its start again - from the song its run starts on, when every song of it plays -
-    /// its transcription and length kept, as they are the same.</summary>
+    /// <summary>The song from its start again, its transcription and length kept, as they are the same: for one
+    /// that did not start again by itself.</summary>
     private void PlayAgain()
     {
         _played++;
-        if (_settings.PlayEverySong && _file is { Songs: > 1 } && _song != _everyFrom)
-        {
-            PlaySong(_everyFrom);
-        }
-        else
-        {
-            _metersAt = -1;
-            _spectrum.Clear();
-            _landscape.Clear();
-            _neon?.Clear();
-            _ninja?.Clear();
-            _dire?.Clear();
-            _outrun?.Clear();
-            foreach (var view in _shaderMeters.Values)
-                view.Clear();
-            foreach (var scope in _scopes)
-                scope.Clear();
-            _piano.Clear();
-            Start(_song);
-            RememberPlace();
-        }
+        _metersAt = -1;
+        _spectrum.Clear();
+        _landscape.Clear();
+        _neon?.Clear();
+        _ninja?.Clear();
+        _dire?.Clear();
+        _outrun?.Clear();
+        foreach (var view in _shaderMeters.Values)
+            view.Clear();
+        foreach (var scope in _scopes)
+            scope.Clear();
+        _piano.Clear();
+        Start(_song);
+        RememberPlace();
         ShowRepeat();
     }
 
@@ -3661,23 +3753,30 @@ internal sealed class PlayerWindow : Window
         menu.Open(_shuffle);
     }
 
-    /// <summary>The choices of how many times the tune plays, the one it has ticked: for this tune
-    /// until another is played.</summary>
+    /// <summary>The choices of how many times the song plays, the one it has ticked: for this song until
+    /// another is played. Opened with no repeat on, and the mouse moved away from it with nothing
+    /// chosen, it closes and the song plays on and on.</summary>
     private void OpenRepeatMenu()
     {
         if (_path is not { } path)
             return;
         var current = RepeatTimes;
+        bool chosen = false, wasOff = !_repeat.Lit;
+        void Choose(int? times)
+        {
+            // Counted from the time playing now: the first of however many.
+            _played = 0;
+            PlaylistStrip.ChooseRepeat(path, times);
+            ShowRepeat();
+        }
         var menu = new ContextMenu { Placement = PlacementMode.TopEdgeAlignedRight, PlacementTarget = _repeat };
         foreach (var (times, name) in PlaylistStrip.RepeatChoices)
         {
             var item = new MenuItem { Header = name, ToggleType = MenuItemToggleType.Radio, GroupName = "Repeat", IsChecked = times == current };
             item.Click += (_, _) =>
             {
-                // Counted from the time playing now: the first of however many.
-                _played = 0;
-                PlaylistStrip.ChooseRepeat(path, times);
-                ShowRepeat();
+                chosen = true;
+                Choose(times);
             };
             menu.Items.Add(item);
         }
@@ -3689,6 +3788,7 @@ internal sealed class PlayerWindow : Window
         };
         wholeList.Click += (_, _) =>
         {
+            chosen = true;
             _settings.RepeatPlaylist = wholeList.IsChecked;
             _settings.Save();
             if (_settings.RepeatPlaylist)
@@ -3698,10 +3798,77 @@ internal sealed class PlayerWindow : Window
         };
         menu.Items.Add(new Separator());
         menu.Items.Add(wholeList);
+        if (wasOff)
+            WatchPointerLeave(menu, _repeat, () =>
+            {
+                if (!chosen && _path == path)
+                    Choose(Favourites.Forever);
+            });
         menu.Open(_repeat);
     }
 
-    /// <summary>Where the listener is inside the song: past the end it folds back into the loop.</summary>
+    /// <summary>How long the pointer may be off a menu and its button before it has left them: a corner cut
+    /// on the way from one to the other is not leaving.</summary>
+    private static readonly TimeSpan LeavingTakes = TimeSpan.FromMilliseconds(250);
+
+    /// <summary>
+    /// Closes <paramref name="menu"/> when the mouse, having been on it or on <paramref name="button"/>, is moved
+    /// away from both, and then does <paramref name="left"/> - as it does when a click beside them
+    /// closes it. Closed from the keyboard, or by one of its choices, it was not left.
+    /// </summary>
+    private void WatchPointerLeave(ContextMenu menu, Control button, Action left)
+    {
+        // Opened with the keyboard, the mouse may be anywhere: it has first to come here.
+        bool been = button.IsPointerOver, away = false;
+        var leaving = new DispatcherTimer { Interval = LeavingTakes };
+        void Here()
+        {
+            (been, away) = (true, false);
+            leaving.Stop();
+        }
+        void Away(PointerEventArgs e)
+        {
+            // A finger lifted is not a mouse moved away.
+            if (!been || e.Pointer.Type == PointerType.Touch || away)
+                return;
+            away = true;
+            leaving.Start();
+        }
+        void Moved(object? sender, PointerEventArgs e)
+        {
+            if (new Rect(button.Bounds.Size).Inflate(4).Contains(e.GetPosition(button)))
+                Here();
+            // A menu shown inside the window, as on some systems, has its moves come this way too.
+            else if (!menu.IsPointerOver)
+                Away(e);
+        }
+        void LeftWindow(object? sender, PointerEventArgs e) => Away(e);
+        leaving.Tick += (_, _) =>
+        {
+            leaving.Stop();
+            menu.Close();
+        };
+        menu.PointerEntered += (_, _) => Here();
+        menu.PointerMoved += (_, _) => Here();
+        menu.PointerExited += (_, e) => Away(e);
+        // Closed with Escape: nothing is wanted, wherever the mouse then is.
+        menu.AddHandler(KeyDownEvent, (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+                (been, away) = (false, false);
+        }, RoutingStrategies.Tunnel);
+        AddHandler(PointerMovedEvent, Moved, RoutingStrategies.Tunnel, handledEventsToo: true);
+        PointerExited += LeftWindow;
+        menu.Closed += (_, _) =>
+        {
+            leaving.Stop();
+            RemoveHandler(PointerMovedEvent, Moved);
+            PointerExited -= LeftWindow;
+            if (away)
+                left();
+        };
+    }
+
     /// <summary>Whether a click on the time bar can jump: a recording as soon as its length is known;
     /// a module once its length is; a .sid once its length is and all of it is transcribed - the
     /// rows are read by the C64's cycle, so then they go with it.</summary>
@@ -3750,7 +3917,7 @@ internal sealed class PlayerWindow : Window
                 }
                 var engine = new C64PlaybackEngine(file!, song, chip);
                 engine.SkipTo(sample, cancel.Token);
-                return new C64Tune(engine);
+                return new C64Tune(engine, chip);
             }, cancel.Token);
         }
         catch (Exception ex) when (ex is OperationCanceledException or IOException or InvalidDataException
@@ -3783,8 +3950,11 @@ internal sealed class PlayerWindow : Window
         }
     }
 
+    /// <summary>Where the listener is inside the song: past the end it folds back into the loop.</summary>
     private TimeSpan PositionWithinSong(long samples)
     {
+        if (_engine is { } engine)
+            samples = engine.PassAt(samples).Sample;
         var elapsed = TimeSpan.FromSeconds(samples / (double)C64PlaybackEngine.SampleRate);
         if (_length is not { } length || length.LoopFrames <= 0 || elapsed <= length.Total)
             return elapsed;

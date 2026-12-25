@@ -42,7 +42,7 @@ dotnet run --project src/MagPlaySID -c Release -- tune.sid
   into order or onto another playlist, sort them, search every playlist, open and save M3U. Each
   playlist's play button plays and pauses it.
 - **Play controls:** shuffle - this playlist or all of them - crossfade into the next tune where the
-  one playing would start again, repeat a tune or the playlist, hold fast-forward, click the time bar
+  one playing would start again, repeat a tune without a gap or the playlist, hold fast-forward, click the time bar
   to jump, and every song of a tune as a round button.
 - **DJ voice:** an offline voice that introduces the tunes - when the playlist goes on by itself, and
   when you pick one or press next or previous. LJ Speech, or one of sixteen of Kokoro's American and

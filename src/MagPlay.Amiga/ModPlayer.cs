@@ -85,6 +85,8 @@ public sealed class ModPlayer : ITrackerPlayer
     /// <summary>F00 stopped the song.</summary>
     public bool Stopped { get; private set; }
 
+    public (int Order, int Row, int Speed, int Tempo, int Volume) Place => (_order, _row, _speed, _tempo, 0);
+
     /// <summary>Samples rendered so far.</summary>
     public long Position { get; private set; }
 
@@ -113,7 +115,7 @@ public sealed class ModPlayer : ITrackerPlayer
 
     /// <summary>As <see cref="Measure"/>, and whether the song stops there (F00) rather than
     /// coming round again.</summary>
-    public static (TimeSpan Length, bool Stops)? MeasureEnd(ModFile mod) => TrackerModules.MeasureEnd(mod);
+    public static (TimeSpan Length, bool Stops, TimeSpan? RoundTo)? MeasureEnd(ModFile mod) => TrackerModules.MeasureEnd(mod);
 
     /// <summary>Renders stereo frames into <paramref name="left"/> and <paramref name="right"/>, from
     /// -1 to 1 - after F00, silence. Given <paramref name="channels"/>, each channel's own sound goes

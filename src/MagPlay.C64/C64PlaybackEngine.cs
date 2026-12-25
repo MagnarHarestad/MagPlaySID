@@ -242,6 +242,16 @@ public sealed class C64PlaybackEngine : IWaveProvider, IScopeSource, ISidPort
         }
     }
 
+    /// <summary>The tune's sample its sound has been handed over to: the next one read.</summary>
+    public long TuneSample
+    {
+        get
+        {
+            lock (_turns)
+                return _tuneSample;
+        }
+    }
+
     /// <summary>The tune run on, unheard, to sample <paramref name="target"/> - for a jump: the C64
     /// alone, its SID writes only kept, to a few seconds before; then with the chips, so they sound
     /// as the music has them there. A tune that reads a chip's oscillator or envelope has the chips

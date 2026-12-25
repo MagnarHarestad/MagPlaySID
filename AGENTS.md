@@ -84,6 +84,11 @@ agent's own memory stays on the computer it was written on, so anything every co
   moments Media Foundation gets wrong; `Subtitles.cs` reads subtitle files and MKV text tracks;
   `VideoView.cs` draws the picture, the subtitles and the full-screen controls. `AppleFilm` has only
   been compiled, never run on a Mac.
+- **Repeating a song** is done inside the sound, never by opening it again: `ITunePlayback.RestartAt` is the
+  sample after which a tune starts again by itself, and `PassAt` says how many times it has and where in the
+  song it is. Tune samples count on over the repeats. `PlayerWindow.CameToEnd` decides: a song that comes
+  round by itself (`ComesRound`) just plays on; the others have their next round made ready on another
+  thread and joined at the exact sample. The repeat belongs to the song: another tune or sub-song clears it.
 - **Shader meters** (`Player/ShaderMeterView.cs` and its subclasses, such as `AuroraView`): one SkSL
   shader each, fed the bass, middle, treble, eight bands, a beat and the tune's time. SkiaSharp 2.88's
   SkSL has no `smoothstep` and only fixed-length loops. Never multiply time by a music level
@@ -121,7 +126,7 @@ agent's own memory stays on the computer it was written on, so anything every co
 
 ## 6. State (2026-12-25)
 
-Released 2.8 (`v2.8`): the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
+Released 2.9 (`v2.9`): repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
 fireworks and Christmas sleigh. 2.6: the user's copy of
 HVSC keeps itself up to date (`HvscKeeper.cs`,
 `HvscPlaceWindow.cs`: asked once where it is to be kept, copied there, then updated; playlists follow
