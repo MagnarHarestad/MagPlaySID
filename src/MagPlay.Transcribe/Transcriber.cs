@@ -48,6 +48,10 @@ public static class Transcriber
         var registers = ScorePlayer.Registers(score.Chips).ToArray();
         var tuneState = Agreement.NewState(score.Chips);
         var scoreState = Agreement.NewState(score.Chips);
+        var tuneBefore = Agreement.NewState(score.Chips);
+        var scoreAfter = Agreement.NewState(score.Chips);
+        var wanted = new RegisterValues(score.Chips);
+        var made = new RegisterValues(score.Chips);
         int changes = 0, musicChanges = 0, detail = 0;
         var missed = new int[0x20 * score.Chips];
         for (int call = 0; call < recording.Calls.Count; call++)
@@ -57,14 +61,16 @@ public static class Transcriber
             player.Call((number, writes) =>
             {
                 UInt128 replaced = 0;
+                tuneState.CopyTo(tuneBefore, 0);
+                scoreState.CopyTo(scoreAfter, 0);
+                wanted.Read(tune, tuneState);
+                made.Read(writes, scoreAfter);
                 foreach (int register in registers)
                 {
-                    int tuneFrom = tuneState[register], scoreFrom = scoreState[register];
-                    var wanted = Agreement.Values(tune, register, tuneState);
-                    var made = Agreement.Values(writes, register, (int[])scoreState.Clone());
-                    int tuneTo = wanted.Count > 0 ? wanted[^1] : tuneFrom;
-                    int scoreTo = made.Count > 0 ? made[^1] : scoreFrom;
-                    if (tuneTo != tuneFrom || scoreTo != scoreFrom)
+                    if (wanted[register].Count == 0 && made[register].Count == 0)
+                        continue;
+                    int tuneTo = tuneState[register], scoreTo = scoreAfter[register];
+                    if (tuneTo != tuneBefore[register] || scoreTo != scoreState[register])
                     {
                         changes++;
                         if (tuneTo == scoreTo)
@@ -72,7 +78,7 @@ public static class Transcriber
                         else
                             missed[register]++;
                     }
-                    if (made.SequenceEqual(wanted))
+                    if (made[register].SequenceEqual(wanted[register]))
                         continue;
 
                     replaced |= RawCall.Bit(register);
@@ -89,8 +95,7 @@ public static class Transcriber
                 return raw;
             });
 
-            foreach (int register in registers)
-                Agreement.Values(player.CallWrites, register, scoreState);
+            made.Read(player.CallWrites, scoreState);
         }
 
         return (score, new Report(recording.Calls.Count, changes, musicChanges, detail, recording.Between.Count,

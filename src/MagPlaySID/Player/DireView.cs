@@ -124,6 +124,7 @@ internal sealed class DireView : Control, ICustomHitTest
             if (context.TryGetFeature<ISkiaSharpApiLeaseFeature>() is not { } feature)
                 return;
             using var lease = feature.Lease();
+            painter.ByCard = lease.GrContext is not null;
             painter.Paint(lease.SkCanvas, frame);
         }
     }

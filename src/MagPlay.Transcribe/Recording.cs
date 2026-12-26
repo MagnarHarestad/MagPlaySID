@@ -41,7 +41,7 @@ public sealed class Recording
     public required IReadOnlyList<long> Calls { get; init; }
 
     /// <summary>Each call's own writes, in the order made.</summary>
-    public required IReadOnlyList<IReadOnlyList<TimedWrite>> CallWrites { get; init; }
+    public required IReadOnlyList<List<TimedWrite>> CallWrites { get; init; }
 
     /// <summary>The writes outside the calls, in the order made.</summary>
     public required IReadOnlyList<TimedWrite> Between { get; init; }
@@ -167,15 +167,18 @@ public sealed class Recording
         // $20 a chip.
         int chips = 1 + Math.Min(2, computer.ExtraSidWrites.Count);
         long until = Math.Min(end ?? long.MaxValue, computer.Cycle);
-        var all = computer.SidWrites.Zip(computer.SidWriteContexts).ToList();
-        for (int chip = 1; chip < chips; chip++)
+        // Made as long as it can come to at once: a tune has hundreds of thousands.
+        var all = new List<(TimedWrite First, WriteContext Second)>(computer.SidWrites.Count + computer.ExtraSidWrites.Take(chips - 1).Sum(w => w.Count));
+        for (int chip = 0; chip < chips; chip++)
         {
-            all.AddRange(computer.ExtraSidWrites[chip - 1].Zip(computer.ExtraSidWriteContexts[chip - 1])
-                .Select(w => (w.First with { Register = w.First.Register + chip * 0x20 }, w.Second)));
+            var writes = chip == 0 ? computer.SidWrites : computer.ExtraSidWrites[chip - 1];
+            var contexts = chip == 0 ? computer.SidWriteContexts : computer.ExtraSidWriteContexts[chip - 1];
+            for (int i = 0; i < writes.Count; i++)
+                if (writes[i].Cycle < until)
+                    all.Add((writes[i] with { Register = writes[i].Register + chip * 0x20 }, contexts[i]));
         }
         if (chips > 1)
             all = [.. all.OrderBy(w => w.First.Cycle)];
-        all = [.. all.Where(w => w.First.Cycle < until)];
 
         if (player is null)
         {
@@ -201,20 +204,32 @@ public sealed class Recording
         };
 
         var callWrites = new List<TimedWrite>[calls.Count];
-        for (int i = 0; i < callWrites.Length; i++)
-            callWrites[i] = [];
         var between = new List<TimedWrite>();
 
+        // A call's writes gathered here first, and its list then made as long as they are.
+        var gathered = new List<TimedWrite>();
         int call = -1;
+        void Called(int next)
+        {
+            for (; call < next; call++)
+            {
+                if (call >= 0)
+                    callWrites[call] = [.. gathered];
+                gathered.Clear();
+            }
+        }
         foreach (var (write, context) in all)
         {
-            while (call + 1 < calls.Count && calls[call + 1] <= write.Cycle)
-                call++;
+            int at = call;
+            while (at + 1 < calls.Count && calls[at + 1] <= write.Cycle)
+                at++;
+            Called(at);
             if ((context == player || streamed?.Has(write.Register) == true) && call >= 0)
-                callWrites[call].Add(write);
+                gathered.Add(write);
             else
                 between.Add(write);
         }
+        Called(calls.Count);
 
         double clock = Machines.ClockHz(computer.Machine);
         if (streamed is not null)

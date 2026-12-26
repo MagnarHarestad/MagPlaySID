@@ -27,7 +27,7 @@ internal sealed class PixelsView : ShaderMeterView
     private const float RestDensity = 4f, Stiffness = 0.012f, NearStiffness = 0.05f;
 
     private readonly Vector3[] _p = new Vector3[Most], _v = new Vector3[Most], _was = new Vector3[Most], _push = new Vector3[Most];
-    private readonly float[] _age = new float[Most], _life = new float[Most], _density = new float[Most], _near = new float[Most];
+    private readonly float[] _age = new float[Most], _life = new float[Most], _density = new float[Most];
     private readonly bool[] _alive = new bool[Most];
     private readonly int[] _live = new int[Most];
     private int _liveCount, _next;
@@ -53,6 +53,7 @@ internal sealed class PixelsView : ShaderMeterView
     protected override bool DrawSelf(SKCanvas canvas, GRContext? gpu, float width, float height, Look look)
     {
         int most = gpu is null ? 3000 : Most;
+        _mesh.ByCard = gpu is not null;
         Move(look, most);
         if (gpu is null || Sky is null || Water is null)
         {
@@ -235,16 +236,79 @@ internal sealed class PixelsView : ShaderMeterView
 
     private Vector3 Jitter() => new(Random(-1, 1), Random(-1, 1), Random(-1, 1));
 
-    // A grid of cells as large as a particle reaches, kept as one sorted list, to find neighbours.
+    // A grid of cells as large as a particle reaches, kept as one sorted list, to find neighbours. Cells above one
+    // another in z follow each other in it, so the three to look through in a column are one stretch of the list.
     private const int Table = 16384;
     private readonly int[] _cellStart = new int[Table + 1], _cellFill = new int[Table], _cellOf = new int[Most], _sorted = new int[Most];
     private readonly byte[] _kind = new byte[Most];
     private readonly int[] _solved = new int[Most];
 
-    private static int Cell(Vector3 p, int dx, int dy, int dz)
+    /// <summary>The water the solver moves, in the order of the cells: where it is, and how it is pressed.</summary>
+    private readonly float[] _x = new float[Most], _y = new float[Most], _z = new float[Most], _pressed = new float[Most], _nearPressed = new float[Most];
+
+    private const int Parts = 8;
+    private readonly Neighbours[] _neighbours = [.. Enumerable.Range(0, Parts).Select(_ => new Neighbours())];
+
+    private static int Cell(int x, int y, int z) => ((x * 113) + (y * 5003) + z) & (Table - 1);
+
+    /// <summary>What is in a particle's cell and the 26 about it, side by side to be gone through many at a time.
+    /// The next particle is most often in the same cell, and has the same neighbours.</summary>
+    private sealed class Neighbours
     {
-        int x = (int)MathF.Floor(p.X / Reach) + dx, y = (int)MathF.Floor(p.Y / Reach) + dy, z = (int)MathF.Floor(p.Z / Reach) + dz;
-        return ((x * 73856093) ^ (y * 19349663) ^ (z * 83492791)) & (Table - 1);
+        public float[] X = new float[256], Y = new float[256], Z = new float[256], Pressed = new float[256], NearPressed = new float[256];
+        public int Count;
+        private int _cx = int.MinValue, _cy, _cz;
+
+        public void Forget() => _cx = int.MinValue;
+
+        /// <param name="pressed">Whether how they are pressed is needed too.</param>
+        public void Find(PixelsView water, float x, float y, float z, bool pressed)
+        {
+            int cx = (int)MathF.Floor(x / Reach), cy = (int)MathF.Floor(y / Reach), cz = (int)MathF.Floor(z / Reach);
+            if (cx == _cx && cy == _cy && cz == _cz)
+                return;
+            (_cx, _cy, _cz) = (cx, cy, cz);
+            Count = 0;
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                for (int dy = -1; dy <= 1; dy++)
+                {
+                    int first = Cell(cx + dx, cy + dy, cz - 1);
+                    Add(water, water._cellStart[first], water._cellStart[Math.Min(Table, first + 3)], pressed);
+                    // On past the end of the table, from its beginning.
+                    if (first + 3 > Table)
+                        Add(water, 0, water._cellStart[first + 3 - Table], pressed);
+                }
+            }
+            // Filled up to a whole vector with what is too far away to count.
+            for (int k = Count; k < Count + Vector<float>.Count; k++)
+                X[k] = Y[k] = Z[k] = 1e6f;
+        }
+
+        private void Add(PixelsView water, int from, int to, bool pressed)
+        {
+            int count = to - from;
+            if (count <= 0)
+                return;
+            if (Count + count + Vector<float>.Count > X.Length)
+            {
+                int size = Math.Max(X.Length * 2, Count + count + Vector<float>.Count);
+                Array.Resize(ref X, size);
+                Array.Resize(ref Y, size);
+                Array.Resize(ref Z, size);
+                Array.Resize(ref Pressed, size);
+                Array.Resize(ref NearPressed, size);
+            }
+            water._x.AsSpan(from, count).CopyTo(X.AsSpan(Count));
+            water._y.AsSpan(from, count).CopyTo(Y.AsSpan(Count));
+            water._z.AsSpan(from, count).CopyTo(Z.AsSpan(Count));
+            if (pressed)
+            {
+                water._pressed.AsSpan(from, count).CopyTo(Pressed.AsSpan(Count));
+                water._nearPressed.AsSpan(from, count).CopyTo(NearPressed.AsSpan(Count));
+            }
+            Count += count;
+        }
     }
 
     /// <summary>One small step: falling, or held in the whip or the spiral; then pushed apart where
@@ -335,7 +399,8 @@ internal sealed class PixelsView : ShaderMeterView
         for (int n = 0; n < solved; n++)
         {
             int i = _solved[n];
-            int c = Cell(_p[i], 0, 0, 0);
+            var p = _p[i];
+            int c = Cell((int)MathF.Floor(p.X / Reach), (int)MathF.Floor(p.Y / Reach), (int)MathF.Floor(p.Z / Reach));
             _cellOf[i] = c;
             _cellStart[c + 1]++;
         }
@@ -346,73 +411,67 @@ internal sealed class PixelsView : ShaderMeterView
         for (int n = 0; n < solved; n++)
         {
             int i = _solved[n];
-            _sorted[at[_cellOf[i]]++] = i;
+            int s = at[_cellOf[i]]++;
+            _sorted[s] = i;
+            (_x[s], _y[s], _z[s]) = (_p[i].X, _p[i].Y, _p[i].Z);
         }
 
-        const float reach2 = Reach * Reach;
         float scale = h * h * 3600;
-        Parallel.For(0, 8, part =>
+        // How crowded it is about each.
+        Parallel.For(0, Parts, part =>
         {
-            for (int n = solved * part / 8; n < solved * (part + 1) / 8; n++)
+            var about = _neighbours[part];
+            about.Forget();
+            for (int s = solved * part / Parts; s < solved * (part + 1) / Parts; s++)
             {
-                int i = _solved[n];
-                var p = _p[i];
-                float density = 0, near = 0;
-                for (int dx = -1; dx <= 1; dx++)
-                for (int dy = -1; dy <= 1; dy++)
-                for (int dz = -1; dz <= 1; dz++)
+                float x = _x[s], y = _y[s], z = _z[s];
+                about.Find(this, x, y, z, pressed: false);
+                var (px, py, pz) = (new Vector<float>(x), new Vector<float>(y), new Vector<float>(z));
+                var (density, near) = (Vector<float>.Zero, Vector<float>.Zero);
+                for (int k = 0; k < about.Count; k += Vector<float>.Count)
                 {
-                    int c = Cell(p, dx, dy, dz);
-                    for (int s = _cellStart[c]; s < _cellStart[c + 1]; s++)
-                    {
-                        int j = _sorted[s];
-                        if (j == i)
-                            continue;
-                        float d2 = Vector3.DistanceSquared(p, _p[j]);
-                        if (d2 >= reach2)
-                            continue;
-                        float q = 1 - (MathF.Sqrt(d2) / Reach);
-                        density += q * q;
-                        near += q * q * q;
-                    }
+                    var (dx, dy, dz) = (new Vector<float>(about.X, k) - px, new Vector<float>(about.Y, k) - py, new Vector<float>(about.Z, k) - pz);
+                    // From 1 where it is to 0 as far as it reaches.
+                    var q = Vector.Max(Vector<float>.Zero, Vector<float>.One - (Vector.SquareRoot((dx * dx) + (dy * dy) + (dz * dz)) * (1 / Reach)));
+                    var q2 = q * q;
+                    density += q2;
+                    near += q2 * q;
                 }
-                _density[i] = density;
-                _near[i] = near;
+                // It was among its own neighbours.
+                float dense = Vector.Sum(density) - 1;
+                _density[_sorted[s]] = dense;
+                _pressed[s] = Stiffness * Math.Clamp(dense - RestDensity, -1.5f, 0f);
+                _nearPressed[s] = NearStiffness * (Vector.Sum(near) - 1);
             }
         });
-        Parallel.For(0, 8, part =>
+        // And how that pushes it.
+        Parallel.For(0, Parts, part =>
         {
-            for (int n = solved * part / 8; n < solved * (part + 1) / 8; n++)
+            var about = _neighbours[part];
+            about.Forget();
+            for (int s = solved * part / Parts; s < solved * (part + 1) / Parts; s++)
             {
-                int i = _solved[n];
-                var p = _p[i];
-                float pressure = Stiffness * Math.Clamp(_density[i] - RestDensity, -1.5f, 0f), nearPressure = NearStiffness * _near[i];
-                var push = Vector3.Zero;
-                for (int dx = -1; dx <= 1; dx++)
-                for (int dy = -1; dy <= 1; dy++)
-                for (int dz = -1; dz <= 1; dz++)
+                float x = _x[s], y = _y[s], z = _z[s];
+                about.Find(this, x, y, z, pressed: true);
+                var (px, py, pz) = (new Vector<float>(x), new Vector<float>(y), new Vector<float>(z));
+                var (pressure, nearPressure) = (new Vector<float>(_pressed[s]), new Vector<float>(_nearPressed[s]));
+                var (sx, sy, sz) = (Vector<float>.Zero, Vector<float>.Zero, Vector<float>.Zero);
+                for (int k = 0; k < about.Count; k += Vector<float>.Count)
                 {
-                    int c = Cell(p, dx, dy, dz);
-                    for (int s = _cellStart[c]; s < _cellStart[c + 1]; s++)
-                    {
-                        int j = _sorted[s];
-                        if (j == i)
-                            continue;
-                        var d = _p[j] - p;
-                        float d2 = d.LengthSquared();
-                        if (d2 >= reach2 || d2 < 1e-12f)
-                            continue;
-                        float l = MathF.Sqrt(d2), q = 1 - (l / Reach);
-                        float pj = Stiffness * Math.Clamp(_density[j] - RestDensity, -1.5f, 0f), nj = NearStiffness * _near[j];
-                        float move = (((pressure + pj) * 0.5f * q) + ((nearPressure + nj) * 0.5f * q * q)) * Reach * 0.5f;
-                        push -= d / l * move;
-                    }
+                    var (dx, dy, dz) = (new Vector<float>(about.X, k) - px, new Vector<float>(about.Y, k) - py, new Vector<float>(about.Z, k) - pz);
+                    // Itself, and what is in the very same place, does not push: nowhere to.
+                    var l = Vector.Max(new Vector<float>(1e-6f), Vector.SquareRoot((dx * dx) + (dy * dy) + (dz * dz)));
+                    var q = Vector.Max(Vector<float>.Zero, Vector<float>.One - (l * (1 / Reach)));
+                    var move = (((pressure + new Vector<float>(about.Pressed, k)) * q) + ((nearPressure + new Vector<float>(about.NearPressed, k)) * q * q)) / l;
+                    sx -= dx * move;
+                    sy -= dy * move;
+                    sz -= dz * move;
                 }
                 // Never more than a little each step: packed tight, as when thrown out, they would burst.
                 // Tuned for steps of a sixtieth of a second: as the square of the step, as a spring is.
-                push *= scale;
+                var push = new Vector3(Vector.Sum(sx), Vector.Sum(sy), Vector.Sum(sz)) * (scale * Reach * 0.25f);
                 float pl = push.Length(), most = MaxPushing * h * h;
-                _push[i] = pl > most ? push * (most / pl) : push;
+                _push[_sorted[s]] = pl > most ? push * (most / pl) : push;
             }
         });
         for (int n = 0; n < live; n++)
@@ -469,6 +528,7 @@ internal sealed class PixelsView : ShaderMeterView
     private GRContext? _gpu;
     private SKSurface? _back, _thick, _out;
     private int _w, _h;
+    private float _thickScale = 1;
     private static readonly Lazy<SKImage> Blob = new(MakeBlob);
 
     /// <summary>A soft round blob, 64 pixels: the share of water one particle adds.</summary>
@@ -505,12 +565,16 @@ internal sealed class PixelsView : ShaderMeterView
         _out = SKSurface.Create(gpu, false, info);
         // How much water is in each pixel, added up. Bytes, not half floats: adding on half floats
         // Skia does in its own shader, and many particles drawn at once then overwrite each other.
-        _thick = SKSurface.Create(gpu, false, info);
+        // At most 540 lines of it: it is soft, and its slope is taken over places further apart than its pixels.
+        _thickScale = Math.Min(1, 540f / h);
+        _thick = SKSurface.Create(gpu, false, new SKImageInfo(Math.Max(1, (int)MathF.Ceiling(w * _thickScale)), Math.Max(1, (int)MathF.Ceiling(h * _thickScale)), SKColorType.Rgba8888, SKAlphaType.Premul));
     }
 
-    private SKRect[] _sprites = [];
-    private SKRotationScaleMatrix[] _xforms = [];
-    private SKColor[] _colours = [];
+    // The particles' blobs, so many in each batch: Skia takes whole arrays only.
+    private const int Batch = 1024;
+    private static readonly SKRect[] Sprites = [.. Enumerable.Repeat(new SKRect(0, 0, 64, 64), Batch)];
+    private readonly List<(SKRotationScaleMatrix[] Places, SKColor[] Colours)> _batches = [];
+    private readonly SmoothMesh _mesh = new();
 
     private void Glass(SKCanvas canvas, GRContext gpu, float width, float height, Look look)
     {
@@ -550,13 +614,20 @@ internal sealed class PixelsView : ShaderMeterView
         {
             // Each particle a blob sprite, added up (drawn as vertices, Skia overwrote where they overlap).
             using var paint = new SKPaint { BlendMode = SKBlendMode.Plus, FilterQuality = SKFilterQuality.Low };
-            tc.DrawAtlas(Blob.Value, _sprites.AsSpan(0, _quads).ToArray(), _xforms.AsSpan(0, _quads).ToArray(), _colours.AsSpan(0, _quads).ToArray(), SKBlendMode.Modulate, paint);
+            for (int b = 0; b * Batch < _quads; b++)
+            {
+                var (places, colours) = _batches[b];
+                // What is left from a busier picture: blobs of no size.
+                for (int k = _quads - (b * Batch); k < Batch; k++)
+                    places[k] = default;
+                tc.DrawAtlas(Blob.Value, Sprites, places, colours, SKBlendMode.Modulate, paint);
+            }
         }
 
         using var backImage = _back.Snapshot();
         using var thickImage = _thick.Snapshot();
         using var back = backImage.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
-        using var thick = thickImage.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
+        using var thick = thickImage.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp, SKMatrix.CreateScale(1 / _thickScale, 1 / _thickScale));
         var water = new SKRuntimeEffectUniforms(Water!)
         {
             ["resolution"] = new[] { (float)w, h },
@@ -566,7 +637,7 @@ internal sealed class PixelsView : ShaderMeterView
         };
         var children = new SKRuntimeEffectChildren(Water!) { ["back"] = back, ["thick"] = thick };
         using (var shader = Water!.ToShader(true, water, children))
-        using (var paint = new SKPaint { Shader = shader })
+        using (var paint = new SKPaint { Shader = shader, FilterQuality = SKFilterQuality.Low })
         {
             _out.Canvas.ResetMatrix();
             _out.Canvas.DrawRect(0, 0, w, h, paint);
@@ -592,15 +663,8 @@ internal sealed class PixelsView : ShaderMeterView
     /// for its reflection in the sea.</summary>
     private void Blobs(float height)
     {
-        int need = _liveCount * 2;
-        if (_sprites.Length < need)
-        {
-            int size = Math.Max(need, 512);
-            _sprites = new SKRect[size];
-            _xforms = new SKRotationScaleMatrix[size];
-            _colours = new SKColor[size];
-            Array.Fill(_sprites, new SKRect(0, 0, 64, 64));
-        }
+        while (_batches.Count * Batch < _liveCount * 2)
+            _batches.Add((new SKRotationScaleMatrix[Batch], new SKColor[Batch]));
         int quads = 0;
         for (int n = 0; n < _liveCount; n++)
         {
@@ -631,8 +695,9 @@ internal sealed class PixelsView : ShaderMeterView
         if (!Project(p, out float x, out float y, out float depth))
             return false;
         float r = size * _focal / depth;
-        _xforms[q] = SKRotationScaleMatrix.Create(r / 32, 0, x, y, 32, 32);
-        _colours[q] = colour;
+        var (places, colours) = _batches[q / Batch];
+        places[q % Batch] = SKRotationScaleMatrix.Create(r / 32 * _thickScale, 0, x * _thickScale, y * _thickScale, 32, 32);
+        colours[q % Batch] = colour;
         return true;
     }
 
@@ -641,35 +706,33 @@ internal sealed class PixelsView : ShaderMeterView
     {
         if (_rings.Count == 0)
             return;
-        using var path = new SKPath();
-        using var paint = new SKPaint { IsAntialias = true, Style = SKPaintStyle.Stroke, BlendMode = SKBlendMode.Plus };
+        Span<SKPoint> line = stackalloc SKPoint[49];
+        _mesh.Begin(canvas, SKBlendMode.Plus);
         foreach (var ring in _rings)
         {
             float k = ring.Age / ring.Life;
             float radius = ring.Speed * ring.Age * (1 - (0.3f * k));
             if (radius < 0.01f)
                 continue;
-            path.Reset();
-            bool first = true;
-            for (int s = 0; s <= 48; s++)
+            Project(ring.At, out _, out _, out float depth);
+            float width = Math.Max(1, 0.03f * _focal / Math.Max(0.5f, depth) * (1 - (0.5f * k)));
+            var colour = new SKColor(150, 175, 200, (byte)(70 * ring.Strength * (1 - k) * (1 - k)));
+            int count = 0;
+            for (int s = 0; s < line.Length; s++)
             {
-                float a = s * MathF.Tau / 48;
-                if (!Project(ring.At + new Vector3(MathF.Cos(a) * radius, 0, MathF.Sin(a) * radius), out float x, out float y, out _))
+                float a = s * MathF.Tau / (line.Length - 1);
+                if (Project(ring.At + new Vector3(MathF.Cos(a) * radius, 0, MathF.Sin(a) * radius), out float x, out float y, out _))
                 {
-                    first = true;
+                    line[count++] = new SKPoint(x, y);
                     continue;
                 }
-                if (first)
-                    path.MoveTo(x, y);
-                else
-                    path.LineTo(x, y);
-                first = false;
+                // Behind the camera: the line goes on where it comes into sight again.
+                _mesh.Line(line[..count], width, colour);
+                count = 0;
             }
-            Project(ring.At, out _, out _, out float depth);
-            paint.StrokeWidth = Math.Max(1, 0.03f * _focal / Math.Max(0.5f, depth) * (1 - (0.5f * k)));
-            paint.Color = new SKColor(150, 175, 200, (byte)(70 * ring.Strength * (1 - k) * (1 - k)));
-            canvas.DrawPath(path, paint);
+            _mesh.Line(line[..count], width, colour);
         }
+        _mesh.End();
     }
 
     // ---------------------------------------------------------------------------------------------

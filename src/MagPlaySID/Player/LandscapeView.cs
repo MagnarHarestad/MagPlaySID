@@ -1,7 +1,11 @@
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
+using Avalonia.Platform;
 using Avalonia.Rendering;
+using Avalonia.Rendering.SceneGraph;
+using Avalonia.Skia;
+using SkiaSharp;
 
 namespace MagPlaySid.Player;
 
@@ -65,9 +69,11 @@ internal sealed class LandscapeView : Control, ICustomHitTest
 
     private static readonly IBrush Ground = SidPlayerPalette.Brush(SidPlayerPalette.PanelBackground);
     private static readonly IPen Border = SidPlayerPalette.Pen(SidPlayerPalette.PanelBorder);
-    private static readonly IPen[] Lines = Enumerable.Range(0, Shades)
-        .Select(s => SidPlayerPalette.Pen(SidPlayerPalette.WithAlpha(SidPlayerPalette.Title, 70 + 180 * s / (Shades - 1)), 0.8))
+    private static readonly SKColor Land = new(SidPlayerPalette.PanelBackground.R, SidPlayerPalette.PanelBackground.G, SidPlayerPalette.PanelBackground.B);
+    private static readonly SKColor[] Lines = Enumerable.Range(0, Shades)
+        .Select(s => new SKColor(SidPlayerPalette.Title.R, SidPlayerPalette.Title.G, SidPlayerPalette.Title.B, (byte)(70 + (180 * s / (Shades - 1)))))
         .ToArray();
+    private const float LineWidth = 0.8f;
 
     /// <summary>The ridges' heights, a ring: <see cref="_newest"/> is the one on the horizon.</summary>
     private readonly float[][] _heights = Enumerable.Range(0, Rows).Select(_ => new float[Columns]).ToArray();
@@ -75,9 +81,11 @@ internal sealed class LandscapeView : Control, ICustomHitTest
     private long _row = -1;
     private double _between;
 
-    private Point[] _nearRidge = new Point[Columns];
-    private Point[] _farRidge = new Point[Columns];
-    private readonly double[] _across = new double[Columns];
+    /// <summary>The land as it is to be painted, three pictures in turn: the renderer may still be painting the
+    /// one before.</summary>
+    private readonly Scene[] _scenes = [new(), new(), new()];
+    private int _nextScene;
+    private readonly SmoothMesh _mesh = new();
 
     public LandscapeView() => ClipToBounds = true;
 
@@ -131,74 +139,98 @@ internal sealed class LandscapeView : Control, ICustomHitTest
     {
         var bounds = new Rect(Bounds.Size);
         context.FillRectangle(Ground, bounds);
-        Spread(bounds);
+        if (bounds.Width >= 2 && bounds.Height >= 2)
+        {
+            var scene = _scenes[_nextScene];
+            _nextScene = (_nextScene + 1) % _scenes.Length;
+            // In the order of their age, the one on the horizon first.
+            for (int age = 0; age < Rows; age++)
+                _heights[(_newest - age + Rows) % Rows].CopyTo(scene.Heights[age], 0);
+            scene.Row = _row;
+            scene.Between = _between;
+            context.Custom(new Paint(bounds, scene, _mesh));
+        }
+        context.DrawRectangle(Border, bounds.Deflate(0.5));
+    }
+
+    /// <summary>The land at one moment, and the places its points come at while it is painted.</summary>
+    private sealed class Scene
+    {
+        public readonly float[][] Heights = Enumerable.Range(0, Rows).Select(_ => new float[Columns]).ToArray();
+        public long Row;
+        public double Between;
+        public SKPoint[] NearRidge = new SKPoint[Columns], FarRidge = new SKPoint[Columns];
+        public readonly double[] Across = new double[Columns];
+    }
+
+    private sealed class Paint(Rect bounds, Scene scene, SmoothMesh mesh) : ICustomDrawOperation
+    {
+        public Rect Bounds => bounds;
+
+        public bool HitTest(Point p) => false;
+
+        public bool Equals(ICustomDrawOperation? other) => false;
+
+        public void Dispose() { }
+
+        public void Render(ImmediateDrawingContext context)
+        {
+            if (context.TryGetFeature<ISkiaSharpApiLeaseFeature>() is not { } feature)
+                return;
+            using var lease = feature.Lease();
+            mesh.ByCard = lease.GrContext is not null;
+            mesh.Begin(lease.SkCanvas);
+            Draw(bounds, scene, mesh);
+            mesh.End();
+        }
+    }
+
+    private static void Draw(Rect bounds, Scene scene, SmoothMesh mesh)
+    {
+        Spread(bounds, scene.Across);
 
         // From the horizon forward, each band of land covering what is behind it, and of its columns
         // only those in view: the nearer the land, the fewer.
-        Project(_heights[_newest], Depth(0), bounds, _farRidge);
+        Project(scene.Heights[0], Depth(0, scene.Between), bounds, scene.Across, scene.FarRidge);
         for (int age = 1; age < Rows; age++)
         {
-            double depth = Depth(age);
-            Project(_heights[(_newest - age + Rows) % Rows], depth, bounds, _nearRidge);
+            double depth = Depth(age, scene.Between);
+            Project(scene.Heights[age], depth, bounds, scene.Across, scene.NearRidge);
+            var (near, far) = (scene.NearRidge, scene.FarRidge);
 
             int from = 0, to = Columns - 1;
-            while (from < Columns / 2 && _farRidge[from + 1].X < 0)
+            while (from < Columns / 2 && far[from + 1].X < 0)
                 from++;
-            while (to > Columns / 2 && _farRidge[to - 1].X > bounds.Width)
+            while (to > Columns / 2 && far[to - 1].X > bounds.Width)
                 to--;
-
-            var land = new StreamGeometry();
-            using (var path = land.Open())
-            {
-                path.BeginFigure(_nearRidge[from], true);
-                for (int column = from + 1; column <= to; column++)
-                    path.LineTo(_nearRidge[column]);
-                for (int column = to; column >= from; column--)
-                    path.LineTo(_farRidge[column]);
-                path.EndFigure(true);
-            }
-            context.DrawGeometry(Ground, null, land);
+            mesh.Band(far.AsSpan(from, to - from + 1), near.AsSpan(from, to - from + 1), Land);
 
             double distance = (depth - Near) / ((Rows - 1) * RowDepth);
             bool thin = distance > ThinFrom;
-            bool across = !thin || (_row - age) % ThinRidges == 0;
+            bool across = !thin || (scene.Row - age) % ThinRidges == 0;
             int denseFrom = Math.Max(from, Columns / 2 - DenseColumns), denseTo = Math.Min(to, Columns / 2 + DenseColumns);
+            var colour = Lines[(int)(Math.Pow(1 - Math.Clamp(distance, 0, 1), 1.4) * (Shades - 1))];
 
-            var lines = new StreamGeometry();
-            using (var path = lines.Open())
+            int lineFrom = across ? from : denseFrom, lineTo = across ? to : denseTo;
+            mesh.Line(near.AsSpan(lineFrom, lineTo - lineFrom + 1), LineWidth, colour);
+            for (int column = from; column <= to; column++)
             {
-                int lineFrom = across ? from : denseFrom, lineTo = across ? to : denseTo;
-                path.BeginFigure(_nearRidge[lineFrom], false);
-                for (int column = lineFrom + 1; column <= lineTo; column++)
-                    path.LineTo(_nearRidge[column]);
-                path.EndFigure(false);
-                for (int column = from; column <= to; column++)
-                {
-                    if (thin && (column < denseFrom || column > denseTo) && (column - Columns / 2) % (ThinRidges / 2) != 0)
-                        continue;
-                    path.BeginFigure(_nearRidge[column], false);
-                    path.LineTo(_farRidge[column]);
-                    path.EndFigure(false);
-                }
+                if (thin && (column < denseFrom || column > denseTo) && (column - Columns / 2) % (ThinRidges / 2) != 0)
+                    continue;
+                mesh.Line([near[column], far[column]], LineWidth, colour);
             }
-            int shade = (int)(Math.Pow(1 - Math.Clamp(distance, 0, 1), 1.4) * (Shades - 1));
-            context.DrawGeometry(null, Lines[shade], lines);
 
-            (_nearRidge, _farRidge) = (_farRidge, _nearRidge);
+            (scene.NearRidge, scene.FarRidge) = (far, near);
         }
-
-        context.DrawRectangle(Border, bounds.Deflate(0.5));
     }
 
     /// <summary>How far away a ridge is that came over the horizon <paramref name="age"/> ridges ago,
     /// creeping forward between two ridges so the flight is smooth.</summary>
     private static double Depth(int age, double between) => Near + (Rows - 1 - age - between) * RowDepth;
 
-    private double Depth(int age) => Depth(age, _between);
-
     /// <summary>Where each column lies from the middle: evenly round the peaks, and further and further
     /// apart outward, so that the last are at the view's edges on the horizon.</summary>
-    private void Spread(Rect bounds)
+    private static void Spread(Rect bounds, double[] across)
     {
         int middle = Columns / 2;
         double reach = bounds.Width / 2 / Math.Max(1, bounds.Height) * Depth(0, 0);
@@ -206,11 +238,11 @@ internal sealed class LandscapeView : Control, ICustomHitTest
         for (int column = 0; column < Columns; column++)
         {
             double out_ = (column - middle) / (double)middle;
-            _across[column] = ColumnWidth * (column - middle) * (1 + widening * out_ * out_);
+            across[column] = ColumnWidth * (column - middle) * (1 + widening * out_ * out_);
         }
     }
 
-    private void Project(float[] heights, double depth, Rect bounds, Point[] points)
+    private static void Project(float[] heights, double depth, Rect bounds, double[] across, SKPoint[] points)
     {
         double horizon = bounds.Height * HorizonAt;
         double scale = bounds.Height / depth;
@@ -223,9 +255,9 @@ internal sealed class LandscapeView : Control, ICustomHitTest
         double rise = bounds.Height * PeakHeight * rising * Math.Pow(1 / depth, 0.5);
         for (int column = 0; column < Columns; column++)
         {
-            points[column] = new Point(
-                bounds.Width / 2 + _across[column] * scale,
-                horizon + CameraHeight * scale * 0.9 - heights[column] * rise);
+            points[column] = new SKPoint(
+                (float)(bounds.Width / 2 + across[column] * scale),
+                (float)(horizon + CameraHeight * scale * 0.9 - heights[column] * rise));
         }
     }
 }

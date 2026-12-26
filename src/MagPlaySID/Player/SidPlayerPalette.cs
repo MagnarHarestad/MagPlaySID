@@ -75,6 +75,9 @@ internal static class SidPlayerPalette
     public static IPen Pen(Color colour, double thickness = 1) =>
         Pens.GetOrAdd((colour, thickness), key => new ImmutablePen(Brushes.GetOrAdd(key.Item1, c => new ImmutableSolidColorBrush(c)), key.Item2));
 
+    /// <summary>The panels' colours at the top and at the bottom.</summary>
+    public static readonly Color PanelTop = Color.FromRgb(0x16, 0x16, 0x22), PanelFoot = Color.FromRgb(0x0D, 0x0D, 0x16);
+
     /// <summary>A panel's inset background - a hair lighter at the top, which reads as depth.</summary>
     public static IBrush PanelFill() => new LinearGradientBrush
     {
@@ -82,8 +85,8 @@ internal static class SidPlayerPalette
         EndPoint = new RelativePoint(0, 1, RelativeUnit.Relative),
         GradientStops =
         {
-            new GradientStop(Color.FromRgb(0x16, 0x16, 0x22), 0),
-            new GradientStop(Color.FromRgb(0x0D, 0x0D, 0x16), 1),
+            new GradientStop(PanelTop, 0),
+            new GradientStop(PanelFoot, 1),
         },
     };
 }

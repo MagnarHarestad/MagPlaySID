@@ -123,8 +123,9 @@ public sealed class ScorePlayer
     /// layer's writes between calls.</summary>
     public IReadOnlyList<TimedWrite> BetweenWrites => _streamWrites;
 
-    /// <summary>Plays one call: the writes it makes, and the digi writes up to the next call.</summary>
-    public IReadOnlyList<TimedWrite> Call() => Call(null);
+    /// <summary>Plays one call: its writes, and the digi writes up to the next call, are then in
+    /// <see cref="CallWrites"/> and <see cref="BetweenWrites"/>.</summary>
+    public void Call() => Call(null);
 
     /// <summary>
     /// Plays one call, its raw writes decided by <paramref name="raw"/> - given the music's own
@@ -132,7 +133,7 @@ public sealed class ScorePlayer
     /// from the score. How a transcriber finds the raw layer: playing the score as it goes, and
     /// writing outright what the music gets wrong.
     /// </summary>
-    public IReadOnlyList<TimedWrite> Call(Func<int, IReadOnlyList<TimedWrite>, RawCall?>? raw)
+    public void Call(Func<int, IReadOnlyList<TimedWrite>, RawCall?>? raw)
     {
         _writes.Clear();
         Array.Copy(_written, _before, _written.Length);
@@ -160,11 +161,6 @@ public sealed class ScorePlayer
         _streamWrites.Sort((a, b) => a.Cycle.CompareTo(b.Cycle));
         _cycle = next;
         _call++;
-
-        var all = new List<TimedWrite>(_writes.Count + _streamWrites.Count);
-        all.AddRange(_writes);
-        all.AddRange(_streamWrites);
-        return all;
     }
 
     /// <summary>A call's raw writes in place of the music's to the registers they replace - and the
@@ -230,6 +226,10 @@ public sealed class ScorePlayer
         public Program Wave = Program.Stopped;
         public Program Pulses = Program.Stopped;
 
+        /// <summary>What runs a step of its wave and its pulse program, made once for the voice.</summary>
+        public Func<TableStep, (int Calls, int Add)>? RunWave, RunPulse;
+        public Action<int>? HoldPulse;
+
         /// <summary>The note's first call writes the instrument's first control byte.</summary>
         public bool FirstCall;
 
@@ -253,7 +253,7 @@ public sealed class ScorePlayer
 
     /// <summary>A program's place in its table: the step to run next, the calls the one sounding
     /// has left, what it adds a call, and the step sounding - kept when the program stops on it.</summary>
-    private sealed record Program(int Step, int CallsLeft, int Add, int Playing = -1)
+    private readonly record struct Program(int Step, int CallsLeft, int Add, int Playing = -1)
     {
         public static Program Stopped { get; } = new(-1, 0, 0);
 
@@ -645,63 +645,65 @@ public sealed class ScorePlayer
 
     // ------------------------------------------------------------------ programs
 
-    private void StepWave(VoiceState voice)
+    private void StepWave(VoiceState voice) =>
+        voice.Wave = Step(voice.Wave, _score.WaveTable, voice.RunWave ??= WaveRunner(voice), static _ => { });
+
+    private Func<TableStep, (int Calls, int Add)> WaveRunner(VoiceState voice) => step =>
     {
-        voice.Wave = Step(voice.Wave, _score.WaveTable, step =>
+        switch (step)
         {
-            switch (step)
-            {
-                case WaveStep wave:
-                    if (wave.Control is { } control)
-                        voice.Control = control & 0xFF;
-                    if (wave.Pitch is { } pitch)
+            case WaveStep wave:
+                if (wave.Control is { } control)
+                    voice.Control = control & 0xFF;
+                if (wave.Pitch is { } pitch)
+                {
+                    voice.Frequency = pitch.Kind switch
                     {
-                        voice.Frequency = pitch.Kind switch
-                        {
-                            PitchKind.Relative => NoteFrequency(voice, voice.Note + pitch.Value),
-                            PitchKind.Absolute => NoteFrequency(voice, pitch.Value),
-                            PitchKind.Offset => (NoteFrequency(voice, voice.Note) + pitch.Value) & 0xFFFF,
-                            _ => pitch.Value & 0xFFFF,
-                        };
-                    }
-                    return (Math.Max(1, wave.Calls), 0);
+                        PitchKind.Relative => NoteFrequency(voice, voice.Note + pitch.Value),
+                        PitchKind.Absolute => NoteFrequency(voice, pitch.Value),
+                        PitchKind.Offset => (NoteFrequency(voice, voice.Note) + pitch.Value) & 0xFFFF,
+                        _ => pitch.Value & 0xFFFF,
+                    };
+                }
+                return (Math.Max(1, wave.Calls), 0);
 
-                case EffectStep effect:
-                    Apply(voice, effect.Effect);
-                    return (0, 0);
+            case EffectStep effect:
+                Apply(voice, effect.Effect);
+                return (0, 0);
 
-                case RawStep raw:
-                    WriteRaw(voice.Chip, voice, raw.Writes);
-                    return (Math.Max(1, raw.Calls), 0);
+            case RawStep raw:
+                WriteRaw(voice.Chip, voice, raw.Writes);
+                return (Math.Max(1, raw.Calls), 0);
 
-                default:
-                    return (1, 0);
-            }
-        }, _ => { });
-    }
+            default:
+                return (1, 0);
+        }
+    };
 
-    private void StepPulse(VoiceState voice)
+    private void StepPulse(VoiceState voice) =>
+        voice.Pulses = Step(voice.Pulses, _score.PulseTable, voice.RunPulse ??= PulseRunner(voice), voice.HoldPulse ??= PulseHolder(voice));
+
+    private static Action<int> PulseHolder(VoiceState voice) => add => voice.Pulse = (voice.Pulse + add) & 0xFFF;
+
+    private Func<TableStep, (int Calls, int Add)> PulseRunner(VoiceState voice) => step =>
     {
-        voice.Pulses = Step(voice.Pulses, _score.PulseTable, step =>
+        switch (step)
         {
-            switch (step)
-            {
-                case PulseStep pulse:
-                    if (pulse.Width is { } width)
-                        voice.Pulse = width & 0xFFF;
-                    else
-                        voice.Pulse = (voice.Pulse + pulse.Add) & 0xFFF;
-                    return (Math.Max(1, pulse.Calls), pulse.Add);
+            case PulseStep pulse:
+                if (pulse.Width is { } width)
+                    voice.Pulse = width & 0xFFF;
+                else
+                    voice.Pulse = (voice.Pulse + pulse.Add) & 0xFFF;
+                return (Math.Max(1, pulse.Calls), pulse.Add);
 
-                case EffectStep effect:
-                    Apply(voice, effect.Effect);
-                    return (0, 0);
+            case EffectStep effect:
+                Apply(voice, effect.Effect);
+                return (0, 0);
 
-                default:
-                    return (1, 0);
-            }
-        }, add => voice.Pulse = (voice.Pulse + add) & 0xFFF);
-    }
+            default:
+                return (1, 0);
+        }
+    };
 
     private void StepFilter(int c)
     {

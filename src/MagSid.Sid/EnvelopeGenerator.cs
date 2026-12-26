@@ -179,6 +179,24 @@ public sealed class EnvelopeGenerator
         }
     }
 
+    /// <summary>For how many cycles from here on the envelope is sure to stay where it is, if no register is
+    /// written: until the step after next cycles' count, or for ever where a step does not move it.</summary>
+    internal int StaysFor
+    {
+        get
+        {
+            if (_holdZero || (_state == EnvelopeState.DecaySustain && _envelopeCounter == SustainLevelTable[_sustain]))
+                return int.MaxValue;
+            int step = _ratePeriod - _rateCounter;
+            if (step <= 0)
+                step += 0x7fff;
+            // Falling, it moves only at every so many steps.
+            if (_state != EnvelopeState.Attack && _exponentialCounter + 1 < _exponentialCounterPeriod)
+                step += (_exponentialCounterPeriod - _exponentialCounter - 1) * _ratePeriod;
+            return step - 1;
+        }
+    }
+
     /// <summary>SID clocking - delta_t cycles.</summary>
     public void Clock(int deltaT)
     {

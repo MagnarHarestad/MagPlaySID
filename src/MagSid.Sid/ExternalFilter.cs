@@ -82,6 +82,19 @@ public sealed class ExternalFilter
         _vhp += dVhp;
     }
 
+    /// <summary>The filter's state and its two speeds, for <see cref="Filter.Run"/>, which works this one out too.</summary>
+    internal (int Low, int High, int Out) State
+    {
+        get => (_vlp, _vhp, _vo);
+        set => (_vlp, _vhp, _vo) = value;
+    }
+
+    internal int LowSpeed => _w0Lp >> 8;
+
+    internal int HighSpeed => _w0Hp;
+
+    internal bool IsEnabled => _enabled;
+
     /// <summary>SID clocking - delta_t cycles.</summary>
     public void Clock(int deltaT, int vi)
     {

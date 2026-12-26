@@ -21,7 +21,9 @@ namespace MagSid.Sid;
 /// audio-rate sample generation only needs to advance ~22 SID cycles between samples at
 /// 44.1kHz/985kHz, stepping Clock() in a loop is simple, unambiguously correct (it is
 /// literally "one hardware cycle at a time"), and fast enough for real-time playback on
-/// any modern machine. clock_resample_interpolate/clock_resample_fast (the windowed-sinc
+/// any modern machine. Where nothing but the oscillators' own counting happens, which is nearly always,
+/// a stretch of cycles is worked out at once, with the same result (<see cref="Run"/>).
+/// clock_resample_interpolate/clock_resample_fast (the windowed-sinc
 /// FIR resampling paths) are likewise not ported - see the plan's "Utanför scope" section.
 /// </summary>
 public sealed class SidChip
@@ -119,11 +121,13 @@ public sealed class SidChip
     public void Input(int sample) => _extIn = (sample << 4) * 3;
 
     /// <summary>16-bit output (AUDIO OUT).</summary>
-    public int Output()
+    public int Output() => Sample(_extFilter.Output());
+
+    private static int Sample(int output)
     {
         const int range = 1 << 16;
         const int half = range >> 1;
-        int sample = _extFilter.Output() / ((4095 * 255 >> 7) * 3 * 15 * 2 / range);
+        int sample = output / ((4095 * 255 >> 7) * 3 * 15 * 2 / range);
         if (sample >= half)
         {
             return half - 1;
@@ -210,6 +214,67 @@ public sealed class SidChip
         _extFilter.Clock(_filter.Output());
     }
 
+    /// <summary>The most cycles worked out at once: somewhat more than there are from one sample to the next.</summary>
+    private const int Stretch = 32;
+
+    private readonly int[] _through = new int[Stretch], _past = new int[Stretch];
+
+    /// <summary>Clocked <paramref name="cycles"/> times, at least once, as <see cref="Clock"/> does it: in stretches
+    /// through which the envelopes stay as they are and no oscillator starts another over, and by
+    /// <see cref="Clock"/> where something of that happens. Gives the output of one cycle before the last.</summary>
+    private int Run(int cycles)
+    {
+        int before = Output();
+        while (cycles > 0)
+        {
+            int count = Math.Min(Math.Min(cycles, Stretch), Math.Min(_e0.StaysFor, Math.Min(_e1.StaysFor, _e2.StaysFor)));
+            if (count < 2 || !_filter.IsEnabled || !_extFilter.IsEnabled
+                || _w0.IsDisturbedWithin(count) || _w1.IsDisturbedWithin(count) || _w2.IsDisturbedWithin(count))
+            {
+                before = Output();
+                Clock();
+                cycles--;
+                continue;
+            }
+            before = RunStretch(count);
+            cycles -= count;
+        }
+        return before;
+    }
+
+    private int RunStretch(int cycles)
+    {
+        _busValueTtl -= cycles;
+        if (_busValueTtl <= 0)
+        {
+            _busValue = 0;
+            _busValueTtl = 0;
+        }
+
+        var through = _through.AsSpan(0, cycles);
+        var past = _past.AsSpan(0, cycles);
+        through.Clear();
+        past.Clear();
+        int allThrough = 0, allPast = 0;
+        for (int voice = 0; voice < _voice.Length; voice++)
+        {
+            var (filtered, heard) = _filter.Route(voice);
+            if (!heard || _voiceMuted[voice])
+                continue;
+            if (filtered)
+                allThrough += _voice[voice].AddTo(through);
+            else
+                allPast += _voice[voice].AddTo(past);
+        }
+        _e0.Clock(cycles);
+        _e1.Clock(cycles);
+        _e2.Clock(cycles);
+        _w0.Advance(cycles);
+        _w1.Advance(cycles);
+        _w2.Advance(cycles);
+        return Sample(_filter.Run(through, past, allThrough, allPast, _extIn, _extFilter));
+    }
+
     /// <summary>
     /// SID clocking with audio sampling, fixed-point arithmetics - port of clock_fast /
     /// clock_interpolate. Advances up to <paramref name="deltaT"/> SID cycles, writing at
@@ -239,20 +304,14 @@ public sealed class SidChip
                 return s;
             }
 
-            for (int i = 0; i < deltaTSample; i++)
-            {
-                Clock();
-            }
+            Run(deltaTSample);
 
             deltaT -= deltaTSample;
             _sampleOffset = (nextSampleOffset & FixpMask) - (1 << (FixpShift - 1));
             buf[offset + s++] = (short)Output();
         }
 
-        for (int i = 0; i < deltaT; i++)
-        {
-            Clock();
-        }
+        Run(deltaT);
 
         _sampleOffset -= deltaT << FixpShift;
         deltaT = 0;
@@ -262,7 +321,6 @@ public sealed class SidChip
     private int ClockInterpolate(ref int deltaT, short[] buf, int offset, int n)
     {
         int s = 0;
-        int i;
 
         while (true)
         {
@@ -277,14 +335,9 @@ public sealed class SidChip
                 return s;
             }
 
-            for (i = 0; i < deltaTSample - 1; i++)
+            if (deltaTSample > 0)
             {
-                Clock();
-            }
-            if (i < deltaTSample)
-            {
-                _samplePrev = (short)Output();
-                Clock();
+                _samplePrev = (short)Run(deltaTSample);
             }
 
             deltaT -= deltaTSample;
@@ -295,14 +348,9 @@ public sealed class SidChip
             _samplePrev = sampleNow;
         }
 
-        for (i = 0; i < deltaT - 1; i++)
+        if (deltaT > 0)
         {
-            Clock();
-        }
-        if (i < deltaT)
-        {
-            _samplePrev = (short)Output();
-            Clock();
+            _samplePrev = (short)Run(deltaT);
         }
 
         _sampleOffset -= deltaT << FixpShift;

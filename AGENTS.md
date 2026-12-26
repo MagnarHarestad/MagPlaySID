@@ -46,7 +46,8 @@ agent's own memory stays on the computer it was written on, so anything every co
   1. Check no `MagPlaySID.exe` is running from `publish-latest`.
   2. Publish to a scratch folder outside the repo:
      `dotnet publish src/MagPlaySID -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=false -p:PublishReadyToRun=true -p:DebugType=none -o <scratch>`
-     (`-p:Version=X.Y.N` marks a build in between releases).
+     (`-p:Version=X.Y.N` marks a build in between releases). The project file has a Windows build compiled ahead of time as
+     one whole with .NET and Avalonia (`PublishReadyToRunComposite`), which starts a quarter quicker.
   3. Copy every file from there (the exe and its native DLLs) into `publish-latest`.
   4. Compare the exe's MD5 in both folders; tell him the path and the MD5.
 
@@ -108,6 +109,17 @@ agent's own memory stays on the computer it was written on, so anything every co
   window's buttons, then the meters, then the notes. A thread of low priority must never be starved: .NET's garbage
   collection waits for every thread, and one that got no time stopped the sound for seconds. So work on such a
   thread is done within `using ProgramPriority.Working()`.
+- **Shapes with many corners, wide lines and blurred ones** are drawn through `Player/SmoothMesh.cs` (outlines kept in
+  `SmoothShape.cs`), as triangles whose rim fades over a pixel. Skia works such shapes out on the processor and sends the card a
+  picture of each, about 1 ms apiece over a full screen: the Landscape and Neon meters took 28 and 45 ms that way, and take
+  under 1 now. Small shapes and plain rectangles are quick in Skia itself. Without a graphics card it is the other way
+  round, so Skia draws them itself then (`SmoothMesh.ByCard`): try both. What seldom changes is drawn once into a picture
+  (`PianoView.Unlit`). `SKVertices` takes whole arrays only: a few kept sizes, what is over filled with triangles of no size.
+- **The SID chip** (`MagSid.Sid/SidChip.Run`) works out up to 32 cycles at once where no envelope steps and no oscillator
+  starts another over, and goes cycle by cycle (`Clock`) elsewhere. The two must give the very same samples: a change to a
+  wave, the filter or an envelope goes in both, and is checked by hashing the sound of many tunes before and after.
+- **Reading a tune's notes** (`MagPlay.Transcribe`, `MagPlay.Score`) goes over tens of thousands of calls: no list, set or
+  lambda is made per call there, as the memory cleared up afterwards stops every thread, the sound's too.
 - **Shader meters** (`Player/ShaderMeterView.cs` and its subclasses, such as `AuroraView`): one SkSL
   shader each, fed the bass, middle, treble, eight bands, a beat and the tune's time. SkiaSharp 2.88's
   SkSL has no `smoothstep` and only fixed-length loops. Never multiply time by a music level
@@ -155,7 +167,7 @@ agent's own memory stays on the computer it was written on, so anything every co
 
 ## 6. State (2026-12-26)
 
-Released 2.12 (`v2.12`): the Christmas meter is lighter and keeps up with slower graphics cards. 2.11: heavy digi tunes open and jump at once, song lengths take in filter sweeps, a clearer instrument panel. 2.10: several tunes selected and carried, the sound first when the computer is busy, glides in the notes, the Dancer's clothes. 2.9: repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
+Released 2.13 (`v2.13`): seven meters, the scopes, the piano, the SID chip, the start and the opening of tunes made quicker. 2.12: the Christmas meter is lighter and keeps up with slower graphics cards. 2.11: heavy digi tunes open and jump at once, song lengths take in filter sweeps, a clearer instrument panel. 2.10: several tunes selected and carried, the sound first when the computer is busy, glides in the notes, the Dancer's clothes. 2.9: repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
 fireworks and Christmas sleigh. 2.6: the user's copy of
 HVSC keeps itself up to date (`HvscKeeper.cs`,
 `HvscPlaceWindow.cs`: asked once where it is to be kept, copied there, then updated; playlists follow

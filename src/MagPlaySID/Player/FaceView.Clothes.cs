@@ -126,16 +126,44 @@ internal sealed partial class FaceView
 
     /// <summary>The three points of her skin nearest to each point of the cloth: what it can touch
     /// during this picture.</summary>
-    private void Touching(Vector3[] body) => Parallel.For(0, 8, part =>
+    private void Touching(Vector3[] body)
+    {
+        if (_bodyX.Length != body.Length)
+            (_bodyX, _bodyY, _bodyZ) = (new float[body.Length], new float[body.Length], new float[body.Length]);
+        for (int k = 0; k < body.Length; k++)
+            (_bodyX[k], _bodyY[k], _bodyZ[k]) = (body[k].X, body[k].Y, body[k].Z);
+        Parallel.For(0, 8, part => Touching(body, part));
+    }
+
+    private float[] _bodyX = [], _bodyY = [], _bodyZ = [];
+
+    private void Touching(Vector3[] body, int part)
     {
         int from = _cloth.Length * part / 8, to = _cloth.Length * (part + 1) / 8;
         for (int i = from; i < to; i++)
         {
             var p = _cloth[i];
+            // Those nearest in the last picture are near still: the three nearest now are no further off than they are.
+            var last = _touching[i];
+            float most = float.MaxValue;
+            if (last.A != last.B)
+                most = Math.Max(Vector3.DistanceSquared(p, body[last.A]), Math.Max(Vector3.DistanceSquared(p, body[last.B]), Vector3.DistanceSquared(p, body[last.C]))) * 1.0001f;
+            var limit = new Vector<float>(most);
+            var (px, py, pz) = (new Vector<float>(p.X), new Vector<float>(p.Y), new Vector<float>(p.Z));
             int a = 0, b = 0, c = 0;
             float da = float.MaxValue, db = float.MaxValue, dc = float.MaxValue;
             for (int k = 0; k < body.Length; k++)
             {
+                if (k % Vector<float>.Count == 0 && k + Vector<float>.Count <= body.Length)
+                {
+                    // Many at a time passed by: hardly any is near enough.
+                    var (dx, dy, dz) = (new Vector<float>(_bodyX, k) - px, new Vector<float>(_bodyY, k) - py, new Vector<float>(_bodyZ, k) - pz);
+                    if (!Vector.LessThanOrEqualAny((dx * dx) + (dy * dy) + (dz * dz), limit))
+                    {
+                        k += Vector<float>.Count - 1;
+                        continue;
+                    }
+                }
                 float far = Vector3.DistanceSquared(p, body[k]);
                 if (far >= dc)
                     continue;
@@ -149,7 +177,7 @@ internal sealed partial class FaceView
             float wa = 1 / (da + 1e-5f), wb = 1 / (db + 1e-5f), wc = 1 / (dc + 1e-5f), all = wa + wb + wc;
             _touching[i] = (a, b, c, wa / all, wb / all, wc / all);
         }
-    });
+    }
 
     /// <summary>One small step of the cloth's motion: weight and wind, the threads each its length again,
     /// out of her body.</summary>
@@ -178,19 +206,20 @@ internal sealed partial class FaceView
 
         for (int round = 0; round < 5; round++)
         {
-            foreach (var (a, b, length, firm) in worn.Threads)
+            foreach (ref readonly var thread in worn.Pulls.AsSpan())
             {
-                float wa = worn.Free[a], wb = worn.Free[b], both = wa + wb;
-                if (both <= 0)
-                    continue;
-                var between = p[b] - p[a];
+                ref var a = ref p[thread.A];
+                ref var b = ref p[thread.B];
+                var between = b - a;
                 float l = between.Length();
                 if (l < 1e-6f)
                     continue;
                 // Cloth folds easily, and hardly stretches.
-                float pull = (l - length) / l * (l > length ? firm : firm * 0.5f) / both;
-                p[a] += between * (pull * wa);
-                p[b] -= between * (pull * wb);
+                float pull = 1 - (thread.Length / l);
+                if (pull < 0)
+                    pull *= 0.5f;
+                a += between * (pull * thread.OnA);
+                b -= between * (pull * thread.OnB);
             }
             if (round >= 3)
                 OffHer(worn, along);
@@ -393,8 +422,9 @@ internal sealed partial class FaceView
         public int[] Bone = [];
         public float[] Free = [], Catch = [];
 
-        /// <summary>The threads between them: which two, how long, how firm.</summary>
-        public (int A, int B, float Length, float Firm)[] Threads = [];
+        /// <summary>The threads between them, but for those between two points she holds: which two, how long, and how
+        /// much of what the thread is out by each of them makes up.</summary>
+        public (int A, int B, float Length, float OnA, float OnB)[] Pulls = [];
 
         /// <summary>The points she holds: each on a triangle of her skin, a little off it.</summary>
         public (int Point, int A, int B, int C, float Wa, float Wb, float Wc, float Off)[] Pins = [];
@@ -546,7 +576,12 @@ internal sealed partial class FaceView
             worn.Bone = [.. bone];
             worn.Free = [.. free];
             worn.Catch = [.. caught];
-            worn.Threads = [.. threads];
+            worn.Pulls = [.. threads.Where(thread => free[thread.Item1] + free[thread.Item2] > 0).Select(thread =>
+            {
+                var (a, b, length, firm) = thread;
+                float both = free[a] + free[b];
+                return (a, b, length, firm * free[a] / both, firm * free[b] / both);
+            })];
             worn.Pins = [.. pins];
             worn.Cut = [.. cut];
             worn.Hem = [.. hem];

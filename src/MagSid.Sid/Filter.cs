@@ -220,6 +220,59 @@ public sealed class Filter
         _vhp = ((_vbp * _1024DivQ) >> 10) - _vlp - vi;
     }
 
+    internal bool IsEnabled => _enabled;
+
+    /// <summary>Whether the voices, from the first, go through the filter - or past it - and whether they are
+    /// heard at all.</summary>
+    internal (bool Through, bool Heard) Route(int voice) => voice switch
+    {
+        0 => (_filt1 != 0, true),
+        1 => (_filt2 != 0, true),
+        _ => (_filt3 != 0, _keep3 != 0),
+    };
+
+    /// <summary>Clocked once for each of the cycles in <paramref name="through"/> - the voices' sum that goes
+    /// through the filter, scaled already - and <paramref name="past"/>, the sum that goes past it, with
+    /// <paramref name="allThrough"/> and <paramref name="allPast"/> more in every one, and
+    /// <paramref name="after"/> with it: the same as <see cref="Clock(int, int, int, int)"/> cycle by cycle, but
+    /// with everything at hand, which takes a third of the time. Gives what came out of <paramref name="after"/>
+    /// one cycle before the last.</summary>
+    internal int Run(ReadOnlySpan<int> through, ReadOnlySpan<int> past, int allThrough, int allPast, int extIn, ExternalFilter after)
+    {
+        extIn >>= 7;
+        if (_filtExt != 0)
+            allThrough += extIn;
+        else
+            allPast += extIn;
+        _vnf = past[^1] + allPast;
+        allPast += _mixerDC;
+        int speed = _w0Ceil1, q = _1024DivQ, volume = _vol;
+        int high = _vhp, band = _vbp, low = _vlp;
+        int lowOut = (_hpBpLp & 1) != 0 ? -1 : 0, bandOut = (_hpBpLp & 2) != 0 ? -1 : 0, highOut = (_hpBpLp & 4) != 0 ? -1 : 0;
+        int lowSpeed = after.LowSpeed, highSpeed = after.HighSpeed;
+        var (afterLow, afterHigh, afterOut) = after.State;
+        int before = afterOut;
+        for (int i = 0; i < through.Length && i < past.Length; i++)
+        {
+            int dBand = (speed * high) >> 20;
+            int dLow = (speed * band) >> 20;
+            band -= dBand;
+            low -= dLow;
+            high = ((band * q) >> 10) - low - (through[i] + allThrough);
+
+            int mixed = (past[i] + allPast + (low & lowOut) + (band & bandOut) + (high & highOut)) * volume;
+            before = afterOut;
+            int dAfterLow = (lowSpeed * (mixed - afterLow)) >> 12;
+            int dAfterHigh = (highSpeed * (afterLow - afterHigh)) >> 20;
+            afterOut = afterLow - afterHigh;
+            afterLow += dAfterLow;
+            afterHigh += dAfterHigh;
+        }
+        (_vhp, _vbp, _vlp) = (high, band, low);
+        after.State = (afterLow, afterHigh, afterOut);
+        return before;
+    }
+
     /// <summary>SID clocking - delta_t cycles.</summary>
     public void Clock(int deltaT, int voice1, int voice2, int voice3, int extIn)
     {

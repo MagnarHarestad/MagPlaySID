@@ -2,8 +2,12 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
 using Avalonia.Media.Immutable;
-using MagSid.Playback;
+using Avalonia.Platform;
 using Avalonia.Rendering;
+using Avalonia.Rendering.SceneGraph;
+using Avalonia.Skia;
+using MagSid.Playback;
+using SkiaSharp;
 
 namespace MagPlaySid.Player;
 
@@ -85,21 +89,16 @@ internal sealed class NeonSpectrumView : Control, ICustomHitTest
             new ImmutableGradientStop(1.0, Color.FromArgb(0, 0x30, 0x20, 0x80)),
         ],
         startPoint: new RelativePoint(0, 0, RelativeUnit.Relative), endPoint: new RelativePoint(0, 1, RelativeUnit.Relative));
-    private static readonly IBrush[] Fill = Enumerable.Range(0, Shades)
-        .Select(shade => SidPlayerPalette.Brush(At(shade / (double)(Shades - 1))))
-        .ToArray();
-    private static readonly IPen[] Halo = Enumerable.Range(0, Shades)
-        .Select(shade => SidPlayerPalette.Pen(SidPlayerPalette.WithAlpha(At(shade / (double)(Shades - 1)), 60), 2))
-        .ToArray();
-    private static readonly IPen[] Light = Lights.Select(light => (IPen)new ImmutablePen(Across(light.Hue, 235), 1.2)).ToArray();
-    private static readonly IPen[][] LightHalo = Lights.Select(light => Levels(level => new ImmutablePen(Across(light.Hue, 30 + level * 12), 2.5 + level * 0.6))).ToArray();
-    private static readonly IPen[][] LightGlow = Lights.Select(light => Levels(level => new ImmutablePen(Across(light.Hue, 8 + level * 6), 6 + level * 2))).ToArray();
-    private static readonly IPen Line = new ImmutablePen(Across(0, 255), 1.0);
-    private static readonly IPen LineHalo = new ImmutablePen(Across(0, 70), 5);
-    private static readonly IBrush Spark = SidPlayerPalette.Brush(Color.FromArgb(240, 0xFF, 0xF0, 0xDC));
-    private static readonly IPen[] SparkHalo = Levels(level => new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb((byte)(35 + level * 14), 0xFF, 0xC8, 0x90)), 2.5 + level * 0.5, lineJoin: PenLineJoin.Round));
-    private static readonly IPen[] SparkMiddle = Levels(level => new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb((byte)(14 + level * 5), 0xFF, 0xB0, 0xB0)), 4 + level, lineJoin: PenLineJoin.Round));
-    private static readonly IPen[] SparkGlow = Levels(level => new ImmutablePen(new ImmutableSolidColorBrush(Color.FromArgb((byte)(6 + level * 3), 0xFF, 0x9A, 0xC8)), 6 + level * 1.6, lineJoin: PenLineJoin.Round));
+
+    private static readonly SKColor[] Fill = Enumerable.Range(0, Shades).Select(shade => Solid(At(shade / (double)(Shades - 1)))).ToArray();
+    private const byte HaloAlpha = 60;
+
+    /// <summary>Each line of light's colours, bar by bar across the view, and the water line's.</summary>
+    private static readonly SKColor[][] LightColours = Lights.Select(light => Across(light.Hue)).ToArray();
+    private static readonly SKColor[] LineColours = Across(0);
+
+    private static readonly SKColor Spark = new(0xFF, 0xF0, 0xDC, 240), SparkHalo = new(0xFF, 0xC8, 0x90),
+        SparkMiddle = new(0xFF, 0xB0, 0xB0), SparkGlow = new(0xFF, 0x9A, 0xC8);
 
     private readonly float[] _raising = new float[Bars];
     private readonly float[] _levels = new float[Bars];
@@ -110,8 +109,11 @@ internal sealed class NeonSpectrumView : Control, ICustomHitTest
     private float _sparkGlow;
     private float _sparkAverage;
     private readonly double[] _line = new double[Bars + 1];
-    private readonly StreamGeometry[] _blocks = new StreamGeometry[Shades];
-    private readonly StreamGeometryContext[] _paths = new StreamGeometryContext[Shades];
+
+    /// <summary>The picture to be painted, three in turn: the renderer may still be painting the one before.</summary>
+    private readonly Scene[] _scenes = [new(), new(), new()];
+    private int _nextScene;
+    private readonly Painter _painter = new();
     private float _energy;
     private double _time;
 
@@ -192,46 +194,119 @@ internal sealed class NeonSpectrumView : Control, ICustomHitTest
                 + 0.05 * Math.Sin(Tau * (2.7 * along + 0.17 * _time)));
         }
 
-        // The lights and their sparks behind the bars.
-        DrawLights(context, bounds, middle, reach);
-        DrawSparks(context, bounds, middle, reach);
-        DrawBars(context, bounds, reach);
-
-        var line = new StreamGeometry();
-        using (var path = line.Open())
-        {
-            path.BeginFigure(new Point(0, _line[0]), false);
-            for (int bar = 1; bar <= Bars; bar++)
-                path.LineTo(new Point(bounds.Width * bar / Bars, _line[bar]));
-            path.EndFigure(false);
-        }
-        context.DrawGeometry(null, LineHalo, line);
-        context.DrawGeometry(null, Line, line);
+        var scene = _scenes[_nextScene];
+        _nextScene = (_nextScene + 1) % _scenes.Length;
+        PlaceLights(scene, bounds, middle, reach);
+        PlaceSparks(scene, bounds, middle, reach);
+        PlaceBars(scene, bounds, reach);
+        for (int bar = 0; bar <= Bars; bar++)
+            scene.Line[bar] = new SKPoint((float)(bounds.Width * bar / Bars), (float)_line[bar]);
+        context.Custom(new Paint(bounds, scene, _painter));
 
         context.DrawRectangle(Border, bounds.Deflate(0.5));
     }
 
-    private void DrawLights(DrawingContext context, Rect bounds, double middle, double reach)
+    /// <summary>What is to be painted at one moment, where it stands in the view.</summary>
+    private sealed class Scene
+    {
+        public readonly SKPoint[][] Lights = NeonSpectrumView.Lights.Select(_ => new SKPoint[Bars + 1]).ToArray();
+        public readonly int[] LightGlow = new int[NeonSpectrumView.Lights.Length];
+        public readonly SKPoint[] Line = new SKPoint[Bars + 1], Sparks = new SKPoint[NeonSpectrumView.Sparks];
+        public int SparkCount, SparkGlow;
+        public (float X, float Top, float Width, float Height, int Shade)[] Blocks = new (float, float, float, float, int)[1024];
+        public int BlockCount;
+    }
+
+    private sealed class Paint(Rect bounds, Scene scene, Painter painter) : ICustomDrawOperation
+    {
+        public Rect Bounds => bounds;
+
+        public bool HitTest(Point p) => false;
+
+        public bool Equals(ICustomDrawOperation? other) => false;
+
+        public void Dispose() { }
+
+        public void Render(ImmediateDrawingContext context)
+        {
+            if (context.TryGetFeature<ISkiaSharpApiLeaseFeature>() is not { } feature)
+                return;
+            using var lease = feature.Lease();
+            painter.ByCard = lease.GrContext is not null;
+            painter.Paint(lease.SkCanvas, scene);
+        }
+    }
+
+    /// <summary>Paints a <see cref="Scene"/>, on the renderer's thread alone.</summary>
+    private sealed class Painter
+    {
+        private readonly SmoothMesh _mesh = new();
+
+        /// <summary>Whether a graphics card draws (<see cref="SmoothMesh.ByCard"/>).</summary>
+        public bool ByCard { set => _mesh.ByCard = value; }
+
+        private readonly SKPaint _spark = new() { IsAntialias = true };
+        private readonly SKColor[] _colours = new SKColor[Bars + 1];
+
+        public void Paint(SKCanvas canvas, Scene scene)
+        {
+            // The lights and their sparks behind the bars, each with its glow under it.
+            _mesh.Begin(canvas);
+            for (int light = 0; light < scene.Lights.Length; light++)
+            {
+                int glow = scene.LightGlow[light];
+                Shine(scene.Lights[light], LightColours[light], 6 + (glow * 2), 8 + (glow * 6));
+                Shine(scene.Lights[light], LightColours[light], 2.5f + (glow * 0.6f), 30 + (glow * 12));
+                Shine(scene.Lights[light], LightColours[light], 1.2f, 235);
+            }
+            _mesh.End();
+
+            int bright = scene.SparkGlow;
+            PaintSparks(canvas, scene, 6 + (bright * 1.6f), SparkGlow.WithAlpha((byte)(6 + (bright * 3))));
+            PaintSparks(canvas, scene, 4 + bright, SparkMiddle.WithAlpha((byte)(14 + (bright * 5))));
+            PaintSparks(canvas, scene, 2.5f + (bright * 0.5f), SparkHalo.WithAlpha((byte)(35 + (bright * 14))));
+            PaintSparks(canvas, scene, 0, Spark);
+
+            _mesh.Begin(canvas);
+            foreach (var (x, top, width, height, shade) in scene.Blocks.AsSpan(0, scene.BlockCount))
+            {
+                _mesh.Block(x - 1, top - 1, width + 2, height + 2, Fill[shade].WithAlpha(HaloAlpha));
+                _mesh.Block(x, top, width, height, Fill[shade]);
+            }
+            Shine(scene.Line, LineColours, 5, 70);
+            Shine(scene.Line, LineColours, 1, 255);
+            _mesh.End();
+        }
+
+        private void Shine(SKPoint[] line, SKColor[] colours, float width, int alpha)
+        {
+            for (int bar = 0; bar <= Bars; bar++)
+                _colours[bar] = colours[bar].WithAlpha((byte)alpha);
+            _mesh.Line(line, width, _colours);
+        }
+
+        /// <summary>The sparks as squares, or - <paramref name="round"/> them, all that is so near - their glow.</summary>
+        private void PaintSparks(SKCanvas canvas, Scene scene, float round, SKColor colour)
+        {
+            _spark.Color = colour;
+            float half = (SparkSize / 2) + (round / 2);
+            for (int spark = 0; spark < scene.SparkCount; spark++)
+            {
+                var at = scene.Sparks[spark];
+                canvas.DrawRoundRect(at.X - half, at.Y - half, half * 2, half * 2, round / 2, round / 2, _spark);
+            }
+        }
+    }
+
+    private const float SparkSize = 2;
+
+    private void PlaceLights(Scene scene, Rect bounds, double middle, double reach)
     {
         for (int light = 0; light < Lights.Length; light++)
         {
-            var curve = new StreamGeometry();
-            using (var path = curve.Open())
-            {
-                for (int bar = 0; bar <= Bars; bar++)
-                {
-                    double y = LightAt(light, bar, middle, reach);
-                    if (bar == 0)
-                        path.BeginFigure(new Point(0, y), false);
-                    else
-                        path.LineTo(new Point(bounds.Width * bar / Bars, y));
-                }
-                path.EndFigure(false);
-            }
-            int glow = GlowLevel(_lightGlow[light]);
-            context.DrawGeometry(null, LightGlow[light][glow], curve);
-            context.DrawGeometry(null, LightHalo[light][glow], curve);
-            context.DrawGeometry(null, Light[light], curve);
+            for (int bar = 0; bar <= Bars; bar++)
+                scene.Lights[light][bar] = new SKPoint((float)(bounds.Width * bar / Bars), (float)LightAt(light, bar, middle, reach));
+            scene.LightGlow[light] = GlowLevel(_lightGlow[light]);
         }
     }
 
@@ -244,8 +319,8 @@ internal sealed class NeonSpectrumView : Control, ICustomHitTest
     }
 
     /// <summary>Each bar up or down from the line by the swell at its place, lowest where the swell
-    /// crosses the line; its blocks gathered by colour, so a frame draws few shapes however many blocks.</summary>
-    private void DrawBars(DrawingContext context, Rect bounds, double reach)
+    /// crosses the line.</summary>
+    private void PlaceBars(Scene scene, Rect bounds, double reach)
     {
         double slot = (bounds.Width - 8) / Bars;
         double width = Math.Max(1.2, slot * 0.62);
@@ -253,12 +328,7 @@ internal sealed class NeonSpectrumView : Control, ICustomHitTest
         double step = block * (1 + BlockGap);
         double tallest = reach * 1.05;
 
-        for (int shade = 0; shade < Shades; shade++)
-        {
-            _blocks[shade] = new StreamGeometry();
-            _paths[shade] = _blocks[shade].Open();
-        }
-
+        scene.BlockCount = 0;
         for (int bar = 0; bar < Bars; bar++)
         {
             double along = (bar + 0.5) / Bars;
@@ -272,29 +342,19 @@ internal sealed class NeonSpectrumView : Control, ICustomHitTest
             int blocks = (int)(_levels[bar] * shape * tallest / step);
             double hue = 0.5 + 0.5 * Math.Sin(Tau * (1.3 * along - 0.07 * _time));
             for (int b = 0; b < blocks; b++)
-                AddBlock(ShadeOf(hue + 0.5 * b / Math.Max(1, blocks)), x, y + way * b * step, width, block, way);
+                AddBlock(scene, ShadeOf(hue + 0.5 * b / Math.Max(1, blocks)), x, y + way * b * step, width, block, way);
 
             int peak = (int)(_peaks[bar] * shape * tallest / step);
             if (peak > blocks)
-                AddBlock(ShadeOf(hue + 0.5), x, y + way * peak * step, width, block * 0.6, way);
-        }
-
-        for (int shade = 0; shade < Shades; shade++)
-        {
-            _paths[shade].Dispose();
-            context.DrawGeometry(Fill[shade], Halo[shade], _blocks[shade]);
+                AddBlock(scene, ShadeOf(hue + 0.5), x, y + way * peak * step, width, block * 0.6, way);
         }
     }
 
-    private void AddBlock(int shade, double x, double y, double width, double height, int way)
+    private static void AddBlock(Scene scene, int shade, double x, double y, double width, double height, int way)
     {
-        double top = way < 0 ? y - height : y;
-        var path = _paths[shade];
-        path.BeginFigure(new Point(x, top), true);
-        path.LineTo(new Point(x + width, top));
-        path.LineTo(new Point(x + width, top + height));
-        path.LineTo(new Point(x, top + height));
-        path.EndFigure(true);
+        if (scene.BlockCount == scene.Blocks.Length)
+            Array.Resize(ref scene.Blocks, scene.Blocks.Length * 2);
+        scene.Blocks[scene.BlockCount++] = ((float)x, (float)(way < 0 ? y - height : y), (float)width, (float)height, shade);
     }
 
     /// <summary>The colour's sweep there and back, so a hue past either end comes back along it.</summary>
@@ -304,42 +364,29 @@ internal sealed class NeonSpectrumView : Control, ICustomHitTest
         return (int)(Math.Clamp(folded, 0, 1) * (Shades - 1));
     }
 
-    private void DrawSparks(DrawingContext context, Rect bounds, double middle, double reach)
+    private void PlaceSparks(Scene scene, Rect bounds, double middle, double reach)
     {
-        var sparks = new StreamGeometry();
-        using (var path = sparks.Open())
+        scene.SparkCount = 0;
+        for (int spark = 0; spark < Sparks; spark++)
         {
-            for (int spark = 0; spark < Sparks; spark++)
-            {
-                // Scattered by the golden ratio: the same places every time, and no two together.
-                double seed = (spark * 0.618034) % 1;
-                double other = (spark * 0.754878) % 1;
-                if (Math.Sin(Tau * (other + (0.3 + seed * 0.5) * _time)) < 0)
-                    continue;
+            // Scattered by the golden ratio: the same places every time, and no two together.
+            double seed = (spark * 0.618034) % 1;
+            double other = (spark * 0.754878) % 1;
+            if (Math.Sin(Tau * (other + (0.3 + seed * 0.5) * _time)) < 0)
+                continue;
 
-                // Each on a line of light, sliding along it the way the line rolls.
-                int light = spark % Lights.Length;
-                double along = (seed + Math.Sign(Lights[light].Speed) * (0.06 + other * 0.06) * _time) % 1;
-                if (along < 0)
-                    along += 1;
-                double place = along * Bars;
-                int bar = (int)place;
-                double on = LightAt(light, bar, middle, reach);
-                const double Size = 2;
-                double y = on + (LightAt(light, bar + 1, middle, reach) - on) * (place - bar) - Size / 2;
-                double x = bounds.Width * along - Size / 2;
-                path.BeginFigure(new Point(x, y), true);
-                path.LineTo(new Point(x + Size, y));
-                path.LineTo(new Point(x + Size, y + Size));
-                path.LineTo(new Point(x, y + Size));
-                path.EndFigure(true);
-            }
+            // Each on a line of light, sliding along it the way the line rolls.
+            int light = spark % Lights.Length;
+            double along = (seed + Math.Sign(Lights[light].Speed) * (0.06 + other * 0.06) * _time) % 1;
+            if (along < 0)
+                along += 1;
+            double place = along * Bars;
+            int bar = (int)place;
+            double on = LightAt(light, bar, middle, reach);
+            double y = on + (LightAt(light, bar + 1, middle, reach) - on) * (place - bar);
+            scene.Sparks[scene.SparkCount++] = new SKPoint((float)(bounds.Width * along), (float)y);
         }
-        int glow = GlowLevel(_sparkGlow);
-        context.DrawGeometry(null, SparkGlow[glow], sparks);
-        context.DrawGeometry(null, SparkMiddle[glow], sparks);
-        context.DrawGeometry(null, SparkHalo[glow], sparks);
-        context.DrawGeometry(Spark, null, sparks);
+        scene.SparkGlow = GlowLevel(_sparkGlow);
     }
 
     /// <summary>A glow on a frame: up at once as <paramref name="level"/> rises over its recent
@@ -353,14 +400,22 @@ internal sealed class NeonSpectrumView : Control, ICustomHitTest
 
     private static int GlowLevel(float glow) => (int)(glow * (GlowLevels - 1));
 
-    private static IPen[] Levels(Func<int, IPen> made) => Enumerable.Range(0, GlowLevels).Select(made).ToArray();
+    private static SKColor Solid(Color colour) => new(colour.R, colour.G, colour.B);
 
-    /// <summary>The colours along a line of light, starting at <paramref name="start"/> of their sweep.</summary>
-    private static IImmutableBrush Across(double start, int alpha) => new ImmutableLinearGradientBrush(
-        Enumerable.Range(0, 5)
-            .Select(stop => new ImmutableGradientStop(stop / 4.0, SidPlayerPalette.WithAlpha(At(Math.Abs(((start + stop / 2.0) % 2) - 1)), alpha)))
-            .ToArray(),
-        startPoint: new RelativePoint(0, 0, RelativeUnit.Relative), endPoint: new RelativePoint(1, 0, RelativeUnit.Relative));
+    /// <summary>The colours along a line of light, bar by bar, starting at <paramref name="start"/> of their
+    /// sweep: evened out between five places of it.</summary>
+    private static SKColor[] Across(double start)
+    {
+        var stops = Enumerable.Range(0, 5).Select(stop => At(Math.Abs(((start + stop / 2.0) % 2) - 1))).ToArray();
+        return Enumerable.Range(0, Bars + 1).Select(bar =>
+        {
+            double along = bar * 4.0 / Bars;
+            int stop = Math.Min(3, (int)along);
+            var (from, to) = (stops[stop], stops[stop + 1]);
+            double t = along - stop;
+            return new SKColor((byte)(from.R + (to.R - from.R) * t), (byte)(from.G + (to.G - from.G) * t), (byte)(from.B + (to.B - from.B) * t));
+        }).ToArray();
+    }
 
     private static Color At(double position)
     {

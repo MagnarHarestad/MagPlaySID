@@ -98,10 +98,12 @@ public static class Music
         var tested = new List<int>[count];
         for (int v = 0; v < count; v++)
             tested[v] = [];
+        var rose = new bool[count];
+        var test = new bool[count];
         for (int c = 0; c < calls; c++)
         {
-            var rose = new bool[count];
-            var test = new bool[count];
+            Array.Clear(rose);
+            Array.Clear(test);
             foreach (var write in recording.CallWrites[c])
             {
                 int r = write.Register, chip = r >> 5, own = r & 0x1F;
@@ -969,17 +971,32 @@ public static class Music
             return Math.Clamp(nearest < 0 ? ~nearest : nearest, 0, table.Length - 1);
         }
 
+        /// <summary>The most ways there are of saying a pitch.</summary>
+        private const int MostWays = 4;
+
         private static HashSet<Pitch> Pitches(int[] table, int note, int frequency)
         {
-            var pitches = new HashSet<Pitch>();
+            Span<Pitch> ways = stackalloc Pitch[MostWays];
+            var pitches = new HashSet<Pitch>(MostWays);
+            foreach (var way in ways[..Ways(table, note, frequency, ways)])
+                pitches.Add(way);
+            return pitches;
+        }
+
+        /// <summary>The ways of saying <paramref name="frequency"/> from <paramref name="note"/>, put in
+        /// <paramref name="into"/>, and how many: worked out for every note there is against every sound heard before
+        /// it, so with no set made of them.</summary>
+        private static int Ways(int[] table, int note, int frequency, Span<Pitch> into)
+        {
+            int count = 0;
             if (Array.BinarySearch(table, frequency) is >= 0 and var n)
             {
-                pitches.Add(Pitch.Relative(n - note));
-                pitches.Add(Pitch.Absolute(n));
+                into[count++] = Pitch.Relative(n - note);
+                into[count++] = Pitch.Absolute(n);
             }
-            pitches.Add(Pitch.Offset(frequency - table[note]));
-            pitches.Add(Pitch.Frequency(frequency));
-            return pitches;
+            into[count++] = Pitch.Offset(frequency - table[note]);
+            into[count++] = Pitch.Frequency(frequency);
+            return count;
         }
 
         /// <summary>
@@ -1006,13 +1023,48 @@ public static class Music
                     return null;
             }
 
-            var pitches = Wave.Select(w => w.Pitches).ToList();
             foreach (int note in NotesFor(other, table))
             {
-                if (Fits(pitches, [.. other.Wave.Select(w => Pitches(table, note, w.Frequency))]))
+                if (Fits(other, table, note))
                     return note;
             }
             return null;
+        }
+
+        /// <summary>Whether some way of saying each call's pitch fits both this and <paramref name="other"/> played on
+        /// <paramref name="note"/>, as the pulse is compared below.</summary>
+        private bool Fits(Sound other, int[] table, int note)
+        {
+            Span<Pitch> ways = stackalloc Pitch[MostWays], held = stackalloc Pitch[MostWays];
+            int left = -1;
+            for (int c = 0; c < other.Wave.Count; c++)
+            {
+                var theirs = ways[..Ways(table, note, other.Wave[c].Frequency, ways)];
+                if (c < Wave.Count - 1)
+                {
+                    bool any = false;
+                    foreach (var way in theirs)
+                        any |= Wave[c].Pitches.Contains(way);
+                    if (!any)
+                        return false;
+                    continue;
+                }
+
+                if (left < 0)
+                {
+                    left = 0;
+                    foreach (var way in Wave[^1].Pitches)
+                        held[left++] = way;
+                }
+                int kept = 0;
+                for (int i = 0; i < left; i++)
+                    if (theirs.Contains(held[i]))
+                        held[kept++] = held[i];
+                left = kept;
+                if (left == 0)
+                    return false;
+            }
+            return true;
         }
 
         /// <summary>Calls at the start of a note looked at for the notes it could be.</summary>

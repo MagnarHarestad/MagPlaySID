@@ -130,9 +130,128 @@ public sealed class WaveformGenerator
         // Shift noise register once for each time accumulator bit 19 is set high.
         if ((accumulatorPrev & 0x080000) == 0 && (_accumulator & 0x080000) != 0)
         {
-            int bit0 = ((_shiftRegister >> 22) ^ (_shiftRegister >> 17)) & 0x1;
-            _shiftRegister = ((_shiftRegister << 1) & 0x7fffff) | bit0;
+            _shiftRegister = Shifted(_shiftRegister);
         }
+    }
+
+    /// <summary>Whether something but its own counting on comes to this oscillator, or from it, in the next
+    /// <paramref name="cycles"/>, few of them: it starts another one over, or the value it holds fades.</summary>
+    internal bool IsDisturbedWithin(int cycles)
+    {
+        if (_floatingCycles != 0 && _waveform == 0 && _floatingCycles <= cycles && FloatingWaveformOutput)
+            return true;
+        if (_syncDest is not { _sync: not 0 })
+            return false;
+        // Its top bit set: once more than half way round.
+        int from = _accumulator + 0x800000;
+        return _test != 0 ? _msbRising : (from >> 24) != ((from + (cycles * _freq)) >> 24);
+    }
+
+    /// <summary>Clocked <paramref name="cycles"/> times, of which none is disturbed
+    /// (<see cref="IsDisturbedWithin"/>).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void Advance(int cycles)
+    {
+        if (_floatingCycles != 0 && _waveform == 0 && FloatingWaveformOutput)
+            _floatingCycles -= cycles;
+        if (_test != 0)
+            return;
+        int end = _accumulator + (cycles * _freq);
+        // The noise register is shifted each time bit 19 is set: as often as this passes a whole 2^20.
+        for (int shifts = ((end + 0x080000) >> 20) - ((_accumulator + 0x080000) >> 20); shifts > 0; shifts--)
+            _shiftRegister = Shifted(_shiftRegister);
+        _msbRising = ((end - _freq) & 0x800000) == 0 && (end & 0x800000) != 0;
+        _accumulator = end & 0xffffff;
+    }
+
+    private static int Shifted(int register) => ((register << 1) & 0x7fffff) | (((register >> 22) ^ (register >> 17)) & 0x1);
+
+    /// <summary>What the voice puts out in each of the coming cycles, added to <paramref name="sum"/>: the wave less
+    /// <paramref name="zero"/>, times the envelope, and <paramref name="dc"/>, scaled as the filter takes it. Or the
+    /// same in every one: then that is given back instead. The oscillator itself stays where it is, until
+    /// <see cref="Advance"/>.</summary>
+    internal int AddTo(Span<int> sum, int zero, int envelope, int dc)
+    {
+        int at = _accumulator, step = _test != 0 ? 0 : _freq;
+        switch (_waveform)
+        {
+            case 0x1:
+            {
+                var source = _syncSource ?? this;
+                int other = _ringMod != 0 ? source._accumulator : 0, otherStep = _ringMod != 0 && source._test == 0 ? source._freq : 0;
+                for (int i = 0; i < sum.Length; i++)
+                {
+                    at += step;
+                    other += otherStep;
+                    // Upside down, all its bits, where the top one is set.
+                    int fold = ((at ^ other) << 8) >> 31;
+                    sum[i] += (((((at ^ fold) >> 11) & 0xfff) - zero) * envelope + dc) >> 7;
+                }
+                break;
+            }
+            case 0x2:
+                for (int i = 0; i < sum.Length; i++)
+                {
+                    at += step;
+                    sum[i] += ((((at >> 12) & 0xfff) - zero) * envelope + dc) >> 7;
+                }
+                break;
+            case 0x4:
+            {
+                int high = ((0xfff - zero) * envelope + dc) >> 7, low = ((0 - zero) * envelope + dc) >> 7;
+                int width = _test != 0 ? 0 : _pw;
+                for (int i = 0; i < sum.Length; i++)
+                {
+                    at += step;
+                    sum[i] += ((at >> 12) & 0xfff) >= width ? high : low;
+                }
+                break;
+            }
+            case 0x8:
+            {
+                int register = _shiftRegister, now = ((OutputNoise() - zero) * envelope + dc) >> 7;
+                for (int i = 0; i < sum.Length; i++)
+                {
+                    int before = at;
+                    at += step;
+                    if ((~before & at & 0x080000) != 0)
+                    {
+                        register = Shifted(register);
+                        now = ((Noise(register) - zero) * envelope + dc) >> 7;
+                    }
+                    sum[i] += now;
+                }
+                break;
+            }
+            case 0x3 or 0x5 or 0x6 or 0x7:
+            {
+                // The combined waves, from their tables: by the sawtooth, or by the triangle with a pulse alone, and
+                // only while the pulse, if there is one, is high.
+                var table = _waveform switch { 0x3 => _waveST, 0x5 => _wavePT, 0x6 => _wavePS, _ => _wavePST };
+                var source = _syncSource ?? this;
+                bool ringed = _waveform == 0x5 && _ringMod != 0;
+                int other = ringed ? source._accumulator : 0, otherStep = ringed && source._test == 0 ? source._freq : 0;
+                int width = _waveform == 0x3 || _test != 0 ? 0 : _pw;
+                for (int i = 0; i < sum.Length; i++)
+                {
+                    at += step;
+                    other += otherStep;
+                    int place = (at >> 12) & 0xfff;
+                    int wave = 0;
+                    if (place >= width)
+                    {
+                        if (_waveform == 0x5)
+                            place = ((at ^ (((at ^ other) << 8) >> 31)) >> 12) & 0x7ff;
+                        wave = table[place] << 4;
+                    }
+                    sum[i] += ((wave - zero) * envelope + dc) >> 7;
+                }
+                break;
+            }
+            default:
+                return ((Output() - zero) * envelope + dc) >> 7;
+        }
+        return 0;
     }
 
     /// <summary>SID clocking - delta_t cycles.</summary>
@@ -176,8 +295,7 @@ public sealed class WaveformGenerator
                 }
             }
 
-            int bit0 = ((_shiftRegister >> 22) ^ (_shiftRegister >> 17)) & 0x1;
-            _shiftRegister = ((_shiftRegister << 1) & 0x7fffff) | bit0;
+            _shiftRegister = Shifted(_shiftRegister);
 
             deltaAccumulator -= shiftPeriod;
         }
@@ -344,15 +462,17 @@ public sealed class WaveformGenerator
 
     // Noise: taken from intermediate bits of the 23-bit shift register, left-shifted
     // 4 times since waveform output is 12 bits.
-    private int OutputNoise() =>
-        ((_shiftRegister & 0x400000) >> 11) |
-        ((_shiftRegister & 0x100000) >> 10) |
-        ((_shiftRegister & 0x010000) >> 7) |
-        ((_shiftRegister & 0x002000) >> 5) |
-        ((_shiftRegister & 0x000800) >> 4) |
-        ((_shiftRegister & 0x000080) >> 1) |
-        ((_shiftRegister & 0x000010) << 1) |
-        ((_shiftRegister & 0x000004) << 2);
+    private int OutputNoise() => Noise(_shiftRegister);
+
+    private static int Noise(int register) =>
+        ((register & 0x400000) >> 11) |
+        ((register & 0x100000) >> 10) |
+        ((register & 0x010000) >> 7) |
+        ((register & 0x002000) >> 5) |
+        ((register & 0x000800) >> 4) |
+        ((register & 0x000080) >> 1) |
+        ((register & 0x000010) << 1) |
+        ((register & 0x000004) << 2);
 
     // Combined waveforms are approximated via real OSC3 sample tables, per wave.h's
     // detailed explanation of why the "AND'ed" mental model does not hold exactly.

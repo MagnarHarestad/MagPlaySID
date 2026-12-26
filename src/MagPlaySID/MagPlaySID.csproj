@@ -9,11 +9,18 @@
     <Nullable>enable</Nullable>
     <AssemblyName>MagPlaySID</AssemblyName>
     <RootNamespace>MagPlaySid</RootNamespace>
-    <Version>2.12</Version>
+    <Version>2.13</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <ApplicationIcon>MagPlaySID.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <!-- Compiled ahead of time, .NET, Avalonia and the app are compiled as one whole: compiled one by one, what
+       they make of each other's types - some three thousand methods - is left out, and was compiled anew at
+       every start, a quarter of the time it took. On Windows only: untried on the others. -->
+  <PropertyGroup Condition="'$(PublishReadyToRun)' == 'true' and '$(SelfContained)' == 'true' and $(RuntimeIdentifier.StartsWith('win-'))">
+    <PublishReadyToRunComposite>true</PublishReadyToRunComposite>
   </PropertyGroup>
 
   <!-- The website's logo as the app's icon, 16 to 256 pixels: on the .exe as ApplicationIcon, and

@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -133,6 +134,7 @@ internal sealed class NinjaView : Control, ICustomHitTest
             if (context.TryGetFeature<ISkiaSharpApiLeaseFeature>() is not { } feature)
                 return;
             using var lease = feature.Lease();
+            painter.ByCard = lease.GrContext is not null;
             painter.Paint(lease.SkCanvas, frame);
         }
     }
@@ -145,6 +147,11 @@ internal sealed class NinjaPainter
     private readonly SKPaint _fill = new() { IsAntialias = true, Style = SKPaintStyle.Fill };
     private readonly SKPaint _stroke = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round };
     private readonly SKPath _path = new();
+    private readonly SmoothMesh _mesh = new();
+
+    /// <summary>Whether a graphics card draws (<see cref="SmoothMesh.ByCard"/>).</summary>
+    public bool ByCard { set => _mesh.ByCard = value; }
+
     private readonly Dictionary<int, SKMaskFilter> _blurs = [];
     private SKShader? _sky, _vignette;
     private (float Width, float Height, uint Top, uint Bottom) _shadersFor;
@@ -174,7 +181,15 @@ internal sealed class NinjaPainter
         for (int i = 0; i < frame.Count; i++)
         {
             ref var s = ref shapes[i];
-            var paint = s.Kind is NinjaFrame.Kind.Line or NinjaFrame.Kind.Outline ? _stroke : _fill;
+            // What Skia would work out on the processor, pixel by pixel - what has many corners or is blurred -
+            // drawn as triangles instead, where there is a graphics card to draw them.
+            if (s.Kind == NinjaFrame.Kind.Outline
+                || (_mesh.ByCard && ((s.Kind == NinjaFrame.Kind.Polygon && (s.Count > 4 || s.Blur > 0.5f)) || (s.Kind == NinjaFrame.Kind.Line && s.Blur > 0.5f))))
+            {
+                PaintAsMesh(canvas, frame, s);
+                continue;
+            }
+            var paint = s.Kind == NinjaFrame.Kind.Line ? _stroke : _fill;
             paint.Color = new SKColor(s.Colour);
             paint.BlendMode = s.Additive ? SKBlendMode.Plus : SKBlendMode.SrcOver;
             paint.MaskFilter = s.Blur > 0.5f ? Blur(s.Blur) : null;
@@ -191,15 +206,11 @@ internal sealed class NinjaPainter
                     canvas.DrawOval(s.X1, s.Y1, s.X2, s.Y2, paint);
                     break;
                 case NinjaFrame.Kind.Polygon:
-                case NinjaFrame.Kind.Outline:
                     _path.Reset();
                     _path.MoveTo(frame.Points[s.First], frame.Points[s.First + 1]);
                     for (int p = 1; p < s.Count; p++)
                         _path.LineTo(frame.Points[s.First + (2 * p)], frame.Points[s.First + (2 * p) + 1]);
-                    if (s.Kind == NinjaFrame.Kind.Polygon)
-                        _path.Close();
-                    else
-                        paint.StrokeWidth = s.Width;
+                    _path.Close();
                     canvas.DrawPath(_path, paint);
                     break;
                 case NinjaFrame.Kind.Mesh:
@@ -236,12 +247,35 @@ internal sealed class NinjaPainter
         canvas.Restore();
     }
 
+    private void PaintAsMesh(SKCanvas canvas, NinjaFrame frame, in NinjaFrame.Shape s)
+    {
+        float blur = s.Blur > 0.5f ? Sigma(s.Blur) : 0;
+        var colour = new SKColor(s.Colour);
+        _mesh.Begin(canvas, s.Additive ? SKBlendMode.Plus : SKBlendMode.SrcOver);
+        if (s.Kind == NinjaFrame.Kind.Line)
+        {
+            _mesh.SoftLine(new SKPoint(s.X1, s.Y1), new SKPoint(s.X2, s.Y2), s.Width, blur, colour);
+        }
+        else
+        {
+            var points = MemoryMarshal.Cast<float, SKPoint>(frame.Points.AsSpan(s.First, s.Count * 2));
+            if (s.Kind == NinjaFrame.Kind.Polygon)
+                _mesh.Shape(points, colour, blur);
+            else
+                _mesh.Line(points, s.Width, colour);
+        }
+        _mesh.End();
+    }
+
+    /// <summary>The blur Skia is to give what is blurred by <paramref name="radius"/>, in half-pixel steps.</summary>
+    private static float Sigma(float radius) => (int)Math.Min(80, radius * 2) / 2f * 0.6f;
+
     /// <summary>A blur as wide as <paramref name="radius"/>, in half-pixel steps, made once.</summary>
     private SKMaskFilter Blur(float radius)
     {
         int key = (int)Math.Min(80, radius * 2);
         if (!_blurs.TryGetValue(key, out var blur))
-            _blurs[key] = blur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, key / 2f * 0.6f);
+            _blurs[key] = blur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, Sigma(radius));
         return blur;
     }
 }

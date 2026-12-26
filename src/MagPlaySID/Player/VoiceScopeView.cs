@@ -3,8 +3,12 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Media.TextFormatting;
+using Avalonia.Platform;
 using MagSid.Playback;
 using Avalonia.Rendering;
+using Avalonia.Rendering.SceneGraph;
+using Avalonia.Skia;
+using SkiaSharp;
 
 namespace MagPlaySid.Player;
 
@@ -35,8 +39,11 @@ internal sealed class VoiceScopeView : Control, ICustomHitTest
     private readonly IBrush _fill = SidPlayerPalette.PanelFill();
     private readonly IPen _border = SidPlayerPalette.Pen(SidPlayerPalette.PanelBorder);
     private readonly IPen _centre = SidPlayerPalette.Pen(Color.FromRgb(0x20, 0x20, 0x30));
-    private readonly IPen _glow;
-    private readonly IPen _trace;
+
+    /// <summary>The trace as it is to be painted, three in turn: the renderer may still be painting the one before.</summary>
+    private readonly Trace[] _traces;
+    private int _nextTrace;
+    private readonly SmoothMesh _mesh = new() { Pointed = true };
 
     /// <summary>The label, laid out once - again only when muting or the text's size changes it.</summary>
     private TextLayout? _label;
@@ -60,8 +67,7 @@ internal sealed class VoiceScopeView : Control, ICustomHitTest
         _name = name ?? $"VOICE {voice + 1}";
         _shortName = shortName ?? _name;
         _colour = colour ?? SidPlayerPalette.VoiceColour(voice % 3);
-        _glow = SidPlayerPalette.Pen(SidPlayerPalette.WithAlpha(_colour, 40), 3.5);
-        _trace = SidPlayerPalette.Pen(_colour, 1.4);
+        _traces = [new(this), new(this), new(this)];
         if (mutable)
         {
             Cursor = new Cursor(StandardCursorType.Hand);
@@ -195,51 +201,99 @@ internal sealed class VoiceScopeView : Control, ICustomHitTest
         // Where the samples are closer than a pixel apart, only each pixel column's lowest and
         // highest, in the order they come: the same picture, with fewer lines to stroke - a module's
         // spiky samples cost three times a smooth wave's.
-        var geometry = new StreamGeometry();
-        using (var path = geometry.Open())
+        var trace = _traces[_nextTrace];
+        _nextTrace = (_nextTrace + 1) % _traces.Length;
+        trace.Bounds = bounds;
+        trace.Count = 0;
+        void To(int i)
         {
-            bool begun = false;
-            void To(int i)
-            {
-                double value = Math.Clamp(_samples[start + i], -1f, 1f);
-                var point = new Point(6 + (i * step), midY - (value * scale));
-                if (begun)
-                    path.LineTo(point);
-                else
-                {
-                    path.BeginFigure(point, false);
-                    begun = true;
-                }
-            }
-
-            int column = int.MinValue, low = 0, high = 0;
-            for (int i = 0; i < VisibleSamples; i++)
-            {
-                int at = (int)(i * step);
-                if (at != column)
-                {
-                    if (column != int.MinValue)
-                        Flush(low, high);
-                    (column, low, high) = (at, i, i);
-                }
-                else if (_samples[start + i] < _samples[start + low])
-                    low = i;
-                else if (_samples[start + i] > _samples[start + high])
-                    high = i;
-            }
-            Flush(low, high);
-
-            void Flush(int a, int b)
-            {
-                To(Math.Min(a, b));
-                if (a != b)
-                    To(Math.Max(a, b));
-            }
-
-            path.EndFigure(false);
+            double value = Math.Clamp(_samples[start + i], -1f, 1f);
+            trace.Points[trace.Count++] = new SKPoint((float)(6 + (i * step)), (float)(midY - (value * scale)));
         }
 
-        context.DrawGeometry(null, _glow, geometry);
-        context.DrawGeometry(null, _trace, geometry);
+        int column = int.MinValue, low = 0, high = 0;
+        for (int i = 0; i < VisibleSamples; i++)
+        {
+            int at = (int)(i * step);
+            if (at != column)
+            {
+                if (column != int.MinValue)
+                    Flush(low, high);
+                (column, low, high) = (at, i, i);
+            }
+            else if (_samples[start + i] < _samples[start + low])
+                low = i;
+            else if (_samples[start + i] > _samples[start + high])
+                high = i;
+        }
+        Flush(low, high);
+
+        void Flush(int a, int b)
+        {
+            To(Math.Min(a, b));
+            if (a != b)
+                To(Math.Max(a, b));
+        }
+
+        context.Custom(trace);
+    }
+
+    /// <summary>The trace: a fine bright line in a wider, faint one.</summary>
+    private sealed class Trace(VoiceScopeView view) : ICustomDrawOperation
+    {
+        /// <summary>How much of the voice's colour is in the faint line.</summary>
+        private const float Glow = 40 / 255f;
+
+        public readonly SKPoint[] Points = new SKPoint[VisibleSamples];
+        private readonly SKColor[] _faint = new SKColor[VisibleSamples];
+        public int Count;
+
+        public Rect Bounds { get; set; }
+
+        public bool HitTest(Avalonia.Point p) => false;
+
+        public bool Equals(ICustomDrawOperation? other) => false;
+
+        public void Dispose()
+        {
+        }
+
+        public void Render(ImmediateDrawingContext context)
+        {
+            if (Count < 2 || context.TryGetFeature<ISkiaSharpApiLeaseFeature>() is not { } feature)
+                return;
+            using var lease = feature.Lease();
+            var canvas = lease.SkCanvas;
+            var points = Points.AsSpan(0, Count);
+            var colour = new SKColor(view._colour.R, view._colour.G, view._colour.B);
+            var mesh = view._mesh;
+            mesh.ByCard = lease.GrContext is not null;
+            mesh.Begin(canvas);
+            if (mesh.ByCard)
+            {
+                // The faint one is not see-through, but in the panel's own colours with a little of the voice's in
+                // them: where it goes over itself it is no brighter.
+                for (int k = 0; k < Count; k++)
+                    _faint[k] = Faint(colour, points[k].Y / (float)Bounds.Height);
+                mesh.Line(points, 3.5f, _faint.AsSpan(0, Count));
+            }
+            else
+            {
+                mesh.Line(points, 3.5f, colour.WithAlpha((byte)(Glow * 255)));
+            }
+            mesh.Line(points, 1.4f, colour);
+            mesh.End();
+        }
+
+        private static SKColor Faint(SKColor colour, float down)
+        {
+            byte Mixed(byte voice, byte top, byte foot)
+            {
+                float panel = top + ((foot - top) * down);
+                return (byte)(panel + ((voice - panel) * Glow) + 0.5f);
+            }
+            var (above, below) = (SidPlayerPalette.PanelTop, SidPlayerPalette.PanelFoot);
+            return new SKColor(Mixed(colour.Red, above.R, below.R), Mixed(colour.Green, above.G, below.G), Mixed(colour.Blue, above.B, below.B));
+        }
     }
 }

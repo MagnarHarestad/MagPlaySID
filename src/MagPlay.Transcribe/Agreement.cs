@@ -28,6 +28,8 @@ public static class Agreement
         var between = new List<TimedWrite>(player.Init);
         var tuneState = NewState(score.Chips);
         var scoreState = NewState(score.Chips);
+        var tune = new RegisterValues(score.Chips);
+        var played = new RegisterValues(score.Chips);
         int groups = 0, same = 0;
 
         for (int call = 0; call < recording.Calls.Count || player.Cycle <= recording.End; call++)
@@ -37,14 +39,14 @@ public static class Agreement
             if (call >= recording.Calls.Count)
                 continue;
 
+            tune.Read(recording.CallWrites[call], tuneState);
+            played.Read(player.CallWrites, scoreState);
             foreach (int register in ScorePlayer.Registers(score.Chips))
             {
-                var tune = Values(recording.CallWrites[call], register, tuneState);
-                var played = Values(player.CallWrites, register, scoreState);
-                if (tune.Count == 0 && played.Count == 0)
+                if (tune[register].Count == 0 && played[register].Count == 0)
                     continue;
                 groups++;
-                if (tune.SequenceEqual(played))
+                if (tune[register].SequenceEqual(played[register]))
                     same++;
             }
         }
@@ -59,21 +61,34 @@ public static class Agreement
     /// <summary>The registers as the SIDs start: all 0, $20 a chip.</summary>
     internal static int[] NewState(int chips = 1) => new int[0x20 * chips];
 
-    /// <summary>The values <paramref name="register"/> takes in <paramref name="writes"/>, a write
-    /// that leaves it as it was left out; <paramref name="state"/> carried on.</summary>
-    internal static List<int> Values(IEnumerable<TimedWrite> writes, int register, int[] state)
+}
+
+/// <summary>
+/// The values each register takes in a call's writes, a write that leaves it as it was left out. One is kept and
+/// read into for every call of a tune: there are tens of thousands of them, and most registers are not written.
+/// </summary>
+internal sealed class RegisterValues(int chips)
+{
+    private readonly List<int>[] _values = [.. Enumerable.Range(0, 0x20 * chips).Select(_ => new List<int>())];
+
+    /// <summary>What <paramref name="register"/> took in the call last read, in order.</summary>
+    public List<int> this[int register] => _values[register];
+
+    /// <summary>The values of <paramref name="writes"/>; <paramref name="state"/>, the registers as they were
+    /// before it, carried on.</summary>
+    public void Read(IReadOnlyList<TimedWrite> writes, int[] state)
     {
-        int used = ScorePlayer.UsedBits(register);
-        var values = new List<int>();
-        foreach (var write in writes)
+        foreach (var values in _values)
+            values.Clear();
+        for (int i = 0; i < writes.Count; i++)
         {
-            if (write.Register != register)
+            var write = writes[i];
+            if (write.Register < 0 || write.Register >= _values.Length)
                 continue;
-            int value = write.Value & used;
-            if (value != state[register])
-                values.Add(value);
-            state[register] = value;
+            int value = write.Value & ScorePlayer.UsedBits(write.Register);
+            if (value != state[write.Register])
+                _values[write.Register].Add(value);
+            state[write.Register] = value;
         }
-        return values;
     }
 }

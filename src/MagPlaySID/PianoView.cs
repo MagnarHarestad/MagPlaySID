@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.Media.TextFormatting;
 using MagPlay.C64;
@@ -231,33 +232,57 @@ internal sealed class PianoView : Control, ICustomHitTest
         InvalidateVisual();
     }
 
+    /// <summary>The piano with no key lit, drawn once for its size: only the lit keys are drawn anew each time.</summary>
+    private RenderTargetBitmap? _unlit;
+    private (Size Size, double Scale) _unlitFor;
+
+    private RenderTargetBitmap Unlit()
+    {
+        double scale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
+        if (_unlit is not null && _unlitFor == (Bounds.Size, scale))
+            return _unlit;
+        _unlit?.Dispose();
+        _unlitFor = (Bounds.Size, scale);
+        _unlit = new RenderTargetBitmap(PixelSize.FromSize(Bounds.Size, scale), new Vector(96 * scale, 96 * scale));
+        using var context = _unlit.CreateDrawingContext();
+        context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.PanelBackground), new Rect(Bounds.Size));
+        var seam = SidPlayerPalette.Pen(SidPlayerPalette.PanelBorder);
+        for (int key = 0; key < Keys; key++)
+            if (!Black[key % 12])
+                context.DrawRectangle(IvoryFace, seam, new RoundedRect(KeyRect(key).Deflate(new Thickness(0.5, 0)), 0, 0, 3, 3));
+        for (int key = 0; key < Keys; key++)
+            if (Black[key % 12])
+                DrawBlack(context, key);
+        return _unlit;
+    }
+
+    private void DrawBlack(DrawingContext context, int key) =>
+        context.DrawRectangle(SidPlayerPalette.Brush(Ebony), SidPlayerPalette.Pen(EbonyEdge), new RoundedRect(KeyRect(key), 0, 0, 2, 2));
+
+    private bool IsLit(int key) => key is >= 0 and < Keys && (_lit[key, 0] > 0 || _lit[key, 1] > 0 || _lit[key, 2] > 0 || _glow[key] > 0);
+
     public override void Render(DrawingContext context)
     {
-        var bounds = new Rect(Bounds.Size);
-        context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.PanelBackground), bounds);
-        context.DrawRectangle(SidPlayerPalette.Pen(SidPlayerPalette.PanelBorder), bounds);
+        if (Bounds.Width < 1 || Bounds.Height < 1)
+            return;
+        var unlit = Unlit();
+        context.DrawImage(unlit, new Rect(unlit.Size));
+        context.DrawRectangle(SidPlayerPalette.Pen(SidPlayerPalette.PanelBorder), new Rect(Bounds.Size));
 
         var keys = KeysArea;
         double white = keys.Width / WhiteKeys;
-        var ivory = IvoryFace;
-        var seam = SidPlayerPalette.Pen(SidPlayerPalette.PanelBorder);
-
         for (int key = 0; key < Keys; key++)
-        {
-            if (Black[key % 12])
-                continue;
-            var rect = KeyRect(key);
-            context.DrawRectangle(ivory, seam, new RoundedRect(rect.Deflate(new Thickness(0.5, 0)), 0, 0, 3, 3));
-            Light(context, key, new RoundedRect(rect.Deflate(new Thickness(1, 0, 1, 1)), 0, 0, 3, 3));
-        }
-
+            if (!Black[key % 12] && IsLit(key))
+                Light(context, key, new RoundedRect(KeyRect(key).Deflate(new Thickness(1, 0, 1, 1)), 0, 0, 3, 3));
         for (int key = 0; key < Keys; key++)
         {
             if (!Black[key % 12])
                 continue;
-            var rect = KeyRect(key);
-            context.DrawRectangle(SidPlayerPalette.Brush(Ebony), SidPlayerPalette.Pen(EbonyEdge), new RoundedRect(rect, 0, 0, 2, 2));
-            Light(context, key, new RoundedRect(rect.Deflate(1), 0, 0, 2, 2));
+            // Over the light of the white keys it lies on.
+            if (IsLit(key - 1) || IsLit(key + 1))
+                DrawBlack(context, key);
+            if (IsLit(key))
+                Light(context, key, new RoundedRect(KeyRect(key).Deflate(1), 0, 0, 2, 2));
         }
 
         // C of each octave named under its key, as on the rows: C-0 to C-7.

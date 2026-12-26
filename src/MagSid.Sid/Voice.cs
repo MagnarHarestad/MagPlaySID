@@ -58,6 +58,15 @@ public sealed class Voice
         Envelope.Reset();
     }
 
+    /// <summary>What the voice puts out in each of the coming cycles, through which its envelope stays as it is, added
+    /// to <paramref name="sum"/> scaled as the filter takes it; or, where it is the same in every one, given back
+    /// instead. The voice itself stays where it is.</summary>
+    internal int AddTo(Span<int> sum)
+    {
+        int envelope = Envelope.Output();
+        return envelope == 0 ? _voiceDC >> 7 : Wave.AddTo(sum, _waveZero, envelope, _voiceDC);
+    }
+
     /// <summary>Amplitude modulated waveform output. Range [-2048*255, 2047*255].</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int Output()

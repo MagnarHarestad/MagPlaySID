@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Media;
@@ -268,6 +269,7 @@ internal sealed class OutrunView : Control, ICustomHitTest
             if (context.TryGetFeature<ISkiaSharpApiLeaseFeature>() is not { } feature)
                 return;
             using var lease = feature.Lease();
+            painter.ByCard = lease.GrContext is not null;
             painter.Paint(lease.SkCanvas, frame);
         }
     }
@@ -331,13 +333,68 @@ internal sealed class OutrunPainter
     private readonly SKPaint _fill = new() { IsAntialias = true, Style = SKPaintStyle.Fill };
     private readonly SKPaint _flat = new() { IsAntialias = false, Style = SKPaintStyle.Fill };
     private readonly SKPaint _stroke = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round };
-    private readonly SKPaint _glow = new() { IsAntialias = true, Style = SKPaintStyle.Fill };
-    private readonly SKPaint _glowLine = new() { IsAntialias = true, Style = SKPaintStyle.Stroke, StrokeCap = SKStrokeCap.Round, StrokeJoin = SKStrokeJoin.Round };
-    private readonly Dictionary<int, SKMaskFilter> _blurs = [];
 
-    private readonly SKPath _grassA = new(), _grassB = new(), _roadA = new(), _roadB = new(), _rumbleA = new(), _rumbleB = new(),
-        _lanes = new(), _laneGlow = new(), _gridAcross = new(), _gridAlong = new(), _ridge = new(), _ridgeLine = new(), _far = new(), _stripes = new(),
-        _sand = new(), _foam = new(), _seaA = new(), _seaB = new(), _glints = new(), _hair = new(), _hairShine = new(), _path = new();
+    private readonly SmoothMesh _mesh = new();
+
+    /// <summary>Whether a graphics card draws (<see cref="SmoothMesh.ByCard"/>).</summary>
+    public bool ByCard { set => _mesh.ByCard = value; }
+
+    // What lies along the road, each strip of it by itself: the ground, the road and its kerbs in two shades, the
+    // lines on it, their glow, the beach and the sea.
+    private readonly Strip _grassA = new(), _grassB = new(), _roadA = new(), _roadB = new(), _sand = new(), _foam = new(), _seaA = new(), _seaB = new(), _glints = new();
+    private readonly Strip[] _rumbleA = [new(), new()], _rumbleB = [new(), new()], _lanes = [new(), new(), new()], _laneGlow = [new(), new(), new(), new(), new()];
+    private readonly Threads _gridAcross = new(), _gridAlong = new();
+    private readonly SKPoint[] _peaks = new SKPoint[65], _ridge = new SKPoint[OutrunView.Ridge];
+
+    private readonly SKPath _stripes = new(), _hair = new(), _hairShine = new(), _path = new();
+    private readonly SmoothShape _hairShape = new(new SKPath(), moves: true), _hairShineShape = new(new SKPath(), moves: true);
+
+    /// <summary>One strip along the road, part by part: two rows for each, its near end and its far one.</summary>
+    private sealed class Strip
+    {
+        private (float Left, float Right, float Y)[] _rows = new (float, float, float)[2 * DrawDistance + 2];
+        private int _count;
+
+        public ReadOnlySpan<(float Left, float Right, float Y)> Rows => _rows.AsSpan(0, _count);
+
+        public void Clear() => _count = 0;
+
+        public void Add(float left, float right, float y, float farLeft, float farRight, float farY)
+        {
+            if (_count + 2 > _rows.Length)
+                Array.Resize(ref _rows, _rows.Length * 2);
+            _rows[_count++] = (left, right, y);
+            _rows[_count++] = (farLeft, farRight, farY);
+        }
+    }
+
+    /// <summary>Lines, each through some points.</summary>
+    private sealed class Threads
+    {
+        private readonly List<SKPoint> _at = [];
+        private readonly List<int> _starts = [];
+
+        public void Clear()
+        {
+            _at.Clear();
+            _starts.Clear();
+        }
+
+        public void MoveTo(float x, float y)
+        {
+            _starts.Add(_at.Count);
+            _at.Add(new SKPoint(x, y));
+        }
+
+        public void LineTo(float x, float y) => _at.Add(new SKPoint(x, y));
+
+        public void Draw(SmoothMesh mesh, float width, SKColor colour)
+        {
+            var at = CollectionsMarshal.AsSpan(_at);
+            for (int s = 0; s < _starts.Count; s++)
+                mesh.Line(at[_starts[s]..(s + 1 < _starts.Count ? _starts[s + 1] : _at.Count)], width, colour);
+        }
+    }
 
     // Each segment as seen from the camera: the road's middle and half-width where it starts, the
     // scale there, and how far down the ground nearer to the car already reaches.
@@ -346,12 +403,40 @@ internal sealed class OutrunPainter
     private readonly int[] _trafficAt = new int[OutrunView.TrafficCount];
     private readonly float[] _nearX = new float[DrawDistance + 1], _nearY = new float[DrawDistance + 1], _nearW = new float[DrawDistance + 1];
 
-    private static readonly SKPath PalmTrunk = BuildPalmTrunk(), PalmLeaves = BuildPalmLeaves(), LampPole = BuildLampPole();
-    private static readonly SKPath CarBody = Car.Body(), CarDeck = Car.Deck(), CarVents = Car.Vents(), CarBumper = Car.Bumper(), CarPanel = Car.Panel(),
-        CarTyres = Car.Tyres(), TyreTread = Car.Tread(), CarGlass = Car.Glass(), CarFrame = Car.Frame(), CarSeats = Car.Seats(),
-        DriverShoulders = Car.DriverShoulders(), PassengerShoulders = Car.PassengerShoulders(), CarLightsShape = Car.Lights(),
-        CarStrakes = Car.Strakes(), CarChrome = Car.Chrome(), CarPlate = Car.Plate(), CarPlateText = Car.PlateText(), CarPipes = Car.Pipes(),
-        CarPipeHoles = Car.PipeHoles(), CarShine = Car.Shine(), CoupeRoof = Car.CoupeRoof(), CoupeWindow = Car.CoupeWindow(), Grille = Car.Grille();
+    private static readonly SmoothShape PalmTrunk = new(BuildPalmTrunk()), PalmLeaves = new(BuildPalmLeaves()), LampPole = new(BuildLampPole());
+    private static readonly SmoothShape CarBody = new(Car.Body()), CarDeck = new(Car.Deck()), CarVents = new(Car.Vents()), CarBumper = new(Car.Bumper()), CarPanel = new(Car.Panel()),
+        CarTyres = new(Car.Tyres()), TyreTread = new(Car.Tread()), CarGlass = new(Car.Glass()), CarFrame = new(Car.Frame()), CarSeats = new(Car.Seats()),
+        DriverShoulders = new(Car.DriverShoulders()), PassengerShoulders = new(Car.PassengerShoulders()), CarLightsShape = new(Car.Lights()),
+        CarStrakes = new(Car.Strakes()), CarChrome = new(Car.Chrome()), CarPlate = new(Car.Plate()), CarPlateText = new(Car.PlateText()), CarPipes = new(Car.Pipes()),
+        CarPipeHoles = new(Car.PipeHoles()), CarShine = new(Car.Shine()), CoupeRoof = new(Car.CoupeRoof()), CoupeWindow = new(Car.CoupeWindow()), Grille = new(Car.Grille());
+
+    /// <summary>What is smaller than this on the screen Skia draws: it keeps pictures of small shapes, and finer
+    /// ones than triangles with rims a pixel wide make.</summary>
+    private const float SmallShape = 110;
+
+    private void Fill(SKCanvas canvas, SmoothShape shape)
+    {
+        if (canvas.TotalMatrix.MapRadius(shape.Path.Bounds.Width) < SmallShape)
+        {
+            canvas.DrawPath(shape.Path, _fill);
+            return;
+        }
+        _mesh.Begin(canvas, shader: _fill.Shader);
+        _mesh.Shape(shape, SKMatrix.Identity, _fill.Shader is null ? _fill.Color : SKColors.White.WithAlpha(_fill.Color.Alpha));
+        _mesh.End();
+    }
+
+    private void Stroke(SKCanvas canvas, SmoothShape lines)
+    {
+        if (canvas.TotalMatrix.MapRadius(lines.Path.Bounds.Width) < SmallShape)
+        {
+            canvas.DrawPath(lines.Path, _stroke);
+            return;
+        }
+        _mesh.Begin(canvas);
+        _mesh.Lines(lines, _stroke.StrokeWidth, _stroke.Color);
+        _mesh.End();
+    }
 
     private static readonly (float X, float Y, float Size)[] Stars = MakeStars();
     private static readonly (float X, float Y, float Size)[] Clouds = [(0.08f, 0.28f, 1.0f), (0.27f, 0.16f, 0.7f), (0.55f, 0.24f, 1.2f), (0.78f, 0.12f, 0.8f), (0.93f, 0.3f, 0.9f), (1.2f, 0.2f, 1.0f)];
@@ -520,9 +605,7 @@ internal sealed class OutrunPainter
     private void PaintMountains(SKCanvas canvas, OutrunFrame frame, float w, float h, float horizon, float p, float night, float oceanView)
     {
         // The far range: the same peaks, turning past as the road bends.
-        _far.Reset();
         float offset = (float)(frame.Heading * 0.25 % 1);
-        _far.MoveTo(0, horizon + 1);
         for (int i = 0; i <= 64; i++)
         {
             float u = i / 64f;
@@ -530,22 +613,15 @@ internal sealed class OutrunPainter
             float peak = (float)(0.55 + (0.25 * Math.Sin(t * 3)) + (0.15 * Math.Sin((t * 7) + 1.3)) + (0.08 * Math.Sin((t * 13) + 0.4)));
             // Over the sea to the right, the land falls away.
             peak *= 1 - (oceanView * Smooth(u, 0.5f, 0.64f) * 0.96f);
-            _far.LineTo(u * w, horizon - (peak * horizon * 0.32f));
+            _peaks[i] = new SKPoint(u * w, horizon - (peak * horizon * 0.32f));
         }
-        _far.LineTo(w, horizon + 1);
-        _far.Close();
-        _flat.Color = Colour(FarFill, p);
-        canvas.DrawPath(_far, _flat);
-        _stroke.Color = Colour(FarEdge, p).WithAlpha((byte)(90 + (110 * night)));
-        _stroke.StrokeWidth = 1;
-        canvas.DrawPath(_far, _stroke);
+        _mesh.Begin(canvas);
+        Range(_peaks, Colour(FarFill, p));
+        _mesh.Line(_peaks, 1, Colour(FarEdge, p).WithAlpha((byte)(90 + (110 * night))));
 
         // The near ridge, raised by the spectrum: the bass in the middle.
-        _ridge.Reset();
-        _ridgeLine.Reset();
         int points = frame.Ridge.Length;
         float lowest = horizon - (horizon * 0.06f);
-        _ridge.MoveTo(0, horizon + 1);
         for (int i = 0; i < points; i++)
         {
             float u = i / (float)(points - 1);
@@ -553,32 +629,23 @@ internal sealed class OutrunPainter
             float valley = 0.3f + (0.7f * Math.Min(1, Math.Abs(u - 0.5f) * 2.6f));
             float sink = 1 - (oceanView * Smooth(u, 0.5f, 0.64f));
             float y = lowest + (horizon * 0.06f * (1 - sink)) - (horizon * valley * sink * ((0.06f * wave) + (0.46f * frame.Ridge[i])));
-            float x = u * w;
-            if (i == 0)
-            {
-                _ridge.LineTo(x, y);
-                _ridgeLine.MoveTo(x, y);
-            }
-            else
-            {
-                _ridge.LineTo(x, y);
-                _ridgeLine.LineTo(x, y);
-            }
+            _ridge[i] = new SKPoint(u * w, y);
         }
-        _ridge.LineTo(w, horizon + 1);
-        _ridge.Close();
-        _flat.Color = Colour(NearFill, p);
-        canvas.DrawPath(_ridge, _flat);
+        Range(_ridge, Colour(NearFill, p));
         var edge = Colour(NearEdge, p);
         if (night > 0.05f)
+            _mesh.Line(_ridge, 4, edge.WithAlpha((byte)(night * (45 + (70 * frame.Kick)))));
+        _mesh.Line(_ridge, 1.2f, edge.WithAlpha((byte)(140 + (100 * night))));
+        _mesh.End();
+
+        // A range of mountains down to the horizon.
+        void Range(SKPoint[] top, SKColor colour)
         {
-            _glowLine.Color = edge.WithAlpha((byte)(night * (45 + (70 * frame.Kick))));
-            _glowLine.StrokeWidth = 4;
-            canvas.DrawPath(_ridgeLine, _glowLine);
+            Span<SKPoint> foot = stackalloc SKPoint[top.Length];
+            for (int i = 0; i < top.Length; i++)
+                foot[i] = new SKPoint(top[i].X, horizon + 1);
+            _mesh.Band(top, foot, colour);
         }
-        _stroke.Color = edge.WithAlpha((byte)(140 + (100 * night)));
-        _stroke.StrokeWidth = 1.2f;
-        canvas.DrawPath(_ridgeLine, _stroke);
     }
 
     private void PaintRoad(SKCanvas canvas, OutrunFrame frame, float w, float h, float horizon, float focal, float p, float night)
@@ -590,8 +657,10 @@ internal sealed class OutrunPainter
         double cameraY = OutrunTrack.Hill(distance + 1800) + CameraHeight;
 
         long glintTick = (long)(frame.Time * 5);
-        foreach (var path in (ReadOnlySpan<SKPath>)[_grassA, _grassB, _roadA, _roadB, _rumbleA, _rumbleB, _lanes, _laneGlow, _gridAcross, _gridAlong, _sand, _foam, _seaA, _seaB, _glints])
-            path.Reset();
+        foreach (var strip in (ReadOnlySpan<Strip>)[_grassA, _grassB, _roadA, _roadB, .. _rumbleA, .. _rumbleB, .. _lanes, .. _laneGlow, _sand, _foam, _seaA, _seaB, _glints])
+            strip.Clear();
+        _gridAcross.Clear();
+        _gridAlong.Clear();
 
         // From the car to the horizon, each segment drawn only where the ground nearer the car does
         // not already reach: so a crest hides what lies behind it.
@@ -629,7 +698,7 @@ internal sealed class OutrunPainter
                 }
                 long stripe = (segment - 1) / 3;
                 bool even = stripe % 2 == 0;
-                (even ? _grassA : _grassB).AddRect(new SKRect(0, sy, w, ny + 0.5f));
+                (even ? _grassA : _grassB).Add(-2, w + 2, ny, -2, w + 2, sy);
                 double worldZ = (segment - 1) * length;
                 bool ocean = worldZ >= frame.OceanFrom && worldZ < frame.OceanTo;
                 _ocean[i] = ocean;
@@ -648,29 +717,29 @@ internal sealed class OutrunPainter
                         Band(_glints, nx, nw, ny, sx, sw, sy, across, across + 0.5f + ((glint >> 20) % 10 / 10f));
                     }
                 }
-                Quad(even ? _roadA : _roadB, nx, nw, ny, sx, sw, sy);
+                Band(even ? _roadA : _roadB, nx, nw, ny, sx, sw, sy, -1, 1);
                 float rumble = 0.11f;
-                Band(even ? _rumbleA : _rumbleB, nx, nw, ny, sx, sw, sy, 1, 1 + rumble);
-                Band(even ? _rumbleA : _rumbleB, nx, nw, ny, sx, sw, sy, -1 - rumble, -1);
+                Band((even ? _rumbleA : _rumbleB)[0], nx, nw, ny, sx, sw, sy, 1, 1 + rumble);
+                Band((even ? _rumbleA : _rumbleB)[1], nx, nw, ny, sx, sw, sy, -1 - rumble, -1);
                 if (even)
                 {
-                    Band(_lanes, nx, nw, ny, sx, sw, sy, -0.51f, -0.49f);
-                    Band(_lanes, nx, nw, ny, sx, sw, sy, -0.01f, 0.01f);
-                    Band(_lanes, nx, nw, ny, sx, sw, sy, 0.49f, 0.51f);
+                    Band(_lanes[0], nx, nw, ny, sx, sw, sy, -0.51f, -0.49f);
+                    Band(_lanes[1], nx, nw, ny, sx, sw, sy, -0.01f, 0.01f);
+                    Band(_lanes[2], nx, nw, ny, sx, sw, sy, 0.49f, 0.51f);
                 }
                 if (night > 0.05f)
                 {
                     // The neon's glow: the lit lines again, wider, to be filled faintly.
                     if (!even)
                     {
-                        Band(_laneGlow, nx, nw, ny, sx, sw, sy, 0.97f, 1.16f);
-                        Band(_laneGlow, nx, nw, ny, sx, sw, sy, -1.16f, -0.97f);
+                        Band(_laneGlow[0], nx, nw, ny, sx, sw, sy, 0.97f, 1.16f);
+                        Band(_laneGlow[1], nx, nw, ny, sx, sw, sy, -1.16f, -0.97f);
                     }
                     else
                     {
-                        Band(_laneGlow, nx, nw, ny, sx, sw, sy, -0.53f, -0.47f);
-                        Band(_laneGlow, nx, nw, ny, sx, sw, sy, -0.03f, 0.03f);
-                        Band(_laneGlow, nx, nw, ny, sx, sw, sy, 0.47f, 0.53f);
+                        Band(_laneGlow[2], nx, nw, ny, sx, sw, sy, -0.53f, -0.47f);
+                        Band(_laneGlow[3], nx, nw, ny, sx, sw, sy, -0.03f, 0.03f);
+                        Band(_laneGlow[4], nx, nw, ny, sx, sw, sy, 0.47f, 0.53f);
                     }
                 }
                 if (night > 0.02f)
@@ -728,11 +797,10 @@ internal sealed class OutrunPainter
                 }
             }
         }
-        _flat.Color = Colour(GrassA, p);
-        canvas.DrawPath(_grassA, _flat);
-        _flat.Color = Colour(GrassB, p);
-        canvas.DrawPath(_grassB, _flat);
-        if (!_seaA.IsEmpty || !_seaB.IsEmpty)
+        _mesh.Begin(canvas);
+        _mesh.Rows(_grassA.Rows, Colour(GrassA, p));
+        _mesh.Rows(_grassB.Rows, Colour(GrassB, p));
+        if (_seaA.Rows.Length > 0 || _seaB.Rows.Length > 0)
         {
             // The far sea up to the horizon, beyond the last of the road drawn.
             int last = DrawDistance;
@@ -741,49 +809,40 @@ internal sealed class OutrunPainter
             if (last > 0 && _ocean[last])
             {
                 float seaX = _x[last] + (RoadHalf * _scale[last] * 2.0f);
-                _flat.Color = Colour(SeaFar, p);
-                canvas.DrawRect(seaX, horizon, w - seaX, _y[last] - horizon + 0.5f, _flat);
+                _mesh.Rows([(seaX, w + 2, _y[last] + 0.5f), (seaX, w + 2, horizon)], Colour(SeaFar, p));
             }
-            _fill.Color = Colour(Sand, p);
-            canvas.DrawPath(_sand, _fill);
-            _fill.Color = Colour(SeaA, p);
-            canvas.DrawPath(_seaA, _fill);
-            _fill.Color = Colour(SeaB, p);
-            canvas.DrawPath(_seaB, _fill);
-            _fill.Color = Mix(new SKColor(0xFF, 0xFF, 0xFF, 230), new SKColor(0xFF, 0xC0, 0xE0, 200), p);
-            canvas.DrawPath(_foam, _fill);
-            _fill.Color = Mix(Colour(SunTop, p), SKColors.White, 0.3f).WithAlpha(200);
-            canvas.DrawPath(_glints, _fill);
+            _mesh.Rows(_sand.Rows, Colour(Sand, p));
+            _mesh.Rows(_seaA.Rows, Colour(SeaA, p));
+            _mesh.Rows(_seaB.Rows, Colour(SeaB, p));
+            _mesh.Rows(_foam.Rows, Mix(new SKColor(0xFF, 0xFF, 0xFF, 230), new SKColor(0xFF, 0xC0, 0xE0, 200), p));
+            _mesh.Rows(_glints.Rows, Mix(Colour(SunTop, p), SKColors.White, 0.3f).WithAlpha(200));
         }
         if (night > 0.02f)
         {
             // The neon grid on the ground, flaring with the bass.
             var magenta = new SKColor(0xFF, 0x2B, 0xD6);
-            _glowLine.Color = magenta.WithAlpha((byte)(night * (22 + (60 * frame.Kick))));
-            _glowLine.StrokeWidth = 3f;
-            canvas.DrawPath(_gridAcross, _glowLine);
-            canvas.DrawPath(_gridAlong, _glowLine);
-            _stroke.Color = magenta.WithAlpha((byte)(night * (95 + (140 * frame.Kick))));
-            _stroke.StrokeWidth = 0.8f;
-            canvas.DrawPath(_gridAcross, _stroke);
-            canvas.DrawPath(_gridAlong, _stroke);
+            var glow = magenta.WithAlpha((byte)(night * (22 + (60 * frame.Kick))));
+            _gridAcross.Draw(_mesh, 3, glow);
+            _gridAlong.Draw(_mesh, 3, glow);
+            var line = magenta.WithAlpha((byte)(night * (95 + (140 * frame.Kick))));
+            _gridAcross.Draw(_mesh, 0.8f, line);
+            _gridAlong.Draw(_mesh, 0.8f, line);
         }
-        _fill.Color = Colour(RoadA, p);
-        canvas.DrawPath(_roadA, _fill);
-        _fill.Color = Colour(RoadB, p);
-        canvas.DrawPath(_roadB, _fill);
-        _fill.Color = Colour(RumbleA, p);
-        canvas.DrawPath(_rumbleA, _fill);
-        _fill.Color = Colour(RumbleB, p);
-        canvas.DrawPath(_rumbleB, _fill);
+        _mesh.Rows(_roadA.Rows, Colour(RoadA, p));
+        _mesh.Rows(_roadB.Rows, Colour(RoadB, p));
+        foreach (var side in _rumbleA)
+            _mesh.Rows(side.Rows, Colour(RumbleA, p));
+        foreach (var side in _rumbleB)
+            _mesh.Rows(side.Rows, Colour(RumbleB, p));
         var lane = Colour(Lane, p);
         if (night > 0.05f)
         {
-            _flat.Color = lane.WithAlpha((byte)(night * (45 + (80 * frame.Kick))));
-            canvas.DrawPath(_laneGlow, _flat);
+            foreach (var glow in _laneGlow)
+                _mesh.Rows(glow.Rows, lane.WithAlpha((byte)(night * (45 + (80 * frame.Kick)))));
         }
-        _fill.Color = lane;
-        canvas.DrawPath(_lanes, _fill);
+        foreach (var line in _lanes)
+            _mesh.Rows(line.Rows, lane);
+        _mesh.End();
     }
 
     /// <summary>Palms and street lamps beside the road, from the horizon to the car, each hidden
@@ -830,23 +889,38 @@ internal sealed class OutrunPainter
                 float x = _x[i] + (side * across * scale);
                 float size = PalmHeight * scale * (0.8f + ((hash >> 11) % 100 / 250f));
                 float sway = (float)(Math.Sin((frame.Time * 1.7) + (segment * 0.7)) * 0.03) + (frame.Kick * 0.025f);
-                canvas.Save();
-                canvas.Translate(x, baseY);
-                canvas.Scale(((hash >> 17) & 1) == 0 ? size : -size, size);
-                canvas.Skew(sway, 0);
-                _fill.Color = trunk;
-                canvas.DrawPath(PalmTrunk, _fill);
-                if (night > 0.05f)
+                float wide = ((hash >> 17) & 1) == 0 ? size : -size;
+                // Lit from behind by the neon: the fronds again a little higher, in its colour.
+                var behind = rim.WithAlpha((byte)(night * 170));
+                if (size >= SmallShape)
                 {
-                    // Lit from behind by the neon: the fronds again a little higher, in its colour.
-                    _flat.Color = rim.WithAlpha((byte)(night * 170));
-                    canvas.Translate(0, -1.3f / size);
-                    canvas.DrawPath(PalmLeaves, _flat);
-                    canvas.Translate(0, 1.3f / size);
+                    var place = new SKMatrix(wide, wide * sway, x, 0, size, baseY, 0, 0, 1);
+                    _mesh.Begin(canvas);
+                    _mesh.Shape(PalmTrunk, place, trunk);
+                    if (night > 0.05f)
+                        _mesh.Shape(PalmLeaves, place with { TransY = baseY - 1.3f }, behind);
+                    _mesh.Shape(PalmLeaves, place, leaves);
+                    _mesh.End();
                 }
-                _fill.Color = leaves;
-                canvas.DrawPath(PalmLeaves, _fill);
-                canvas.Restore();
+                else
+                {
+                    canvas.Save();
+                    canvas.Translate(x, baseY);
+                    canvas.Scale(wide, size);
+                    canvas.Skew(sway, 0);
+                    _fill.Color = trunk;
+                    canvas.DrawPath(PalmTrunk.Path, _fill);
+                    if (night > 0.05f)
+                    {
+                        _flat.Color = behind;
+                        canvas.Translate(0, -1.3f / size);
+                        canvas.DrawPath(PalmLeaves.Path, _flat);
+                        canvas.Translate(0, 1.3f / size);
+                    }
+                    _fill.Color = leaves;
+                    canvas.DrawPath(PalmLeaves.Path, _fill);
+                    canvas.Restore();
+                }
             }
             else
             {
@@ -856,7 +930,7 @@ internal sealed class OutrunPainter
                 canvas.Translate(x, baseY);
                 canvas.Scale(side < 0 ? size : -size, size);
                 _fill.Color = Mix(new SKColor(0x5A, 0x5E, 0x66), new SKColor(0x1A, 0x10, 0x2A), night);
-                canvas.DrawPath(LampPole, _fill);
+                Fill(canvas, LampPole);
                 canvas.Restore();
                 if (night > 0.05f)
                 {
@@ -916,96 +990,100 @@ internal sealed class OutrunPainter
         // The two in it, behind the windscreen, their hair blown back by the wind of the drive.
         float wind = 0.6f + Math.Min(0.9f, frame.Energy * 1.2f) + (frame.Kick * 0.3f);
         _fill.Color = new SKColor(0xDC, 0xF0, 0xFF, (byte)(60 - (25 * night)));
-        canvas.DrawPath(CarGlass, _fill);
+        Fill(canvas, CarGlass);
         _stroke.Color = new SKColor(0x22, 0x20, 0x26);
         _stroke.StrokeWidth = 1.6f;
-        canvas.DrawPath(CarFrame, _stroke);
+        Stroke(canvas, CarFrame);
         _fill.Color = new SKColor(0x18, 0x18, 0x1C);
         canvas.DrawRoundRect(94, 9.5f, 12, 4, 1.2f, 1.2f, _fill);
         _fill.Color = Mix(new SKColor(0xF4, 0xF2, 0xEC), new SKColor(0x9A, 0x86, 0xB0), night);
-        canvas.DrawPath(DriverShoulders, _fill);
+        Fill(canvas, DriverShoulders);
         _fill.Color = Mix(new SKColor(0xF0, 0x6A, 0x9A), new SKColor(0x9A, 0x40, 0x7A), night);
-        canvas.DrawPath(PassengerShoulders, _fill);
+        Fill(canvas, PassengerShoulders);
         _fill.Color = Mix(new SKColor(0xC8, 0x8E, 0x6A), new SKColor(0x6A, 0x4A, 0x5A), night);
         canvas.DrawRect(73, 22, 6, 6, _fill);
         canvas.DrawRect(121.5f, 22, 5, 6, _fill);
         Hair(_hair, frame.Time, wind, passenger: false);
         _fill.Color = Mix(new SKColor(0x3A, 0x22, 0x18), new SKColor(0x1A, 0x10, 0x18), night);
-        canvas.DrawPath(_hair, _fill);
+        _hairShape.Set(_hair);
+        Fill(canvas, _hairShape);
         Hair(_hair, frame.Time, wind, passenger: true);
         _fill.Color = Mix(new SKColor(0xF4, 0xD2, 0x7C), new SKColor(0xC8, 0x90, 0xA8), night);
-        canvas.DrawPath(_hair, _fill);
+        _hairShape.Set(_hair);
+        Fill(canvas, _hairShape);
         _fill.Color = Mix(new SKColor(0xFF, 0xF0, 0xB8), new SKColor(0xFF, 0xB8, 0xE0), night).WithAlpha(150);
-        canvas.DrawPath(_hairShine, _fill);
+        _hairShineShape.Set(_hairShine);
+        Fill(canvas, _hairShineShape);
         _fill.Color = new SKColor(0x2A, 0x1E, 0x1C);
-        canvas.DrawPath(CarSeats, _fill);
+        Fill(canvas, CarSeats);
 
         // The rear deck and the body, lit from above: lighter along the top, darker to the sides.
         using (var deck = SKShader.CreateLinearGradient(new SKPoint(0, 27), new SKPoint(0, 41), [Mix(red, dark, 0.55f), Mix(red, dark, 0.2f)], SKShaderTileMode.Clamp))
         {
             _fill.Shader = deck;
             _fill.Color = SKColors.White;
-            canvas.DrawPath(CarDeck, _fill);
+            Fill(canvas, CarDeck);
         }
         _stroke.Color = Mix(dark, SKColors.Black, 0.4f);
         _stroke.StrokeWidth = 0.9f;
-        canvas.DrawPath(CarVents, _stroke);
+        Stroke(canvas, CarVents);
         _fill.Color = new SKColor(0x16, 0x14, 0x18);
-        canvas.DrawPath(CarTyres, _fill);
+        Fill(canvas, CarTyres);
         _stroke.Color = new SKColor(0x30, 0x2E, 0x36);
         _stroke.StrokeWidth = 1.1f;
-        canvas.DrawPath(TyreTread, _stroke);
+        Stroke(canvas, TyreTread);
         _fill.Color = new SKColor(0x1A, 0x18, 0x1E);
-        canvas.DrawPath(CarBumper, _fill);
+        Fill(canvas, CarBumper);
         using (var body = SKShader.CreateLinearGradient(new SKPoint(0, 40), new SKPoint(0, 80),
                    [Mix(red, SKColors.White, 0.22f), red, Mix(red, SKColors.Black, 0.4f)], [0, 0.35f, 1], SKShaderTileMode.Clamp))
         {
             _fill.Shader = body;
-            canvas.DrawPath(CarBody, _fill);
+            Fill(canvas, CarBody);
         }
         using (var sides = SKShader.CreateLinearGradient(new SKPoint(0, 0), new SKPoint(200, 0),
                    [new SKColor(0, 0, 0, 110), new SKColor(0, 0, 0, 0), new SKColor(0, 0, 0, 0), new SKColor(0, 0, 0, 110)], [0, 0.18f, 0.82f, 1], SKShaderTileMode.Clamp))
         {
             _fill.Shader = sides;
-            canvas.DrawPath(CarBody, _fill);
+            Fill(canvas, CarBody);
             _fill.Shader = null;
         }
         // A highlight along its top edge: the sky by day, the neon by night.
         _fill.Color = Mix(new SKColor(0xFF, 0xFF, 0xFF, 120), new SKColor(0xFF, 0x60, 0xD8, 150), night);
-        canvas.DrawPath(CarShine, _fill);
+        Fill(canvas, CarShine);
 
         // The black tail panel with its strakes over the lights, the chrome, the plate and the pipes.
         _fill.Color = new SKColor(0x14, 0x12, 0x16);
-        canvas.DrawPath(CarPanel, _fill);
+        Fill(canvas, CarPanel);
         if (night > 0.05f)
         {
-            _glow.Color = new SKColor(0xFF, 0x20, 0x30, (byte)(light * 190));
-            _glow.MaskFilter = Blur(5);
-            canvas.DrawPath(CarLightsShape, _glow);
-            _glow.MaskFilter = null;
+            var shine = new SKColor(0xFF, 0x20, 0x30, (byte)(light * 190));
+            _mesh.Begin(canvas);
+            foreach (var (left, top, right, bottom, _) in Car.LightBoxes)
+                _mesh.SoftBlock(left, top, right - left, bottom - top, 3, shine);
+            _mesh.End();
         }
         using (var lamp = SKShader.CreateLinearGradient(new SKPoint(0, 53), new SKPoint(0, 65),
                    [Mix(new SKColor(0xD0, 0x18, 0x20), new SKColor(0xFF, 0x9A, 0x9A), light), Mix(new SKColor(0x8A, 0x08, 0x10), new SKColor(0xFF, 0x30, 0x40), light)], SKShaderTileMode.Clamp))
         {
             _fill.Shader = lamp;
             _fill.Color = SKColors.White;
-            canvas.DrawPath(CarLightsShape, _fill);
+            Fill(canvas, CarLightsShape);
             _fill.Shader = null;
         }
         _stroke.Color = new SKColor(0x10, 0x0E, 0x12);
         _stroke.StrokeWidth = 1.1f;
-        canvas.DrawPath(CarStrakes, _stroke);
+        Stroke(canvas, CarStrakes);
         _stroke.Color = Mix(new SKColor(0xD8, 0xDC, 0xE4), new SKColor(0x9A, 0x8A, 0xB8), night);
         _stroke.StrokeWidth = 0.9f;
-        canvas.DrawPath(CarChrome, _stroke);
+        Stroke(canvas, CarChrome);
         _fill.Color = Mix(new SKColor(0xF4, 0xD8, 0x3C), new SKColor(0x9A, 0x8A, 0x50), night);
-        canvas.DrawPath(CarPlate, _fill);
+        Fill(canvas, CarPlate);
         _fill.Color = new SKColor(0x22, 0x20, 0x28);
-        canvas.DrawPath(CarPlateText, _fill);
+        Fill(canvas, CarPlateText);
         _fill.Color = Mix(new SKColor(0xB8, 0xBC, 0xC6), new SKColor(0x7A, 0x70, 0x90), night);
-        canvas.DrawPath(CarPipes, _fill);
+        Fill(canvas, CarPipes);
         _fill.Color = new SKColor(0x0C, 0x0A, 0x0E);
-        canvas.DrawPath(CarPipeHoles, _fill);
+        Fill(canvas, CarPipeHoles);
         canvas.Restore();
     }
 
@@ -1125,46 +1203,46 @@ internal sealed class OutrunPainter
         Shadow(canvas, night);
         var paint = Mix(new SKColor(TrafficPaints[car.Paint % TrafficPaints.Length]), new SKColor(0x30, 0x20, 0x48), night * 0.55f);
         _fill.Color = new SKColor(0x16, 0x14, 0x18);
-        canvas.DrawPath(CarTyres, _fill);
+        Fill(canvas, CarTyres);
         _fill.Color = new SKColor(0x1A, 0x18, 0x1E);
-        canvas.DrawPath(CarBumper, _fill);
+        Fill(canvas, CarBumper);
         if (car.Coupe)
         {
             _fill.Color = Mix(paint, SKColors.Black, 0.15f);
-            canvas.DrawPath(CoupeRoof, _fill);
+            Fill(canvas, CoupeRoof);
             _fill.Color = car.Oncoming ? new SKColor(0x40, 0x58, 0x70) : new SKColor(0x22, 0x2A, 0x36);
-            canvas.DrawPath(CoupeWindow, _fill);
+            Fill(canvas, CoupeWindow);
         }
         else
         {
             _fill.Color = Mix(paint, SKColors.Black, 0.3f);
-            canvas.DrawPath(CarDeck, _fill);
+            Fill(canvas, CarDeck);
         }
         using (var body = SKShader.CreateLinearGradient(new SKPoint(0, 40), new SKPoint(0, 80),
                    [Mix(paint, SKColors.White, 0.25f), paint, Mix(paint, SKColors.Black, 0.45f)], [0, 0.35f, 1], SKShaderTileMode.Clamp))
         {
             _fill.Shader = body;
             _fill.Color = SKColors.White;
-            canvas.DrawPath(CarBody, _fill);
+            Fill(canvas, CarBody);
             _fill.Shader = null;
         }
         _fill.Color = new SKColor(0x14, 0x12, 0x16);
-        canvas.DrawPath(CarPanel, _fill);
+        Fill(canvas, CarPanel);
         if (car.Oncoming)
         {
             _fill.Color = Mix(new SKColor(0xC8, 0xCC, 0xD4), new SKColor(0xFF, 0xFC, 0xE8), lit);
-            canvas.DrawPath(CarLightsShape, _fill);
+            Fill(canvas, CarLightsShape);
             _stroke.Color = new SKColor(0x40, 0x40, 0x48);
             _stroke.StrokeWidth = 1.2f;
-            canvas.DrawPath(Grille, _stroke);
+            Stroke(canvas, Grille);
         }
         else
         {
             _fill.Color = Mix(new SKColor(0xB0, 0x10, 0x18), new SKColor(0xFF, 0x50, 0x58), lit);
-            canvas.DrawPath(CarLightsShape, _fill);
+            Fill(canvas, CarLightsShape);
         }
         _fill.Color = new SKColor(0xEE, 0xEE, 0xE6);
-        canvas.DrawPath(CarPlate, _fill);
+        Fill(canvas, CarPlate);
         canvas.Restore();
 
         if (night > 0.05f && width > 4)
@@ -1177,32 +1255,9 @@ internal sealed class OutrunPainter
         }
     }
 
-    private static void Quad(SKPath path, float x1, float w1, float y1, float x2, float w2, float y2)
-    {
-        path.MoveTo(x1 - w1, y1 + 0.5f);
-        path.LineTo(x1 + w1, y1 + 0.5f);
-        path.LineTo(x2 + w2, y2);
-        path.LineTo(x2 - w2, y2);
-        path.Close();
-    }
-
     /// <summary>A strip along the road between two places across it, -1 its left edge and 1 its right.</summary>
-    private static void Band(SKPath path, float x1, float w1, float y1, float x2, float w2, float y2, float from, float to)
-    {
-        path.MoveTo(x1 + (w1 * from), y1 + 0.5f);
-        path.LineTo(x1 + (w1 * to), y1 + 0.5f);
-        path.LineTo(x2 + (w2 * to), y2);
-        path.LineTo(x2 + (w2 * from), y2);
-        path.Close();
-    }
-
-    private SKMaskFilter Blur(float radius)
-    {
-        int key = Math.Clamp((int)Math.Round(radius * 2), 1, 200);
-        if (!_blurs.TryGetValue(key, out var blur))
-            _blurs[key] = blur = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, key / 2f * 0.6f);
-        return blur;
-    }
+    private static void Band(Strip strip, float x1, float w1, float y1, float x2, float w2, float y2, float from, float to) =>
+        strip.Add(x1 + (w1 * from), x1 + (w1 * to), y1, x2 + (w2 * from), x2 + (w2 * to), y2);
 
     private static uint Hash(long n)
     {
@@ -1417,7 +1472,9 @@ internal sealed class OutrunPainter
 
         public static SKPath Panel() => Rounded((16, 50, 184, 68, 4));
 
-        public static SKPath Lights() => Rounded((20, 53, 58, 65, 2), (142, 53, 180, 65, 2));
+        public static readonly (float L, float T, float R, float B, float Radius)[] LightBoxes = [(20, 53, 58, 65, 2), (142, 53, 180, 65, 2)];
+
+        public static SKPath Lights() => Rounded(LightBoxes);
 
         public static SKPath Strakes() => Lines((18, 55.5f, 182, 55.5f), (18, 58.5f, 182, 58.5f), (18, 61.5f, 182, 61.5f), (18, 64.5f, 182, 64.5f));
 

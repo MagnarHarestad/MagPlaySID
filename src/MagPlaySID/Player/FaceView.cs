@@ -1,5 +1,7 @@
 using System.IO.Compression;
 using System.Numerics;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using SkiaSharp;
 
 namespace MagPlaySid.Player;
@@ -226,8 +228,8 @@ internal sealed partial class FaceView : ShaderMeterView
         Dance(t, dt);
         PoseBody(dancer);
         Track(t, dt, height, fresh);
-        Hair(dancer, dt, gpu);
-        Clothes(dancer, dt);
+        _windWorld = Vector3.Transform(_wind, Quaternion.CreateFromAxisAngle(Vector3.UnitZ, _poseNow[ITurn] + _spin));
+        Parallel.Invoke(() => Hair(dancer, dt, gpu), () => Clothes(dancer, dt));
         Cubes(dancer, dt, beat, look);
         Glitches(t, dt, beat, look);
     }
@@ -1100,12 +1102,20 @@ internal sealed partial class FaceView : ShaderMeterView
     private SKColor[] _vc = [];
     private int[] _order = [], _bucketOf = [], _counts = [], _shownIn = new int[Chunks];
     private float[] _keys = [];
+    private readonly float[] _nearIn = new float[Chunks], _farIn = new float[Chunks];
+    private const int IndexStep = 3 * 8192;
     private ushort[] _indices = [];
-    private int _indicesUsed;
+    private ushort[]?[] _indexArrays = [];
     private readonly Tris _patchTris = new(3);
     private const int Chunks = 8;
 
     private int _bodyShown;
+
+    private static float Power30(float x)
+    {
+        float x2 = x * x, x4 = x2 * x2, x8 = x4 * x4;
+        return x8 * x8 * x8 * x4 * x2;
+    }
 
     /// <summary>Her skin as the camera sees it now: posed, lit, its triangles in order from the farthest,
     /// and how deep it is at each place on the screen, for her hair to be laid behind or before.</summary>
@@ -1163,7 +1173,7 @@ internal sealed partial class FaceView : ShaderMeterView
                 float edge = 1 - facing;
                 float rim = edge * edge * edge * Math.Clamp(1 + (toward * 4), 0, 1) * (0.45f + (0.55f * Math.Max(0, Vector3.Dot(normal, glowSide) + 0.3f)));
                 float key = Math.Max(0, Vector3.Dot(normal, _keyLight));
-                float shine = MathF.Pow(Math.Max(0, Vector3.Dot(normal, _half)), 30);
+                float shine = Power30(Math.Max(0, Vector3.Dot(normal, _half)));
                 float shade = Math.Clamp(0.035f + (0.06f * key) + (0.25f * shine) + (1.05f * rim), 0, 1);
                 // Inside her mouth darker, and without the lines: an opening.
                 float inside = Math.Clamp(d.MouthIn[i] / 0.003f, 0, 1);
@@ -1188,21 +1198,27 @@ internal sealed partial class FaceView : ShaderMeterView
             _keys = new float[count];
             _order = new int[count];
             _bucketOf = new int[count];
-            _indices = new ushort[count * 3];
-            _indicesUsed = 0;
         }
+        if (_indexArrays.Length != ((tris.Length + IndexStep - 1) / IndexStep) + 1)
+            _indexArrays = new ushort[]?[((tris.Length + IndexStep - 1) / IndexStep) + 1];
         const int buckets = 4096;
         if (_counts.Length != buckets + 1)
             _counts = new int[buckets + 1];
         var eye = _eye;
-        float winding = d.Winding;
+        float winding = d.Winding, right = _width, bottom = _height;
         Parallel.For(0, Chunks, part =>
         {
             int from = count * part / Chunks, to = count * (part + 1) / Chunks, shown = from;
+            float nearest = float.MaxValue, farthest = float.MinValue;
             for (int t = from; t < to; t++)
             {
                 int i0 = tris[t * 3], i1 = tris[(t * 3) + 1], i2 = tris[(t * 3) + 2];
                 if (_depth[i0] < Close || _depth[i1] < Close || _depth[i2] < Close)
+                    continue;
+                // Nor what is wholly beside the picture.
+                SKPoint a = _vp[i0], b = _vp[i1], c = _vp[i2];
+                if ((a.X < 0 && b.X < 0 && c.X < 0) || (a.Y < 0 && b.Y < 0 && c.Y < 0) ||
+                    (a.X > right && b.X > right && c.X > right) || (a.Y > bottom && b.Y > bottom && c.Y > bottom))
                     continue;
                 var w0 = _world[i0];
                 // Skin and what is worn close to it from outside only; loose cloth from both its sides.
@@ -1210,14 +1226,22 @@ internal sealed partial class FaceView : ShaderMeterView
                 if ((!cloth || i0 < d.Worn.FirstLoose) && Vector3.Dot(Vector3.Cross(_world[i1] - w0, _world[i2] - w0), eye - w0) * winding <= 0)
                     continue;
                 // Cloth lies on her: put a little nearer, so that the skin under it is always drawn first.
-                _keys[shown] = _depth[i0] + _depth[i1] + _depth[i2] - (cloth ? 0.024f : 0);
+                float key = _depth[i0] + _depth[i1] + _depth[i2] - (cloth ? 0.024f : 0);
+                nearest = Math.Min(nearest, key);
+                farthest = Math.Max(farthest, key);
+                _keys[shown] = key;
                 _order[shown++] = t;
             }
             _shownIn[part] = shown - from;
+            _nearIn[part] = nearest;
+            _farIn[part] = farthest;
         });
         int total = 0;
+        float near = float.MaxValue, far = float.MinValue;
         for (int part = 0; part < Chunks; part++)
         {
+            near = Math.Min(near, _nearIn[part]);
+            far = Math.Max(far, _farIn[part]);
             int from = count * part / Chunks;
             if (total != from)
             {
@@ -1226,28 +1250,24 @@ internal sealed partial class FaceView : ShaderMeterView
             }
             total += _shownIn[part];
         }
-        float near = float.MaxValue, far = float.MinValue;
-        for (int s = 0; s < total; s++)
-        {
-            near = Math.Min(near, _keys[s]);
-            far = Math.Max(far, _keys[s]);
-        }
         Array.Clear(_counts);
-        float span = Math.Max(1e-5f, far - near);
+        float perDepth = (buckets - 1) / Math.Max(1e-5f, far - near);
         for (int s = 0; s < total; s++)
         {
-            int bucket = buckets - 1 - (int)((_keys[s] - near) / span * (buckets - 1));
+            int bucket = buckets - 1 - (int)((_keys[s] - near) * perDepth);
             _bucketOf[s] = bucket;
             _counts[bucket + 1]++;
         }
         for (int b = 0; b < buckets; b++)
             _counts[b + 1] += _counts[b];
-        var indices = _indices;
+        // Skia takes whole arrays only: one just big enough, of a few sizes kept.
+        int size = Math.Min(_indexArrays.Length - 1, ((total * 3) + IndexStep - 1) / IndexStep);
+        var indices = _indices = _indexArrays[size] ??= new ushort[Math.Min(size * IndexStep, tris.Length)];
         var patches = _patchTris;
         patches.Clear();
         // Now and then patches of her catch the light flat, as cut facets: chosen anew on the beats.
         int epoch = _beats.Count + (int)(_now * 0.5f);
-        float patchChance = 0.0025f + (0.03f * _beatPulse);
+        uint patchChance = (uint)MathF.Ceiling((0.0025f + (0.03f * _beatPulse)) * 65536);
         for (int s = 0; s < total; s++)
         {
             int t = _order[s];
@@ -1260,15 +1280,14 @@ internal sealed partial class FaceView : ShaderMeterView
             hash ^= hash >> 13;
             hash *= 0x5bd1e995;
             hash ^= hash >> 15;
-            if ((hash & 0xFFFF) / 65536f < patchChance && d.MouthIn[i0] + d.MouthIn[i1] + d.MouthIn[i2] <= 0)
+            if ((hash & 0xFFFF) < patchChance && d.MouthIn[i0] + d.MouthIn[i1] + d.MouthIn[i2] <= 0)
             {
                 float lit = (_vc[i0].Red + _vc[i1].Red + _vc[i2].Red) / 765f;
                 patches.Solid(_vp[i0], _vp[i1], _vp[i2], Grey(lit + 0.16f + (0.14f * ((hash >> 16) & 0xFF) / 255f), 0.85f));
             }
         }
-        // What is left from a busier picture: triangles of no size.
-        Array.Clear(indices, total * 3, Math.Max(0, _indicesUsed - (total * 3)));
-        _indicesUsed = total * 3;
+        // What is left from another picture: triangles of no size.
+        Array.Clear(indices, total * 3, indices.Length - (total * 3));
         _bodyShown = total;
         MapSkin(total);
     }
@@ -1278,56 +1297,91 @@ internal sealed partial class FaceView : ShaderMeterView
     private float _mapScale = 1;
 
     /// <summary>How deep her nearest skin is at each place on the screen, in a picture of at most 360
-    /// lines: near enough for a hair, and drawn in about a millisecond.</summary>
+    /// lines: near enough for a hair.</summary>
     private void MapSkin(int total)
     {
         _mapScale = Math.Min(1, 360 / _height);
         _mapWidth = Math.Max(1, (int)MathF.Ceiling(_width * _mapScale));
         _mapHeight = Math.Max(1, (int)MathF.Ceiling(_height * _mapScale));
-        if (_skinDepth.Length < _mapWidth * _mapHeight)
-            _skinDepth = new float[_mapWidth * _mapHeight];
+        if (_skinDepth.Length <= _mapWidth * _mapHeight)
+            _skinDepth = new float[(_mapWidth * _mapHeight) + 1];
         var map = _skinDepth;
+        // One place more, for all beside the picture.
+        map[_mapWidth * _mapHeight] = float.MaxValue;
         var indices = _indices;
         int width = _mapWidth, height = _mapHeight;
         float scale = _mapScale;
-        // Each core its own lines of the picture, so that no two write the same place.
+        // Which places each triangle may be on: most are so small that no place's middle is in them.
+        if (_placed.Length < total)
+            _placed = new Placed[_order.Length];
+        var placed = _placed;
+        var most = new Vector2(width - 1, height - 1);
         Parallel.For(0, Chunks, part =>
         {
-            int top = height * part / Chunks, bottom = height * (part + 1) / Chunks;
-            Array.Fill(map, float.MaxValue, top * width, (bottom - top) * width);
-            for (int t = 0; t < total; t++)
+            var at = MemoryMarshal.Cast<SKPoint, Vector2>(_vp);
+            int from = total * part / Chunks, found = from;
+            for (int t = from; t < total * (part + 1) / Chunks; t++)
             {
-                int i0 = indices[t * 3], i1 = indices[(t * 3) + 1], i2 = indices[(t * 3) + 2];
+                Vector2 a = at[indices[t * 3]], b = at[indices[(t * 3) + 1]], c = at[indices[(t * 3) + 2]];
                 // The middles of the places are what is looked at, so half a place off.
-                float y0 = (_vp[i0].Y * scale) - 0.5f, y1 = (_vp[i1].Y * scale) - 0.5f, y2 = (_vp[i2].Y * scale) - 0.5f;
-                float low = Math.Min(y0, Math.Min(y1, y2)), high = Math.Max(y0, Math.Max(y1, y2));
-                if (high < top || low > bottom - 1)
+                var low = Vector2.Max(Vector2.Zero, (Vector2.Min(a, Vector2.Min(b, c)) * scale) - new Vector2(0.5f));
+                var high = Vector2.Min(most, (Vector2.Max(a, Vector2.Max(b, c)) * scale) - new Vector2(0.5f));
+                int left = (int)MathF.Ceiling(low.X), right = (int)MathF.Floor(high.X), first = (int)MathF.Ceiling(low.Y), last = (int)MathF.Floor(high.Y);
+                if (first <= last && left <= right)
+                    placed[found++] = new Placed(t, (ushort)left, (ushort)right, (ushort)first, (ushort)last);
+            }
+            _shownIn[part] = found - from;
+        });
+        int held = 0;
+        for (int part = 0; part < Chunks; part++)
+        {
+            Array.Copy(placed, total * part / Chunks, placed, held, _shownIn[part]);
+            held += _shownIn[part];
+        }
+        // Each core its own lines of the picture, so that no two write the same place.
+        const int bands = 16;
+        Parallel.For(0, bands, band =>
+        {
+            int top = height * band / bands, bottom = height * (band + 1) / bands;
+            Array.Fill(map, float.MaxValue, top * width, (bottom - top) * width);
+            var at = MemoryMarshal.Cast<SKPoint, Vector2>(_vp);
+            foreach (ref readonly var on in placed.AsSpan(0, held))
+            {
+                if (on.First >= bottom || on.Last < top)
                     continue;
-                float x0 = (_vp[i0].X * scale) - 0.5f, x1 = (_vp[i1].X * scale) - 0.5f, x2 = (_vp[i2].X * scale) - 0.5f;
-                float area = ((x1 - x0) * (y2 - y0)) - ((x2 - x0) * (y1 - y0));
-                if (Math.Abs(area) < 1e-6f)
+                int i0 = indices[on.Triangle * 3], i1 = indices[(on.Triangle * 3) + 1], i2 = indices[(on.Triangle * 3) + 2];
+                var corner = (at[i0] * scale) - new Vector2(0.5f);
+                Vector2 one = (at[i1] - at[i0]) * scale, two = (at[i2] - at[i0]) * scale;
+                float area = (one.X * two.Y) - (two.X * one.Y);
+                if (MathF.Abs(area) < 1e-6f)
                     continue;
-                int left = Math.Max(0, (int)MathF.Ceiling(Math.Min(x0, Math.Min(x1, x2))));
-                int right = Math.Min(width - 1, (int)MathF.Floor(Math.Max(x0, Math.Max(x1, x2))));
-                int first = Math.Max(top, (int)MathF.Ceiling(low)), last = Math.Min(bottom - 1, (int)MathF.Floor(high));
-                float d0 = _depth[i0], d1 = _depth[i1], d2 = _depth[i2];
-                for (int y = first; y <= last; y++)
+                // The shares of the second and the third corner, and the depth, change evenly along a line.
+                float per = 1 / area, bStep = two.Y * per, cStep = -one.Y * per;
+                float d0 = _depth[i0], d1 = _depth[i1] - d0, d2 = _depth[i2] - d0, deepStep = (bStep * d1) + (cStep * d2);
+                float fromLeft = on.Left - corner.X;
+                int across = on.Right - on.Left + 1;
+                for (int y = Math.Max(top, on.First); y <= Math.Min(bottom - 1, (int)on.Last); y++)
                 {
-                    for (int x = left; x <= right; x++)
+                    float down = y - corner.Y, b = ((fromLeft * two.Y) - (two.X * down)) * per, c = ((one.X * down) - (fromLeft * one.Y)) * per;
+                    float deep = d0 + (b * d1) + (c * d2);
+                    var line = map.AsSpan((y * width) + on.Left, across);
+                    for (int x = 0; x < line.Length; x++)
                     {
-                        float b = (((x - x0) * (y2 - y0)) - ((x2 - x0) * (y - y0))) / area;
-                        float c = (((x1 - x0) * (y - y0)) - ((x - x0) * (y1 - y0))) / area;
-                        if (b < 0 || c < 0 || b + c > 1)
-                            continue;
-                        float deep = d0 + (b * (d1 - d0)) + (c * (d2 - d0));
-                        ref float at = ref map[(y * width) + x];
-                        if (deep < at)
-                            at = deep;
+                        if (b >= 0 && c >= 0 && b + c <= 1 && deep < line[x])
+                            line[x] = deep;
+                        b += bStep;
+                        c += cStep;
+                        deep += deepStep;
                     }
                 }
             }
         });
     }
+
+    /// <summary>A triangle and the places on the map of her skin it may be on.</summary>
+    private readonly record struct Placed(int Triangle, ushort Left, ushort Right, ushort First, ushort Last);
+
+    private Placed[] _placed = [];
 
     /// <summary>How deep her nearest skin is at <paramref name="at"/> on the screen; float.MaxValue
     /// where she is not.</summary>
@@ -1555,7 +1609,8 @@ internal sealed partial class FaceView : ShaderMeterView
     private Vector3[] _guide = [], _guideSpeed = [], _guidePred = [], _guideFix = [];
     private bool _hairFresh = true;
     private Vector3 _lastRoot;
-    private readonly (Vector3 Centre, Quaternion Back, Vector3 Radii)[] _colliders = new (Vector3, Quaternion, Vector3)[6];
+    /// <summary>What her hair bumps off: egg shapes, each with the square of how far from its middle it reaches.</summary>
+    private readonly (Vector3 Centre, Quaternion Back, Vector3 Radii, float Reach2)[] _colliders = new (Vector3, Quaternion, Vector3, float)[6];
     private int _hairCount;
 
     private void Colliders(Dancer d)
@@ -1577,10 +1632,12 @@ internal sealed partial class FaceView : ShaderMeterView
                 centre = d.Map(bone, centre);
                 radii *= Dancer.Shape(bone).Wide;
             }
-            _colliders[i] = (Vector3.Transform(centre, _skin[bone]), Quaternion.Conjugate(_rot[bone]), radii);
+            float reach = Math.Max(radii.X, Math.Max(radii.Y, radii.Z));
+            _colliders[i] = (Vector3.Transform(centre, _skin[bone]), Quaternion.Conjugate(_rot[bone]), radii, reach * reach);
         }
         _faceFrom = _colliders[0].Centre;
-        _faceBack = _colliders[0].Back;
+        var turned = Quaternion.Conjugate(_colliders[0].Back);
+        (_faceX, _faceY, _faceZ) = (Vector3.Transform(Vector3.UnitX, turned), Vector3.Transform(Vector3.UnitY, turned), Vector3.Transform(Vector3.UnitZ, turned));
     }
 
     private Vector3 Collide(Vector3 p, float side = 0)
@@ -1588,7 +1645,9 @@ internal sealed partial class FaceView : ShaderMeterView
         p = BesideFace(p, side);
         for (int i = 0; i < _colliders.Length; i++)
         {
-            var (centre, back, radii) = _colliders[i];
+            var (centre, back, radii, reach2) = _colliders[i];
+            if ((p - centre).LengthSquared() >= reach2)
+                continue;
             var local = Vector3.Transform(p - centre, back) / radii;
             float l = local.Length();
             if (l < 1 && l > 1e-5f)
@@ -1645,7 +1704,7 @@ internal sealed partial class FaceView : ShaderMeterView
         if (steps == 0)
             return;
 
-        var wind = _windWorld = Vector3.Transform(_wind, Quaternion.CreateFromAxisAngle(Vector3.UnitZ, _poseNow[ITurn] + _spin));
+        var wind = _windWorld;
         float time = _now;
         float turbulence = 0.15f + (0.45f * _energySlow) + (0.3f * _beatPulse);
         var gravity = new Vector3(0, 0, -9.8f);
@@ -1720,174 +1779,402 @@ internal sealed partial class FaceView : ShaderMeterView
         int count = _hairCount;
         behind.Begin(count);
         before.Begin(count);
-        var headSkin = _skin[Head];
-        var light = _keyLight;
-        var headCentre = _colliders[0].Centre;
-        float paper = _paper;
-        // Black, a shade lighter on black than on grey so it still shows; a white sheen, and the halo
-        // shining through.
-        var hairColour = new Vector3(0.055f, 0.055f, 0.06f) * (0.8f + (0.5f * (1 - paper)));
-        var glintColour = new Vector3(1f, 1f, 1f);
-        float baseAlpha = 0.9f;
-        var halo = _halo;
-        float haloR = Math.Max(1, halo.Z);
         int every = d.Roots.Length / Math.Max(1, count);
-        Parallel.For(0, 16, part =>
+        Parallel.For(0, _strands.Length, part =>
         {
-            Span<Vector3> node = stackalloc Vector3[Nodes];
-            Span<Vector3> pts = stackalloc Vector3[Drawn];
-            Span<SKPoint> screen = stackalloc SKPoint[Drawn];
-            Span<float> depths = stackalloc float[Drawn];
-            Span<SKColor> back = stackalloc SKColor[Drawn], front = stackalloc SKColor[Drawn];
-            Span<SKPoint> fore = stackalloc SKPoint[Drawn];
-            Span<bool> hidden = stackalloc bool[Drawn], over = stackalloc bool[Drawn];
-            int from = count * part / 16, to = count * (part + 1) / 16;
-            for (int s = from; s < to; s++)
+            var strand = _strands[part];
+            for (int s = count * part / _strands.Length; s < count * (part + 1) / _strands.Length; s++)
             {
-                int r = s * every;
-                float own = Hash01((r * 7) + 1), own2 = Hash01((r * 13) + 5);
-                // A few strays fly loose of their lock; the rest gather into locks toward the ends.
-                bool stray = own < 0.04f;
-                float gather = stray ? 0.1f : 0.8f;
-                float shade = 0.8f + (0.4f * own2);
-                var root = Vector3.Transform(d.Roots[r], headSkin);
-                float side = SideOfFace(root);
-                int g0 = d.GuideOf[r * 3], g1 = d.GuideOf[(r * 3) + 1], g2 = d.GuideOf[(r * 3) + 2];
-                float w0 = d.GuideWeight[r * 3], w1 = d.GuideWeight[(r * 3) + 1], w2 = d.GuideWeight[(r * 3) + 2];
-                var frizz = d.Frizz[r] * (stray ? 4 : 1);
-                var wave = frizz.LengthSquared() > 1e-10f ? Vector3.Normalize(frizz) : Vector3.UnitX;
-                for (int k = 0; k < Nodes; k++)
+                if (LayStrand(d, strand, s, s * every))
                 {
-                    float t = (float)k / (Nodes - 1);
-                    var a = _guide[(g0 * Nodes) + k] - _guide[g0 * Nodes];
-                    var off = (a * w0) + ((_guide[(g1 * Nodes) + k] - _guide[g1 * Nodes]) * w1) + ((_guide[(g2 * Nodes) + k] - _guide[g2 * Nodes]) * w2);
-                    off = Vector3.Lerp(off, a, gather * MathF.Pow(t, 0.8f));
-                    // A soft wave along it, each strand its own.
-                    node[k] = root + off + (frizz * t * t) + (wave * (0.004f * t * MathF.Sin((k * 0.8f) + (own * 6.28f))));
+                    behind.Strand(s, strand.Screen, strand.Depth, strand.Back, strand.Width, taper: 0.75f);
+                    before.Strand(s, strand.Fore, strand.Depth, strand.Front, strand.Width, taper: 0.75f);
                 }
-                // One smooth curve through those points, as a hair is, not pieces meeting at corners;
-                // over her head, not into it.
-                bool any = false;
-                float layer = 1.04f + (0.03f * own2);
-                for (int j = 0; j < Drawn; j++)
-                {
-                    int k = j / Fine;
-                    float f = (float)(j % Fine) / Fine;
-                    var p = f == 0 ? node[k] : CatmullRom(node[Math.Max(0, k - 1)], node[k], node[k + 1], node[Math.Min(Nodes - 1, k + 2)], f);
-                    if (j > 0)
-                        p = BesideFace(OutOfHead(p, layer), side);
-                    pts[j] = p;
-                    any |= Project(p, out float sx, out float sy, out depths[j], out _);
-                    screen[j] = new SKPoint(sx, sy);
-                    if (depths[j] < Close)
-                        depths[j] = -1;
-                }
-                if (!any || depths[0] <= 0)
+                else
                 {
                     // Out of sight: none of it left from the last picture.
                     behind.Strand(s, ReadOnlySpan<SKPoint>.Empty, ReadOnlySpan<float>.Empty, (SKColor[]?)null, 0);
                     before.Strand(s, ReadOnlySpan<SKPoint>.Empty, ReadOnlySpan<float>.Empty, (SKColor[]?)null, 0);
-                    continue;
                 }
-                // A lock some millimetres across, so wider on the screen the nearer it is; thinning to the tip.
-                float width = Math.Clamp(0.0042f * _focal / depths[0], 0.9f, 8f) * (stray ? 0.45f : 1);
-                for (int k = 0; k < Drawn; k++)
-                {
-                    float skin = SkinAt(screen[k]), deep = depths[k] - Slack(k);
-                    over[k] = skin != float.MaxValue;
-                    hidden[k] = skin < deep;
-                    if (!over[k])
-                    {
-                        // Beside her, but the lock's edge may reach in over her.
-                        var a = screen[Math.Max(0, k - 1)];
-                        var b = screen[Math.Min(Drawn - 1, k + 1)];
-                        float dx = b.X - a.X, dy = b.Y - a.Y, l = MathF.Max(1e-3f, MathF.Sqrt((dx * dx) + (dy * dy)));
-                        var across = new SKPoint(-dy / l * width * 0.6f, dx / l * width * 0.6f);
-                        hidden[k] = SkinAt(screen[k] + across) < deep || SkinAt(screen[k] - across) < deep;
-                    }
-                }
-                // Where a hair lying on her goes in behind her - from her chest in under her arm - its
-                // front part ends right there, not at its next point, on the arm.
-                screen.CopyTo(fore);
-                for (int k = 0; k < Drawn; k++)
-                {
-                    if (!hidden[k])
-                        continue;
-                    bool entering = k > 0 && !hidden[k - 1] && over[k - 1], leaving = k + 1 < Drawn && !hidden[k + 1] && over[k + 1];
-                    if (entering == leaving)
-                        continue;
-                    int near = entering ? k - 1 : k + 1;
-                    float seen = 0, gone = 1;
-                    for (int cut = 0; cut < 4; cut++)
-                    {
-                        float f = (seen + gone) / 2;
-                        var at = new SKPoint(float.Lerp(screen[near].X, screen[k].X, f), float.Lerp(screen[near].Y, screen[k].Y, f));
-                        if (SkinAt(at) < float.Lerp(depths[near], depths[k], f) - Slack(k))
-                            gone = f;
-                        else
-                            seen = f;
-                    }
-                    fore[k] = new SKPoint(float.Lerp(screen[near].X, screen[k].X, seen), float.Lerp(screen[near].Y, screen[k].Y, seen));
-                }
-                for (int k = 0; k < Drawn; k++)
-                {
-                    float t = (float)k / (Drawn - 1);
-                    var p = pts[k];
-                    var tangent = Vector3.Normalize(pts[Math.Min(Drawn - 1, k + 1)] - pts[Math.Max(0, k - 1)]);
-                    var view = Vector3.Normalize(_eye - p);
-                    var normal = Vector3.Normalize(p - headCentre);
-                    var half = Vector3.Normalize(light + view);
-                    // Kajiya-Kay with two shifted highlights: a white one toward the root and a broader,
-                    // dimmer one toward the tip (light gone through the hair and back), as real hair shows -
-                    // black hair little of the second, the hair taking up the light that goes into it.
-                    float tl = Vector3.Dot(tangent, light);
-                    float diffuse = MathF.Sqrt(Math.Max(0, 1 - (tl * tl)));
-                    float h1 = Vector3.Dot(Vector3.Normalize(tangent - (0.08f * normal)), half);
-                    float h2 = Vector3.Dot(Vector3.Normalize(tangent + (0.12f * normal)), half);
-                    float spec = (1.3f * MathF.Pow(Math.Max(0, 1 - (h1 * h1)), 100)) + (0.08f * MathF.Pow(Math.Max(0, 1 - (h2 * h2)), 12));
-                    // Shadowed inside the mass and on the side away from the light; darker at the roots.
-                    float occlusion = (0.35f + (0.65f * Math.Clamp((Vector3.Dot(normal, light) * 0.5f) + 0.5f, 0, 1))) * (0.45f + (0.55f * Math.Min(1, t * 4)));
-                    // The halo behind her shines through the thin hair against it, most at the ends:
-                    // black hair little, and only at its outline.
-                    float through = 0;
-                    if (halo.Z > 0)
-                    {
-                        float hx = (screen[k].X - halo.X) / haloR, hy = (screen[k].Y - halo.Y) / haloR;
-                        float edge = 1 - Math.Abs(Vector3.Dot(normal, view));
-                        edge *= edge;
-                        through = MathF.Exp(-((hx * hx) + (hy * hy)) * 2.4f) * edge * edge * (0.15f + (0.85f * t * t)) * (1 - (0.5f * Math.Abs(Vector3.Dot(tangent, view))));
-                    }
-                    var tone = (hairColour * (shade * (0.4f + (0.6f * diffuse)) * occlusion)) + (glintColour * (spec * occlusion)) + new Vector3(0.35f * through);
-                    // Thick at the roots, where all of it grows - her scalp shows only through the
-                    // first centimetre or so - and thinning to the ends.
-                    float fade = Math.Min(1, 0.55f + (t * 25)) * (1 - (0.5f * t * t * t * t));
-                    float alpha = Math.Min(1, baseAlpha * fade * (1 + (0.4f * spec) + (0.3f * through)));
-                    // Behind her where she hides it, and next to such a point: so the hair fades from
-                    // one part to the other outside her, not over her. Lying on her it stays in front
-                    // up to where she hides it.
-                    bool far = hidden[k] || hidden[Math.Max(0, k - 1)] || hidden[Math.Min(Drawn - 1, k + 1)];
-                    var colour = Rgb(tone.X, tone.Y, tone.Z, alpha);
-                    back[k] = far ? colour : SKColors.Transparent;
-                    front[k] = hidden[k] || (far && !over[k]) ? SKColors.Transparent : colour;
-                }
-                behind.Strand(s, screen, depths, back, width, taper: 0.75f);
-                before.Strand(s, fore, depths, front, width, taper: 0.75f);
             }
         });
     }
 
-    /// <summary>How much nearer than a hair's point <paramref name="k"/> her skin must be to hide it, in
+    /// <summary>So many numbers for a hair that any computer's vectors go evenly into them.</summary>
+    private const int Whole = 32;
+
+    private readonly HairStrand[] _strands = [.. Enumerable.Range(0, 16).Select(_ => new HairStrand())];
+
+    /// <summary>One hair as it is laid: its points side by side, to be worked out many at a time. Those with a point
+    /// more at each end, the same as the end one, begin at 1.</summary>
+    private sealed class HairStrand
+    {
+        public readonly Vector3[] Node = new Vector3[Nodes];
+        public readonly float[] X = new float[Whole + 2], Y = new float[Whole + 2], Z = new float[Whole + 2];
+        public readonly float[] ScreenX = new float[Whole + 2], ScreenY = new float[Whole + 2], Depth = new float[Whole];
+        public readonly float[] Skin = new float[Whole], AcrossX = new float[Whole], AcrossY = new float[Whole];
+        public readonly int[] Place = new int[Whole], One = new int[Whole], Other = new int[Whole], Beside = new int[Whole];
+        public readonly bool[] Over = new bool[Whole], Hidden = new bool[Whole], Covered = new bool[Whole], Shown = new bool[Whole];
+        public readonly float[] Grey = new float[Whole], Blue = new float[Whole], Alpha = new float[Whole];
+        public readonly SKPoint[] Screen = new SKPoint[Drawn], Fore = new SKPoint[Drawn];
+        public readonly SKColor[] Back = new SKColor[Drawn], Front = new SKColor[Drawn];
+        public float Width;
+    }
+
+    /// <summary>One hair, grown from root <paramref name="r"/>, worked out: false if none of it is in sight.</summary>
+    private bool LayStrand(Dancer d, HairStrand hair, int s, int r)
+    {
+        float own = Hash01((r * 7) + 1), own2 = Hash01((r * 13) + 5);
+        // A few strays fly loose of their lock; the rest gather into locks toward the ends.
+        bool stray = own < 0.04f;
+        float gather = stray ? 0.1f : 0.8f;
+        var root = Vector3.Transform(d.Roots[r], _skin[Head]);
+        var (waveSin, waveCos) = MathF.SinCos(own * 6.28f);
+        int g0 = d.GuideOf[r * 3] * Nodes, g1 = d.GuideOf[(r * 3) + 1] * Nodes, g2 = d.GuideOf[(r * 3) + 2] * Nodes;
+        float w0 = d.GuideWeight[r * 3], w1 = d.GuideWeight[(r * 3) + 1], w2 = d.GuideWeight[(r * 3) + 2];
+        var frizz = d.Frizz[r] * (stray ? 4 : 1);
+        var wave = frizz.LengthSquared() > 1e-10f ? Vector3.Normalize(frizz) : Vector3.UnitX;
+        var node = hair.Node;
+        for (int k = 0; k < Nodes; k++)
+        {
+            float t = (float)k / (Nodes - 1);
+            var a = _guide[g0 + k] - _guide[g0];
+            var off = (a * w0) + ((_guide[g1 + k] - _guide[g1]) * w1) + ((_guide[g2 + k] - _guide[g2]) * w2);
+            off = Vector3.Lerp(off, a, gather * Gathered[k]);
+            // A soft wave along it, each strand its own.
+            node[k] = root + off + (frizz * t * t) + (wave * (0.004f * t * ((Waves[k].Sin * waveCos) + (Waves[k].Cos * waveSin))));
+        }
+        // One smooth curve through those points, as a hair is, not pieces meeting at corners: a point more
+        // halfway along each piece.
+        var (x, y, z) = (hair.X, hair.Y, hair.Z);
+        for (int k = 0; k < Nodes; k++)
+        {
+            (x[1 + (2 * k)], y[1 + (2 * k)], z[1 + (2 * k)]) = (node[k].X, node[k].Y, node[k].Z);
+            if (k == Nodes - 1)
+                break;
+            var half = ((9 * (node[k] + node[k + 1])) - node[Math.Max(0, k - 1)] - node[Math.Min(Nodes - 1, k + 2)]) / 16;
+            (x[2 + (2 * k)], y[2 + (2 * k)], z[2 + (2 * k)]) = (half.X, half.Y, half.Z);
+        }
+        OverHead(hair, 1.04f + (0.03f * own2), SideOfFace(root));
+        (x[0], y[0], z[0]) = (x[1], y[1], z[1]);
+        (x[Drawn + 1], y[Drawn + 1], z[Drawn + 1]) = (x[Drawn], y[Drawn], z[Drawn]);
+        var (screenX, screenY, depth) = (hair.ScreenX, hair.ScreenY, hair.Depth);
+        (screenX[0], screenY[0]) = (screenX[1], screenY[1]);
+        (screenX[Drawn + 1], screenY[Drawn + 1]) = (screenX[Drawn], screenY[Drawn]);
+        if (depth[0] <= 0)
+            return false;
+        // A lock some millimetres across, so wider on the screen the nearer it is; thinning to the tip.
+        hair.Width = Math.Clamp(0.0042f * _focal / depth[0], 0.9f, 8f) * (stray ? 0.45f : 1);
+        if (!Hidden(hair))
+            return false;
+
+        var screen = hair.Screen;
+        for (int k = 0; k < Drawn; k++)
+            screen[k] = new SKPoint(screenX[k + 1], screenY[k + 1]);
+        // Where a hair lying on her goes in behind her - from her chest in under her arm - its
+        // front part ends right there, not at its next point, on the arm.
+        var (fore, hidden, over, shown) = (hair.Fore, hair.Hidden, hair.Over, hair.Shown);
+        screen.CopyTo(fore, 0);
+        for (int k = 0; k < Drawn; k++)
+        {
+            if (!hidden[k])
+                continue;
+            bool entering = k > 0 && !hidden[k - 1] && over[k - 1], leaving = k + 1 < Drawn && !hidden[k + 1] && over[k + 1];
+            if (entering == leaving)
+                continue;
+            int near = entering ? k - 1 : k + 1;
+            float seen = 0, gone = 1;
+            for (int cut = 0; cut < 4; cut++)
+            {
+                float f = (seen + gone) / 2;
+                var at = new SKPoint(float.Lerp(screen[near].X, screen[k].X, f), float.Lerp(screen[near].Y, screen[k].Y, f));
+                if (SkinAt(at) < float.Lerp(depth[near], depth[k], f) - Slack[k])
+                    gone = f;
+                else
+                    seen = f;
+            }
+            fore[k] = new SKPoint(float.Lerp(screen[near].X, screen[k].X, seen), float.Lerp(screen[near].Y, screen[k].Y, seen));
+        }
+
+        LightHair(hair, 0.8f + (0.4f * own2));
+        for (int k = 0; k < Drawn; k++)
+        {
+            if (!shown[k] && (k == 0 || !shown[k - 1]))
+            {
+                hair.Back[k] = hair.Front[k] = SKColors.Transparent;
+                continue;
+            }
+            // Behind her where she hides it, and next to such a point: so the hair fades from
+            // one part to the other outside her, not over her. Lying on her it stays in front
+            // up to where she hides it.
+            bool far = hidden[k] || hidden[Math.Max(0, k - 1)] || hidden[Math.Min(Drawn - 1, k + 1)];
+            var colour = Rgb(hair.Grey[k], hair.Grey[k], hair.Blue[k], hair.Alpha[k]);
+            hair.Back[k] = far ? colour : SKColors.Transparent;
+            hair.Front[k] = hidden[k] || (far && !over[k]) ? SKColors.Transparent : colour;
+        }
+        return true;
+    }
+
+    /// <summary>A hair laid over her head, not into it, and beside her face; and where its points are on the screen.
+    /// Its root stays where it is.</summary>
+    /// <param name="layer">How far out from her head it lies, as a share of the head's size.</param>
+    /// <param name="side">The side of her face it grows on, -1 or 1.</param>
+    private void OverHead(HairStrand hair, float layer, float side)
+    {
+        var (zero, one) = (Vector<float>.Zero, Vector<float>.One);
+        var (centre, back, radii, _) = _colliders[0];
+        var turned = Quaternion.Conjugate(back);
+        radii *= layer;
+        var headX = Directions.All(Vector3.Transform(Vector3.UnitX, turned) / radii.X);
+        var headY = Directions.All(Vector3.Transform(Vector3.UnitY, turned) / radii.Y);
+        var headZ = Directions.All(Vector3.Transform(Vector3.UnitZ, turned) / radii.Z);
+        var middle = Directions.All(centre);
+        var (faceX, faceY, faceZ) = (Directions.All(_faceX), Directions.All(_faceY), Directions.All(_faceZ));
+        var face = Directions.All(_faceFrom);
+        var (eye, forward, right, up) = (Directions.All(_eye), Directions.All(_forward), Directions.All(_right), Directions.All(_up));
+        for (int k = 0; k < Drawn; k += Vector<float>.Count)
+        {
+            var p = Directions.From(hair.X, hair.Y, hair.Z, k + 1);
+            var moves = new Vector<float>(NotRoot, k);
+            // Out of her head, straight away from its middle.
+            var from = p - middle;
+            var (lx, ly, lz) = (from.Dot(headX), from.Dot(headY), from.Dot(headZ));
+            var deep = Vector.SquareRoot((lx * lx) + (ly * ly) + (lz * lz));
+            var within = Vector.BitwiseAnd(Vector.LessThan(deep, one), Vector.GreaterThan(deep, new Vector<float>(1e-5f)));
+            p += from * (Vector.ConditionalSelect(within, (one / Vector.Max(deep, new Vector<float>(1e-5f))) - one, zero) * moves);
+            // Beside her face: see BesideFace.
+            from = p - face;
+            var (qx, qy, qz) = (from.Dot(faceX), from.Dot(faceY), from.Dot(faceZ));
+            var edge = new Vector<float>(0.072f) + (Between(-qz / new Vector<float>(0.15f)) * 0.02f);
+            var before = Vector.BitwiseAnd(
+                Vector.BitwiseAnd(Vector.LessThanOrEqual(qy, new Vector<float>(0.01f)), Vector.LessThan(Vector.Abs(qx), edge)),
+                Vector.BitwiseAnd(Vector.GreaterThanOrEqual(qz, new Vector<float>(-0.2f)), Vector.LessThanOrEqual(qz, new Vector<float>(0.07f))));
+            var share = Between((new Vector<float>(0.01f) - qy) / new Vector<float>(0.03f)) * Between((new Vector<float>(0.07f) - qz) / new Vector<float>(0.03f));
+            share = Vector.ConditionalSelect(before, share, zero) * moves;
+            p += faceX * (((edge * side) - qx) * share);
+            p += faceY * (Vector.Max(zero, new Vector<float>(-0.03f) - qy) * share);
+            p.To(hair.X, hair.Y, hair.Z, k + 1);
+            // On the screen: see Project.
+            from = p - eye;
+            var away = from.Dot(forward);
+            var ahead = Vector.GreaterThanOrEqual(away, new Vector<float>(Close));
+            var scale = Vector.ConditionalSelect(ahead, new Vector<float>(_focal) / Vector.Max(away, new Vector<float>(Close)), zero);
+            (new Vector<float>(_cx) + (from.Dot(right) * scale)).CopyTo(hair.ScreenX, k + 1);
+            (new Vector<float>(_cy) - (from.Dot(up) * scale)).CopyTo(hair.ScreenY, k + 1);
+            Vector.ConditionalSelect(ahead, away, -one).CopyTo(hair.Depth, k);
+        }
+
+        static Vector<float> Between(Vector<float> share) => Vector.Min(Vector<float>.One, Vector.Max(Vector<float>.Zero, share));
+    }
+
+    private static readonly float[] NotRoot = [.. Enumerable.Range(0, Whole).Select(k => k == 0 ? 0f : 1f)];
+
+    /// <summary>Which of a hair's points she hides, and which pieces of it can be seen: not those beside the
+    /// picture, nor those all behind her. False if none can.</summary>
+    private bool Hidden(HairStrand hair)
+    {
+        var (x, y, depth, skin) = (hair.ScreenX, hair.ScreenY, hair.Depth, hair.Skin);
+        float width = hair.Width;
+        var map = _skinDepth;
+        for (int k = 0; k < Drawn; k += Vector<float>.Count)
+            PlacesOf(new Vector<float>(x, k + 1), new Vector<float>(y, k + 1)).CopyTo(hair.Place, k);
+        for (int k = 0; k < Drawn; k++)
+            skin[k] = map[hair.Place[k]];
+        var (left, right, bottom) = (new Vector<float>(-width), new Vector<float>(_width + width), new Vector<float>(_height + width));
+        for (int k = 0; k < Drawn; k += Vector<float>.Count)
+        {
+            // Beside her, but the lock's edge may reach in over her; behind her, all its width may be.
+            var wide = Vector.ConditionalSelect(Vector.Equals(new Vector<float>(skin, k), new Vector<float>(float.MaxValue)), new Vector<float>(0.6f * width), new Vector<float>(width));
+            var (hereX, hereY, nextX, nextY) = (new Vector<float>(x, k + 1), new Vector<float>(y, k + 1), new Vector<float>(x, k + 2), new Vector<float>(y, k + 2));
+            var (dx, dy) = (nextX - new Vector<float>(x, k), nextY - new Vector<float>(y, k));
+            wide /= Vector.Max(new Vector<float>(1e-3f), Vector.SquareRoot((dx * dx) + (dy * dy)));
+            PlacesOf(hereX - (dy * wide), hereY + (dx * wide)).CopyTo(hair.One, k);
+            PlacesOf(hereX + (dy * wide), hereY - (dx * wide)).CopyTo(hair.Other, k);
+            Vector.BitwiseOr(
+                Vector.BitwiseOr(Vector.LessThan(Vector.Max(hereX, nextX), left), Vector.GreaterThan(Vector.Min(hereX, nextX), right)),
+                Vector.BitwiseOr(Vector.LessThan(Vector.Max(hereY, nextY), left), Vector.GreaterThan(Vector.Min(hereY, nextY), bottom))).CopyTo(hair.Beside, k);
+        }
+        var (over, hidden, covered, shown) = (hair.Over, hair.Hidden, hair.Covered, hair.Shown);
+        for (int k = 0; k < Drawn; k++)
+        {
+            float deep = depth[k] - Slack[k];
+            over[k] = skin[k] != float.MaxValue;
+            hidden[k] = skin[k] < deep;
+            covered[k] = false;
+            if (over[k] && !hidden[k])
+                continue;
+            bool one = map[hair.One[k]] < deep, other = map[hair.Other[k]] < deep;
+            if (over[k])
+                covered[k] = one && other;
+            else
+                hidden[k] = one || other;
+        }
+        bool some = false;
+        for (int k = 0; k < Drawn - 1; k++)
+        {
+            shown[k] = hair.Beside[k] == 0
+                       && !(covered[k] && covered[k + 1] && SkinAt(new SKPoint((x[k + 1] + x[k + 2]) / 2, (y[k + 1] + y[k + 2]) / 2)) < Math.Min(depth[k], depth[k + 1]) - Slack[k]);
+            some |= shown[k];
+        }
+        shown[Drawn - 1] = false;
+        return some;
+    }
+
+    /// <summary>Where in the map of her skin places on the screen are; its last place, where nothing of her is, for
+    /// those beside the picture.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private Vector<int> PlacesOf(Vector<float> x, Vector<float> y)
+    {
+        x *= _mapScale;
+        y *= _mapScale;
+        var on = Vector.BitwiseAnd(
+            Vector.BitwiseAnd(Vector.GreaterThanOrEqual(x, Vector<float>.Zero), Vector.LessThan(x, new Vector<float>(_mapWidth))),
+            Vector.BitwiseAnd(Vector.GreaterThanOrEqual(y, Vector<float>.Zero), Vector.LessThan(y, new Vector<float>(_mapHeight))));
+        return Vector.ConditionalSelect(on, (Vector.ConvertToInt32(y) * _mapWidth) + Vector.ConvertToInt32(x), new Vector<int>(_mapWidth * _mapHeight));
+    }
+
+    /// <summary>A hair's light and how solid it is at each of its points.</summary>
+    private void LightHair(HairStrand hair, float shade)
+    {
+        var (zero, one) = (Vector<float>.Zero, Vector<float>.One);
+        // Black, a shade lighter on black than on grey so it still shows; a white sheen, and the halo
+        // shining through.
+        float dark = shade * (0.8f + (0.5f * (1 - _paper)));
+        var (eye, lit, head) = (Directions.All(_eye), Directions.All(_keyLight), Directions.All(_colliders[0].Centre));
+        float perHalo = 1 / Math.Max(1, _halo.Z);
+        for (int k = 0; k < Drawn; k += Vector<float>.Count)
+        {
+            var p = Directions.From(hair.X, hair.Y, hair.Z, k + 1);
+            var tangent = (Directions.From(hair.X, hair.Y, hair.Z, k + 2) - Directions.From(hair.X, hair.Y, hair.Z, k)).One();
+            var view = (eye - p).One();
+            var normal = (p - head).One();
+            var half = (lit + view).One();
+            // Kajiya-Kay with two shifted highlights: a white one toward the root and a broader,
+            // dimmer one toward the tip (light gone through the hair and back), as real hair shows -
+            // black hair little of the second, the hair taking up the light that goes into it.
+            var along = tangent.Dot(lit);
+            var diffuse = Vector.SquareRoot(Vector.Max(zero, one - (along * along)));
+            var first = (tangent - (normal * new Vector<float>(0.08f))).One().Dot(half);
+            var second = (tangent + (normal * new Vector<float>(0.12f))).One().Dot(half);
+            var spec = (Power100(Vector.Max(zero, one - (first * first))) * 1.3f) + (Power12(Vector.Max(zero, one - (second * second))) * 0.08f);
+            // Shadowed inside the mass and on the side away from the light; darker at the roots.
+            var toLight = Vector.Min(one, Vector.Max(zero, (normal.Dot(lit) * 0.5f) + new Vector<float>(0.5f)));
+            var occlusion = (new Vector<float>(0.35f) + (toLight * 0.65f)) * new Vector<float>(RootShadow, k);
+            // The halo behind her shines through the thin hair against it, most at the ends:
+            // black hair little, and only at its outline.
+            var through = zero;
+            if (_halo.Z > 0)
+            {
+                var ax = (new Vector<float>(hair.ScreenX, k + 1) - new Vector<float>(_halo.X)) * perHalo;
+                var ay = (new Vector<float>(hair.ScreenY, k + 1) - new Vector<float>(_halo.Y)) * perHalo;
+                var edge = one - Vector.Abs(normal.Dot(view));
+                edge *= edge;
+                through = Falling(((ax * ax) + (ay * ay)) * 2.4f) * edge * edge * new Vector<float>(Thinning, k) * (one - (Vector.Abs(tangent.Dot(view)) * 0.5f));
+            }
+            var tone = (new Vector<float>(0.4f) + (diffuse * 0.6f)) * occlusion * dark;
+            var white = (spec * occlusion) + (through * 0.35f);
+            ((tone * 0.055f) + white).CopyTo(hair.Grey, k);
+            ((tone * 0.06f) + white).CopyTo(hair.Blue, k);
+            Vector.Min(one, new Vector<float>(Thickness, k) * (one + (spec * 0.4f) + (through * 0.3f)) * 0.9f).CopyTo(hair.Alpha, k);
+        }
+    }
+
+    /// <summary>Along a hair: darker at the roots; thinner to the ends, where light comes through; and how thick it is -
+    /// thick at the roots, where all of it grows, so that her scalp shows only through the first centimetre
+    /// or so, and thinning to the ends.</summary>
+    private static readonly float[] RootShadow = Along(t => 0.45f + (0.55f * Math.Min(1, t * 4))),
+        Thinning = Along(t => 0.15f + (0.85f * t * t)),
+        Thickness = Along(t => Math.Min(1, 0.55f + (t * 25)) * (1 - (0.5f * t * t * t * t)));
+
+    private static float[] Along(Func<float, float> value) => [.. Enumerable.Range(0, Whole).Select(k => value(Math.Min(1, (float)k / (Drawn - 1))))];
+
+    /// <summary>As many directions, or places, as the computer works out at once.</summary>
+    private readonly struct Directions(Vector<float> x, Vector<float> y, Vector<float> z)
+    {
+        private readonly Vector<float> _x = x, _y = y, _z = z;
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Directions All(Vector3 v) => new(new Vector<float>(v.X), new Vector<float>(v.Y), new Vector<float>(v.Z));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Directions From(float[] x, float[] y, float[] z, int at) => new(new Vector<float>(x, at), new Vector<float>(y, at), new Vector<float>(z, at));
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void To(float[] x, float[] y, float[] z, int at)
+        {
+            _x.CopyTo(x, at);
+            _y.CopyTo(y, at);
+            _z.CopyTo(z, at);
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Directions operator +(Directions a, Directions b) => new(a._x + b._x, a._y + b._y, a._z + b._z);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Directions operator -(Directions a, Directions b) => new(a._x - b._x, a._y - b._y, a._z - b._z);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static Directions operator *(Directions a, Vector<float> by) => new(a._x * by, a._y * by, a._z * by);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Vector<float> Dot(Directions b) => (_x * b._x) + (_y * b._y) + (_z * b._z);
+
+        /// <summary>Each made one long.</summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public Directions One()
+        {
+            var per = Vector<float>.One / Vector.SquareRoot(Vector.Max(new Vector<float>(1e-20f), Dot(this)));
+            return new Directions(_x * per, _y * per, _z * per);
+        }
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector<float> Power12(Vector<float> x)
+    {
+        var x2 = x * x;
+        var x4 = x2 * x2;
+        return x4 * x4 * x4;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector<float> Power100(Vector<float> x)
+    {
+        var x2 = x * x;
+        var x4 = x2 * x2;
+        var x8 = x4 * x4;
+        var x16 = x8 * x8;
+        var x32 = x16 * x16;
+        return x32 * x32 * x32 * x4;
+    }
+
+    /// <summary>e to the power of minus <paramref name="x"/>, near enough for light.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Vector<float> Falling(Vector<float> x)
+    {
+        var y = Vector.Max(Vector<float>.Zero, Vector<float>.One - (x * (1 / 256f)));
+        for (int k = 0; k < 8; k++)
+            y *= y;
+        return y;
+    }
+
+    /// <summary>How much a hair is drawn to its lock at each point, and the wave along it.</summary>
+    private static readonly float[] Gathered = [.. Enumerable.Range(0, Nodes).Select(k => MathF.Pow((float)k / (Nodes - 1), 0.8f))];
+    private static readonly (float Sin, float Cos)[] Waves = [.. Enumerable.Range(0, Nodes).Select(k => MathF.SinCos(k * 0.8f))];
+
+    /// <summary>How much nearer than each of a hair's points her skin must be to hide it, in
     /// metres: hair lying on her sinks in a little, most at its roots.</summary>
-    private static float Slack(int k) => 0.012f + (0.015f * Math.Max(0, 1 - (6f * k / (Drawn - 1))));
+    private static readonly float[] Slack = [.. Enumerable.Range(0, Drawn).Select(k => 0.012f + (0.015f * Math.Max(0, 1 - (6f * k / (Drawn - 1)))))];
 
     /// <summary>Hair kept beside her face and off it: a point in front of her face, below her brow,
     /// moved out to the side - the side its hair grows on (side -1 her right, 1 her left), else the
     /// side the point is on. A hair kept to its own side does not jump across her face.</summary>
     private Vector3 BesideFace(Vector3 p, float side = 0)
     {
-        var q = Vector3.Transform(p - _faceFrom, _faceBack);
+        var from = p - _faceFrom;
+        var q = new Vector3(0, Vector3.Dot(from, _faceY), Vector3.Dot(from, _faceZ));
         if (q.Y > 0.01f || q.Z < -0.2f || q.Z > 0.07f)
             return p;
+        q.X = Vector3.Dot(from, _faceX);
         // Wider down at her jaw and neck than at her temples.
         float edge = 0.072f + (0.02f * Math.Clamp(-q.Z / 0.15f, 0, 1));
         float fromFront = Math.Clamp((0.01f - q.Y) / 0.03f, 0, 1) * Math.Clamp((0.07f - q.Z) / 0.03f, 0, 1);
@@ -1898,28 +2185,19 @@ internal sealed partial class FaceView : ShaderMeterView
         // And back, behind the line of her eyes.
         if (q.Y < -0.03f)
             q.Y += (-0.03f - q.Y) * fromFront;
-        return _faceFrom + Vector3.Transform(q, Quaternion.Conjugate(_faceBack));
+        return _faceFrom + (_faceX * q.X) + (_faceY * q.Y) + (_faceZ * q.Z);
     }
 
     private Vector3 _faceFrom;
-    private Quaternion _faceBack = Quaternion.Identity;
+    private Vector3 _faceX = Vector3.UnitX, _faceY = Vector3.UnitY, _faceZ = Vector3.UnitZ;
 
     /// <summary>The side of her face a point is on: -1 her right, 1 her left.</summary>
-    private float SideOfFace(Vector3 p) => Vector3.Transform(p - _faceFrom, _faceBack).X >= 0 ? 1 : -1;
+    private float SideOfFace(Vector3 p) => Vector3.Dot(p - _faceFrom, _faceX) >= 0 ? 1 : -1;
 
     private static Vector3 CatmullRom(Vector3 a, Vector3 b, Vector3 c, Vector3 d, float f)
     {
         float f2 = f * f, f3 = f2 * f;
         return 0.5f * ((2 * b) + ((c - a) * f) + (((2 * a) - (5 * b) + (4 * c) - d) * f2) + (((3 * b) - a - (3 * c) + d) * f3));
-    }
-
-    private Vector3 OutOfHead(Vector3 p, float layer = 1)
-    {
-        var (centre, back, radii) = _colliders[0];
-        radii *= layer;
-        var local = Vector3.Transform(p - centre, back) / radii;
-        float l = local.Length();
-        return l < 1 && l > 1e-5f ? centre + Vector3.Transform(local / l * radii, Quaternion.Conjugate(back)) : p;
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -2229,14 +2507,21 @@ internal sealed partial class FaceView : ShaderMeterView
         }
     }
 
-    /// <summary>Fine lines - hairs, threads - drawn as strips a pixel or so wide, soft at their sides,
-    /// in batches of as many as 16-bit indices reach.</summary>
+    /// <summary>Fine lines - hairs, threads - drawn as strips a pixel or so wide, soft at their sides. Only the
+    /// pieces of them that are seen are given to Skia, which works through every point it is given.</summary>
     private sealed class Strips
     {
-        private readonly int _nodes, _perBatch;
-        private readonly ushort[] _indices;
+        private readonly int _nodes;
+        private int _strands;
+
+        // The strips' two sides at each node, and the colour there.
+        private SKPoint[] _sides = [];
+        private SKColor[] _colours = [];
+
+        // What is drawn: strips after one another, each begun and ended with a point given twice, so that
+        // nothing shows between them.
+        private const int Batch = 8192;
         private readonly List<(SKPoint[] P, SKPoint[] T, SKColor[] C)> _batches = [];
-        private int _strands = -1;
         private readonly bool _fibres;
         private static readonly Lazy<SKImage> Profile = new(MakeProfile);
         private static readonly Lazy<SKImage> Fibres = new(MakeFibres);
@@ -2248,23 +2533,19 @@ internal sealed partial class FaceView : ShaderMeterView
         {
             _nodes = nodes;
             _fibres = fibres;
-            _perBatch = 65000 / (2 * nodes);
-            _indices = new ushort[_perBatch * (nodes - 1) * 6];
-            int i = 0;
-            for (int s = 0; s < _perBatch; s++)
+            _places = new SKPoint[(fibres ? FibreKinds : 1) * nodes * 2];
+            for (int v = 0; v < _places.Length; v++)
             {
-                for (int k = 0; k < nodes - 1; k++)
-                {
-                    int v = (s * nodes * 2) + (k * 2);
-                    _indices[i++] = (ushort)v;
-                    _indices[i++] = (ushort)(v + 1);
-                    _indices[i++] = (ushort)(v + 3);
-                    _indices[i++] = (ushort)v;
-                    _indices[i++] = (ushort)(v + 3);
-                    _indices[i++] = (ushort)(v + 2);
-                }
+                float along = (float)(v / 2 % nodes) / (nodes - 1);
+                int kind = v / (nodes * 2);
+                _places[v] = fibres
+                    ? new SKPoint(0.5f + (along * (FibreLength - 1)), (kind * FibreWidth) + ((v & 1) == 0 ? 0.5f : FibreWidth - 0.5f))
+                    : new SKPoint(0.5f + (3f * along), (v & 1) == 0 ? 0 : 32);
             }
         }
+
+        /// <summary>Where in the picture of a line, or of each kind of lock, its nodes' two sides are.</summary>
+        private readonly SKPoint[] _places;
 
         private static SKImage MakeProfile()
         {
@@ -2323,40 +2604,13 @@ internal sealed partial class FaceView : ShaderMeterView
 
         public void Begin(int strands)
         {
-            if (strands != _strands)
-            {
-                // Each batch just big enough: the last one only as long as the strands left for it,
-                // as Skia works through every vertex it is given.
-                _batches.Clear();
-                _lastIndices = null;
-                for (int left = strands; left > 0; left -= _perBatch)
-                {
-                    int n = Math.Min(left, _perBatch) * _nodes * 2;
-                    var t = new SKPoint[n];
-                    int first = strands - left;
-                    for (int v = 0; v < n; v++)
-                    {
-                        float along = (float)(v / 2 % _nodes) / (_nodes - 1);
-                        if (_fibres)
-                        {
-                            int kind = (first + (v / (_nodes * 2))) % FibreKinds;
-                            t[v] = new SKPoint(0.5f + (along * (FibreLength - 1)), (kind * FibreWidth) + ((v & 1) == 0 ? 0.5f : FibreWidth - 0.5f));
-                        }
-                        else
-                        {
-                            t[v] = new SKPoint(0.5f + (3f * along), (v & 1) == 0 ? 0 : 32);
-                        }
-                    }
-                    _batches.Add((new SKPoint[n], t, new SKColor[n]));
-                }
-                int rest = strands % _perBatch;
-                if (rest != 0)
-                    _lastIndices = _indices[..(rest * (_nodes - 1) * 6)];
-            }
             _strands = strands;
+            if (_colours.Length < strands * _nodes)
+            {
+                _sides = new SKPoint[strands * _nodes * 2];
+                _colours = new SKColor[strands * _nodes];
+            }
         }
-
-        private ushort[]? _lastIndices;
 
         public void Strand(int s, ReadOnlySpan<SKPoint> screen, ReadOnlySpan<float> depths, Func<int, SKColor> colour, float width)
         {
@@ -2368,20 +2622,16 @@ internal sealed partial class FaceView : ShaderMeterView
 
         public void Strand(int s, ReadOnlySpan<SKPoint> screen, ReadOnlySpan<float> depths, ReadOnlySpan<SKColor> colours, float width, float taper = 0)
         {
-            var (p, _, c) = _batches[s / _perBatch];
-            int o = (s % _perBatch) * _nodes * 2;
+            var c = _colours.AsSpan(s * _nodes, _nodes);
+            c.Clear();
             if (screen.Length == 0)
-            {
-                for (int v = 0; v < _nodes * 2; v++)
-                {
-                    p[o + v] = default;
-                    c[o + v] = default;
-                }
                 return;
-            }
+            var p = _sides.AsSpan(s * _nodes * 2, _nodes * 2);
             float half = width / 2 * 1.6f;
             for (int k = 0; k < _nodes; k++)
             {
+                if (colours[k].Alpha == 0 && (k == 0 || colours[k - 1].Alpha == 0) && (k == _nodes - 1 || colours[k + 1].Alpha == 0))
+                    continue;
                 var a = screen[Math.Max(0, k - 1)];
                 var b = screen[Math.Min(_nodes - 1, k + 1)];
                 float dx = b.X - a.X, dy = b.Y - a.Y, l = MathF.Sqrt((dx * dx) + (dy * dy));
@@ -2389,10 +2639,9 @@ internal sealed partial class FaceView : ShaderMeterView
                 float nx = l > 1e-4f ? -dy / l * across : 0, ny = l > 1e-4f ? dx / l * across : 0;
                 var at = screen[k];
                 bool shown = depths[k] > 0 && depths[Math.Max(0, k - 1)] > 0 && depths[Math.Min(_nodes - 1, k + 1)] > 0;
-                p[o + (2 * k)] = new SKPoint(at.X + nx, at.Y + ny);
-                p[o + (2 * k) + 1] = new SKPoint(at.X - nx, at.Y - ny);
-                var colour = shown ? colours[k] : SKColors.Transparent;
-                c[o + (2 * k)] = c[o + (2 * k) + 1] = colour;
+                p[2 * k] = new SKPoint(at.X + nx, at.Y + ny);
+                p[(2 * k) + 1] = new SKPoint(at.X - nx, at.Y - ny);
+                c[k] = shown ? colours[k] : SKColors.Transparent;
             }
         }
 
@@ -2401,15 +2650,58 @@ internal sealed partial class FaceView : ShaderMeterView
 
         public void Draw(SKCanvas canvas, SKBlendMode blend)
         {
-            int batches = (_strands + _perBatch - 1) / _perBatch;
+            int batches = Gather();
+            if (batches == 0)
+                return;
             using var shader = (_fibres ? Fibres : Profile).Value.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
             using var paint = new SKPaint { Shader = shader, BlendMode = blend, FilterQuality = _fibres ? SKFilterQuality.Medium : SKFilterQuality.Low };
             for (int b = 0; b < batches; b++)
             {
                 var (p, t, c) = _batches[b];
-                using var vertices = SKVertices.CreateCopy(SKVertexMode.Triangles, p, t, c, b == batches - 1 && _lastIndices is not null ? _lastIndices : _indices);
+                using var vertices = SKVertices.CreateCopy(SKVertexMode.TriangleStrip, p, t, c);
                 canvas.DrawVertices(vertices, SKBlendMode.Modulate, paint);
             }
+        }
+
+        /// <summary>The pieces that are seen, one strip after another, into as many batches as it takes.</summary>
+        private int Gather()
+        {
+            int batches = 0, used = Batch;
+            SKPoint[] p = [], t = [];
+            SKColor[] c = [];
+            for (int s = 0; s < _strands; s++)
+            {
+                var colours = _colours.AsSpan(s * _nodes, _nodes);
+                var sides = _sides.AsSpan(s * _nodes * 2, _nodes * 2);
+                var places = _places.AsSpan(_fibres ? s % FibreKinds * _nodes * 2 : 0, _nodes * 2);
+                for (int from = 0, to; from < _nodes - 1; from = to + 1)
+                {
+                    to = from;
+                    while (to < _nodes - 1 && (colours[to].Alpha | colours[to + 1].Alpha) != 0)
+                        to++;
+                    if (to == from)
+                        continue;
+                    int points = (to - from + 1) * 2;
+                    if (used + points + 2 > Batch)
+                    {
+                        // Nothing more in this one: the rest of it points of no size.
+                        p.AsSpan(Math.Min(used, p.Length)).Clear();
+                        if (_batches.Count == batches)
+                            _batches.Add((new SKPoint[Batch], new SKPoint[Batch], new SKColor[Batch]));
+                        (p, t, c) = _batches[batches++];
+                        used = 0;
+                    }
+                    sides.Slice(from * 2, points).CopyTo(p.AsSpan(used + 1));
+                    places.Slice(from * 2, points).CopyTo(t.AsSpan(used + 1));
+                    for (int k = 0; k < points; k++)
+                        c[used + 1 + k] = colours[from + (k / 2)];
+                    p[used] = p[used + 1];
+                    p[used + points + 1] = p[used + points];
+                    used += points + 2;
+                }
+            }
+            p.AsSpan(Math.Min(used, p.Length)).Clear();
+            return batches;
         }
     }
 
