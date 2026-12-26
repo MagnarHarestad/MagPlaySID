@@ -112,7 +112,9 @@ push or a tag, and none builds Windows or Linux.
 - **Tunes that make their own waves** (`Streamed.cs`): a register written over 1000 times a second is no note;
   the notes come from how often the test bit starts the wave again.
 - **The instrument panel** (`ScoreView.DrawPanel`): wave, pulse and filter have places set by the view's height alone, so
-  nothing in it moves with the music. Keep it so.
+  nothing in it moves with the music. Keep it so. Nor may anything in it flash: no mark on the step sounding (Magnar had it taken
+  out after 2.14), an instrument and a page of a program stay half a second, lamps fade, numbers are read five times a
+  second and the filter's curve glides as one piece.
 - **Selected tunes** (`PlaylistStrip.Selection.cs`): Shift or Ctrl and a click marks tunes (`IsMarked`), to be dragged or
   added together. It is apart from the list box's `SelectedItem`, which is the tune playing and moves with it.
 - **Repeat, shuffle and the DJ** (`PlayerWindow.ByIcon`): a click on an icon that is not lit opens its menu, and leaving
@@ -185,7 +187,7 @@ push or a tag, and none builds Windows or Linux.
 
 ## 6. State (2026-12-26)
 
-Released 2.14 (`v2.14`): the piano right again on scaled screens, a layout for low windows; the first built on Magnar's PC. 2.13: seven meters, the scopes, the piano, the SID chip, the start and the opening of tunes made quicker. 2.12: the Christmas meter is lighter and keeps up with slower graphics cards. 2.11: heavy digi tunes open and jump at once, song lengths take in filter sweeps, a clearer instrument panel. 2.10: several tunes selected and carried, the sound first when the computer is busy, glides in the notes, the Dancer's clothes. 2.9: repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
+Released 2.15 (`v2.15`): an instrument panel where nothing flashes. 2.14: the piano right again on scaled screens, a layout for low windows; the first built on Magnar's PC. 2.13: seven meters, the scopes, the piano, the SID chip, the start and the opening of tunes made quicker. 2.12: the Christmas meter is lighter and keeps up with slower graphics cards. 2.11: heavy digi tunes open and jump at once, song lengths take in filter sweeps, a clearer instrument panel. 2.10: several tunes selected and carried, the sound first when the computer is busy, glides in the notes, the Dancer's clothes. 2.9: repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
 fireworks and Christmas sleigh. 2.6: the user's copy of
 HVSC keeps itself up to date (`HvscKeeper.cs`,
 `HvscPlaceWindow.cs`: asked once where it is to be kept, copied there, then updated; playlists follow

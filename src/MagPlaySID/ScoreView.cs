@@ -583,20 +583,30 @@ internal sealed class ScoreView : Control, ICustomHitTest
     /// <summary>
     /// The instrument of the voice chosen: its envelope, and what its wave, its pulse and the filter are set to and
     /// going through. Each part has its own place, and as many rows whatever is in it - so what is
-    /// looked at stays where it is, from one instrument to the next.
+    /// looked at stays where it is, from one instrument to the next. A tune changes these up to fifty times a second
+    /// and more, which is only flashing to look at: what is shown is held long enough to be read.
     /// </summary>
     private void DrawPanel(DrawingContext context, MagPlay.Score.Score score, ScoreTimeline timeline, double left, double height)
     {
-        int call = Math.Max(0, (int)Math.Floor(_call));
+        double at = Math.Max(0, _call);
+        int call = (int)Math.Floor(at);
         // The instruments the rows sounding name: the score before's until its rows have played.
         if (_before is { } before && _beforeTimeline is { } beforeTimeline && call < _seam)
+        {
             (score, timeline, call) = (before, beforeTimeline, Math.Max(0, beforeTimeline.CallAt(timeline.CycleOf(call))));
+            at = call;
+        }
+        double rate = timeline.Calls > 1 ? (timeline.Calls - 1) / Math.Max(1e-9, (timeline.CycleOf(timeline.Calls - 1) - timeline.CycleOf(0)) / Machines.ClockHz(score.Machine)) : 50;
+        // The numbers are read a few times a second.
+        int read = call - call % Math.Max(1, (int)(rate / ReadingsASecond));
         var position = timeline.PositionOf(_selected, call);
         var colour = SidPlayerPalette.VoiceColour(_selected % 3);
         var dim = SidPlayerPalette.Subtitle;
         double top = 5 * _scale, gap = 8 * _scale;
 
-        var instrument = score.InstrumentNumber(position.Instrument);
+        var instrument = score.InstrumentNumber(Held(timeline, call, position.Instrument, rate));
+        if (position.Instrument == _held)
+            _heldPulse = Start(score.PulseTable, position.PulseStep);
         if (instrument is null)
         {
             Text(context, Name(_selected), left, top, colour, bold: true);
@@ -624,32 +634,95 @@ internal sealed class ScoreView : Control, ICustomHitTest
         // In a low view a row less for each program, where the filter's curve would have next to no height.
         if (height - gap - FilterAt() - FilterRows * RowHeight < 2 * RowHeight)
             steps--;
-        // And only the step played, where that makes the room the filter's own rows need: big text in a low window.
+        // And only one row, where that makes the room the filter's own rows need: big text in a low window.
         double Lacking() => FilterAt() + FilterRows * RowHeight - height;
         if (Lacking() > 0 && Lacking() <= 2 * RowHeight)
             steps--;
         double pulse = PulseAt(), filter = FilterAt();
 
-        var (width, control) = timeline.SoundAt(_selected, call);
+        Array.Clear(_lit);
+        for (int back = 0; back <= call && Afterglow(back / rate) is > 0 and var glow; back++)
+            LightUp(timeline.SoundAt(_selected, call - back).Control >> 4, 0, glow);
         Text(context, "WAVE", left, wave, colour, bold: true);
-        Lamp(context, "TRI", 6, left, wave, (control & 0x10) != 0, colour);
-        Lamp(context, "SAW", 10, left, wave, (control & 0x20) != 0, colour);
-        Lamp(context, "PULSE", 14, left, wave, (control & 0x40) != 0, colour);
-        Lamp(context, "NOISE", 20, left, wave, (control & 0x80) != 0, colour);
-        Program(context, score.WaveTable, instrument?.WaveProgram ?? -1, position.WaveStep, left, wave + RowHeight, steps);
+        Lamp(context, "TRI", 6, left, wave, _lit[0], colour);
+        Lamp(context, "SAW", 10, left, wave, _lit[1], colour);
+        Lamp(context, "PULSE", 14, left, wave, _lit[2], colour);
+        Lamp(context, "NOISE", 20, left, wave, _lit[3], colour);
+        Program(context, score.WaveTable, instrument?.WaveProgram ?? -1, timeline, call, rate, left, wave + RowHeight, steps, pulse: false);
 
         // The width as a share of the period, as a pulse is thought of: 800 is half.
         Text(context, "PULSE", left, pulse, colour, bold: true);
-        bool pulsed = (control & 0x40) != 0;
-        var ink = pulsed ? SidPlayerPalette.Title : dim;
-        Text(context, width.ToString("X3"), left + 6 * _charWidth, pulse, ink, bold: pulsed);
+        int width = timeline.SoundAt(_selected, read).Pulse;
+        var ink = Mixed(dim, SidPlayerPalette.Title, _lit[2]);
+        Text(context, width.ToString("X3"), left + 6 * _charWidth, pulse, ink, bold: _lit[2] >= 0.5);
         Text(context, $"{width * 100 / 4096,2}%", left + 10 * _charWidth, pulse, ink);
-        Bar(context, left + 14 * _charWidth, pulse, 15 * _charWidth, width / 4095.0, pulsed ? colour : dim);
-        int program = instrument is { PulseProgram: >= 0 } own ? own.PulseProgram : Start(score.PulseTable, position.PulseStep);
-        Program(context, score.PulseTable, program, position.PulseStep, left, pulse + RowHeight, steps);
+        // The bar glides: the middle of the widths just heard.
+        int heard = Math.Min(call + 1, Math.Max(1, (int)(rate * 0.25)));
+        double widths = 0;
+        for (int back = 0; back < heard; back++)
+            widths += timeline.SoundAt(_selected, call - back).Pulse;
+        Bar(context, left + 14 * _charWidth, pulse, 15 * _charWidth, widths / heard / 4095.0, Mixed(dim, colour, _lit[2]));
+        int program = instrument is { PulseProgram: >= 0 } own ? own.PulseProgram : _heldPulse;
+        Program(context, score.PulseTable, program, timeline, call, rate, left, pulse + RowHeight, steps, pulse: true);
 
-        DrawFilter(context, score, timeline, call, left, filter, height - gap);
+        DrawFilter(context, score, timeline, at, read, rate, left, filter, height - gap);
     }
+
+    // ------------------------------------------------------------------ holding what is shown
+
+    /// <summary>How many times a second the numbers in the panel are read.</summary>
+    private const int ReadingsASecond = 5;
+
+    /// <summary>The seconds an instrument stays in the panel at the least, and a page of a program after the last of
+    /// its steps has sounded.</summary>
+    private const double Stay = 0.5;
+
+    /// <summary>The instrument in the panel, and the call, voice and tune it came there in.</summary>
+    private int _held, _heldSince, _heldVoice = -1;
+    private ScoreTimeline? _heldIn;
+
+    /// <summary>Where the pulse program heard with that instrument starts: one without its own goes on with the one before.</summary>
+    private int _heldPulse = -1;
+
+    /// <summary>The first step shown of the wave program, and of the pulse program.</summary>
+    private int _wavePage = -1, _pulsePage = -1;
+
+    /// <summary>How bright the lamps of a part are, worked out for each part in turn.</summary>
+    private readonly double[] _lit = new double[8];
+
+    /// <summary>The instrument to show: the one sounding, once the one before has been there for a while - in a voice
+    /// with a new instrument on every row, one of them at a time.</summary>
+    private int Held(ScoreTimeline timeline, int call, int sounding, double rate)
+    {
+        bool other = timeline != _heldIn || _selected != _heldVoice || call < _heldSince;
+        if (other || (sounding != _held && call - _heldSince >= Stay * rate))
+            (_held, _heldSince, _heldVoice, _heldIn) = (sounding, call, _selected, timeline);
+        return _held;
+    }
+
+    /// <summary>How bright a lamp is so many seconds after it was last on: as bright for a while, then fading.
+    /// What goes on and off many times a second is steadily lit. In sixteenths, for few colours.</summary>
+    private static double Afterglow(double seconds) => Math.Ceiling(Math.Clamp((0.7 - seconds) / 0.4, 0, 1) * 16) / 16;
+
+    /// <summary>The lamps of the four lowest bits of a value, the first of them lamp <paramref name="from"/>, at least
+    /// as bright as <paramref name="glow"/> where the bit is set.</summary>
+    private void LightUp(int bits, int from, double glow)
+    {
+        for (int bit = 0; bit < 4; bit++)
+        {
+            if ((bits & (1 << bit)) != 0 && _lit[from + bit] < glow)
+                _lit[from + bit] = glow;
+        }
+    }
+
+    /// <summary>A colour <paramref name="share"/> of the way from one to another.</summary>
+    private static Color Mixed(Color from, Color to, double share)
+    {
+        byte Between(byte a, byte b) => (byte)Math.Round(a + (b - a) * share);
+        return Color.FromArgb(Between(from.A, to.A), Between(from.R, to.R), Between(from.G, to.G), Between(from.B, to.B));
+    }
+
+    // ------------------------------------------------------------------ the filter
 
     /// <summary>The most calls from one move of the cutoff to the next in a sweep.</summary>
     private const int SlowestSweep = 16;
@@ -659,97 +732,134 @@ internal sealed class ScoreView : Control, ICustomHitTest
 
     /// <summary>
     /// The filter, from <paramref name="y"/> down to <paramref name="bottom"/>: the types it is set to and the
-    /// voices that go through it, lit; its resonance, 0 to F; its cutoff, 000 to 7FF, and how much that moves a call;
-    /// and the cutoff's curve - what has been heard of it, now, and what is to come - by the square root, as
-    /// most tunes keep to the lower part of its range.
+    /// voices that go through it, lit; its resonance, 0 to F; its cutoff, 000 to 7FF, and how much that moves a call,
+    /// both as they were at the call <paramref name="read"/>; and the cutoff's curve.
     /// </summary>
-    private void DrawFilter(DrawingContext context, MagPlay.Score.Score score, ScoreTimeline timeline, int call, double left, double y, double bottom)
+    private void DrawFilter(DrawingContext context, MagPlay.Score.Score score, ScoreTimeline timeline, double at, int read, double rate,
+                            double left, double y, double bottom)
     {
-        int chip = Math.Min(_selected / 3, score.Chips - 1);
-        var (cutoff, control, mode) = timeline.FilterAt(call, chip);
+        int chip = Math.Min(_selected / 3, score.Chips - 1), call = (int)at;
+        var (cutoff, control, _) = timeline.FilterAt(read, chip);
         var colour = SidPlayerPalette.Digi;
         var dim = SidPlayerPalette.Subtitle;
-        bool used = (control & 0x0F) != 0;
+
+        // The voices are lamps 0 to 3, the types 4 to 7.
+        Array.Clear(_lit);
+        for (int back = 0; back <= call && Afterglow(back / rate) is > 0 and var glow; back++)
+        {
+            var then = timeline.FilterAt(call - back, chip);
+            LightUp(then.Control, 0, glow);
+            LightUp(then.Mode >> 4, 4, glow);
+        }
+        double used = Math.Max(Math.Max(_lit[0], _lit[1]), Math.Max(_lit[2], _lit[3]));
 
         Text(context, score.Chips > 1 ? $"FILTER{chip + 1}" : "FILTER", left, y, colour, bold: true);
-        Lamp(context, "LOW", 10, left, y, (mode & 0x10) != 0, colour);
-        Lamp(context, "BAND", 14, left, y, (mode & 0x20) != 0, colour);
-        Lamp(context, "HIGH", 19, left, y, (mode & 0x40) != 0, colour);
+        Lamp(context, "LOW", 10, left, y, _lit[4], colour);
+        Lamp(context, "BAND", 14, left, y, _lit[5], colour);
+        Lamp(context, "HIGH", 19, left, y, _lit[6], colour);
         // Voice 3 taken out of the sound, but for what of it goes through the filter.
-        if ((mode & 0x80) != 0)
-            Lamp(context, "3 OFF", 24, left, y, true, dim);
+        if (_lit[7] > 0)
+            Lamp(context, "3 OFF", 24, left, y, _lit[7], dim);
         y += RowHeight;
 
         Text(context, "voices", left, y, dim);
         for (int voice = 0; voice < 3; voice++)
-            Lamp(context, $"{voice + 1}", 10 + 3 * voice, left, y, (control & (1 << voice)) != 0, SidPlayerPalette.VoiceColour(voice));
-        Lamp(context, "EXT", 19, left, y, (control & 0x08) != 0, dim);
+            Lamp(context, $"{voice + 1}", 10 + 3 * voice, left, y, _lit[voice], SidPlayerPalette.VoiceColour(voice));
+        Lamp(context, "EXT", 19, left, y, _lit[3], dim);
         y += RowHeight;
 
         int resonance = control >> 4;
+        var ink = Mixed(dim, SidPlayerPalette.Title, used);
         Text(context, "resonance", left, y, dim);
-        Text(context, resonance.ToString("X"), left + 10 * _charWidth, y, used ? SidPlayerPalette.Title : dim, bold: used);
-        Bar(context, left + 14 * _charWidth, y, 15 * _charWidth, resonance / 15.0, used ? colour : dim);
+        Text(context, resonance.ToString("X"), left + 10 * _charWidth, y, ink, bold: used >= 0.5);
+        Bar(context, left + 14 * _charWidth, y, 15 * _charWidth, resonance / 15.0, Mixed(dim, colour, used));
         y += RowHeight;
 
         // How it last moved, and how many calls after it had moved before: a slow sweep moves every few.
         int Moved(int from)
         {
-            int at = from;
-            while (at > 0 && from - at < SlowestSweep && timeline.FilterAt(at, chip).Cutoff == timeline.FilterAt(at - 1, chip).Cutoff)
-                at--;
-            return at > 0 && from - at < SlowestSweep ? at : -1;
+            int moves = from;
+            while (moves > 0 && from - moves < SlowestSweep && timeline.FilterAt(moves, chip).Cutoff == timeline.FilterAt(moves - 1, chip).Cutoff)
+                moves--;
+            return moves > 0 && from - moves < SlowestSweep ? moves : -1;
         }
-        int movedAt = Moved(call), movedBefore = movedAt > 0 ? Moved(movedAt - 1) : -1;
+        int movedAt = Moved(read), movedBefore = movedAt > 0 ? Moved(movedAt - 1) : -1;
         int moved = movedAt < 0 ? 0 : timeline.FilterAt(movedAt, chip).Cutoff - timeline.FilterAt(movedAt - 1, chip).Cutoff;
         int every = movedBefore < 0 ? 1 : movedAt - movedBefore;
         // One call's leap, once that call is over, is no sweep.
-        if (movedAt < call && call - movedAt >= every)
+        if (movedAt < read && read - movedAt >= every)
             moved = 0;
         Text(context, "cutoff", left, y, dim);
-        Text(context, cutoff.ToString("X3"), left + 10 * _charWidth, y, used ? SidPlayerPalette.Title : dim, bold: used);
-        Text(context, moved == 0 ? "steady" : every == 1 ? $"{Add(moved)} a call" : $"{Add(moved)} in {every} calls", left + 14 * _charWidth, y, used && moved != 0 ? SidPlayerPalette.Control : dim);
+        Text(context, cutoff.ToString("X3"), left + 10 * _charWidth, y, ink, bold: used >= 0.5);
+        Text(context, moved == 0 ? "steady" : every == 1 ? $"{Add(moved)} a call" : $"{Add(moved)} in {every} calls", left + 14 * _charWidth, y, moved != 0 ? Mixed(dim, SidPlayerPalette.Control, used) : dim);
         y += RowHeight + 3 * _scale;
 
-        double tall = bottom - y;
-        if (tall < RowHeight)
-            return;
-        double wide = PanelWidth - _charWidth;
+        if (bottom - y >= RowHeight)
+            DrawCurve(context, timeline, chip, at, rate, left, y, bottom - y);
+    }
+
+    /// <summary>
+    /// The cutoff's curve: what has been heard of it, now, and what is to come, fainter - by the square root, as most
+    /// tunes keep to the lower part of its range. Each call has its own column, on the screen's pixels, and the
+    /// whole curve glides by as one: were the columns fixed and the calls looked up for them, a cutoff that
+    /// moves on every call would look different at each of them.
+    /// </summary>
+    private void DrawCurve(DrawingContext context, ScoreTimeline timeline, int chip, double at, double rate, double left, double y, double tall)
+    {
+        double wide = PanelWidth - _charWidth, right = left + wide, step = Math.Max(1, 2 * _scale);
         context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.Background), new Rect(left, y, wide, tall));
-        double rate = timeline.Calls > 1 ? (timeline.Calls - 1) / Math.Max(1e-9, (timeline.CycleOf(timeline.Calls - 1) - timeline.CycleOf(0)) / Machines.ClockHz(score.Machine)) : 50;
-        double callsWide = (CurveBefore + CurveAfter) * rate, now = wide * CurveBefore / (CurveBefore + CurveAfter);
-        double step = Math.Max(1, 2 * _scale);
+
+        double pixels = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
+        double Snapped(double x) => Math.Round(x * pixels) / pixels;
+        double callWide = wide / ((CurveBefore + CurveAfter) * rate), now = Snapped(left + wide * CurveBefore / (CurveBefore + CurveAfter));
+        double PlaceOf(int call) => now + Snapped(call * callWide) - Snapped(at * callWide);
         double Top(int value) => y + (tall - step) * (1 - Math.Sqrt(value / 2047.0));
+        // Several calls to a column in a tune with many a second: always the same ones.
+        int together = Math.Max(1, (int)Math.Ceiling(_scale / callWide - 0.01));
+
         double last = double.NaN;
-        for (double x = 0; x < wide; x += step)
+        int first = Math.Max(0, (int)Math.Floor((at - CurveBefore * rate) / together) * together);
+        for (int call = first; call < timeline.Calls && PlaceOf(call) < right;)
         {
-            int at = (int)Math.Round(call + (x - now) * callsWide / wide);
-            if (at < 0 || at >= timeline.Calls)
+            // As far as it stays the same it is one piece.
+            var then = Then(call);
+            int next = call + together;
+            while (next < timeline.Calls && (next <= at) == (call <= at) && PlaceOf(next) < right && Then(next) == then)
+                next += together;
+            int fainter = call <= at ? 1 : 2;
+            double from = Math.Max(left, PlaceOf(call)), to = Math.Min(right, PlaceOf(next));
+            call = next;
+            if (to <= from)
                 continue;
-            var then = timeline.FilterAt(at, chip);
-            bool heard = (then.Control & 0x0F) != 0 && (then.Mode & 0x70) != 0;
+
+            var shade = then.Heard ? SidPlayerPalette.Digi : SidPlayerPalette.Subtitle;
+            var line = SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(shade, (then.Heard ? 255 : 90) / fainter));
             double top = Top(then.Cutoff);
+            context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(shade, (then.Heard ? 60 : 25) / fainter)), new Rect(from, top, to - from, y + tall - top));
+            context.FillRectangle(line, new Rect(from, top, to - from, step));
             // Up or down to it from the one before, so a leap is a line as well.
-            double from = double.IsNaN(last) ? top : Math.Min(top, last), to = double.IsNaN(last) ? top : Math.Max(top, last);
+            if (!double.IsNaN(last) && last != top)
+                context.FillRectangle(line, new Rect(from, last < top ? last : top + step, Math.Min(step, right - from), Math.Abs(last - top)));
             last = top;
-            var shade = heard ? colour : dim;
-            // What is to come fainter than what has been.
-            int solid = x <= now ? 1 : 2;
-            context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(shade, (heard ? 60 : 25) / solid)), new Rect(left + x, top, step, y + tall - top));
-            context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(shade, (heard ? 255 : 90) / solid)), new Rect(left + x, from, step, to - from + step));
         }
-        context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(SidPlayerPalette.Title, 150)), new Rect(left + now, y, 1, tall));
+        context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(SidPlayerPalette.Title, 150)), new Rect(now, y, 1, tall));
+
+        (int Cutoff, bool Heard) Then(int call)
+        {
+            var then = timeline.FilterAt(call, chip);
+            return (then.Cutoff, (then.Control & 0x0F) != 0 && (then.Mode & 0x70) != 0);
+        }
     }
 
     /// <summary>A word that is lit when what it names is on: <paramref name="column"/> characters from
-    /// <paramref name="left"/>, always there, so what is on is seen by its place.</summary>
-    private void Lamp(DrawingContext context, string word, int column, double left, double y, bool on, Color colour)
+    /// <paramref name="left"/>, always there, so what is on is seen by its place; <paramref name="lit"/> is how brightly, 0 to 1.</summary>
+    private void Lamp(DrawingContext context, string word, int column, double left, double y, double lit, Color colour)
     {
         double x = left + column * _charWidth;
-        if (on)
-            context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(colour, 90)),
+        if (lit > 0)
+            context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(colour, (int)(90 * lit))),
                                   new Rect(x - 2 * _scale, y, word.Length * _charWidth + 4 * _scale, RowHeight - 2 * _scale), (float)(3 * _scale));
-        Text(context, word, x, y, on ? SidPlayerPalette.Title : SidPlayerPalette.WithAlpha(SidPlayerPalette.Subtitle, 110), bold: on);
+        Text(context, word, x, y, Mixed(SidPlayerPalette.WithAlpha(SidPlayerPalette.Subtitle, 110), SidPlayerPalette.Title, lit), bold: lit >= 0.5);
     }
 
     /// <summary>A value as a bar, <paramref name="share"/> of it full, in a row's middle.</summary>
@@ -771,9 +881,14 @@ internal sealed class ScoreView : Control, ICustomHitTest
         return start;
     }
 
-    /// <summary>A program's steps, from <paramref name="start"/> to its end - of one longer than <paramref
-    /// name="lines"/>, the page of them the one sounding is on, so the rows stand still while it goes down them.</summary>
-    private void Program(DrawingContext context, List<TableStep> table, int start, int sounding, double left, double y, int lines)
+    /// <summary>
+    /// A program's steps, from <paramref name="start"/> to its end; of one longer than <paramref name="lines"/>, a page.
+    /// Which of them sounds is not marked: most sound for a fiftieth of a second, and a mark that moves that fast only
+    /// flashes. The page is turned to where the program has got to when no step on it has sounded for a while, so
+    /// one that goes round over two pages stays on one of them.
+    /// </summary>
+    private void Program(DrawingContext context, List<TableStep> table, int start, ScoreTimeline timeline, int call, double rate,
+                         double left, double y, int lines, bool pulse)
     {
         if (start < 0 || start >= table.Count)
         {
@@ -784,20 +899,24 @@ internal sealed class ScoreView : Control, ICustomHitTest
         int end = start;
         while (end < table.Count - 1 && table[end] is not JumpStep)
             end++;
-        int from = start;
-        if (sounding >= start && sounding <= end)
-            from += (sounding - start) / lines * lines;
 
-        for (int step = from; step <= end && step < from + lines; step++)
+        ref int page = ref pulse ? ref _pulsePage : ref _wavePage;
+        // Another program, or other room for it: from its top.
+        if (page < start || page > end || (page - start) % lines != 0)
+            page = start;
+        bool sounded = false;
+        for (int back = 0; back <= Math.Min(call, Stay * rate) && !sounded; back++)
+            sounded = Step(call - back) is var step && step >= page && step < page + lines;
+        if (!sounded && Step(call) is var sounding && sounding >= start && sounding <= end)
+            page = start + (sounding - start) / lines * lines;
+
+        for (int step = page; step <= end && step < page + lines; step++)
         {
-            bool lit = step == sounding;
-            if (lit)
-                context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(SidPlayerPalette.VoiceColour(_selected % 3), 60)),
-                                      new Rect(left - 3, y - 1, PanelWidth - 4, RowHeight));
-            Text(context, $"{step - start:X2} {Describe(table[step], start)}", left, y,
-                 lit ? SidPlayerPalette.Title : SidPlayerPalette.Control, bold: lit);
+            Text(context, $"{step - start:X2} {Describe(table[step], start)}", left, y, SidPlayerPalette.Control);
             y += RowHeight;
         }
+
+        int Step(int then) => timeline.PositionOf(_selected, then) is var place && pulse ? place.PulseStep : place.WaveStep;
     }
 
     /// <summary>A step in columns: what it sets, what it does to it, and for how many calls. A loop goes to a
