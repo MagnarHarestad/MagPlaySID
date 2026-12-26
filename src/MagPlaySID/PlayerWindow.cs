@@ -92,8 +92,8 @@ internal sealed class PlayerWindow : Window
     private VoiceScopeView[] _scopes = [];
     private readonly Grid _scopeRow = new() { Height = ScopesHeight, Margin = new Thickness(18, 6, 18, 4) };
 
-    /// <summary>The height of the voices' scopes, and of the piano; in a low window, half of it.</summary>
-    private const double ScopesHeight = 110, PianoHeight = 64;
+    /// <summary>The height of the voices' scopes; in a low window, half of it.</summary>
+    private const double ScopesHeight = 110;
     private readonly TransportButton _previous = new(TransportGlyph.Previous);
     private readonly TransportButton _playPause = new(TransportGlyph.Pause) { Round = true, Width = 52, Height = 52 };
     private readonly TransportButton _fastForward = new(TransportGlyph.FastForward);
@@ -119,7 +119,7 @@ internal sealed class PlayerWindow : Window
     private readonly Button _favourite = new();
     private readonly TextBlock _favouriteText = new() { Text = "Add to playlist", VerticalAlignment = VerticalAlignment.Center };
     private readonly ScoreView _view = new();
-    private readonly PianoView _piano = new();
+    private readonly PianoView _piano = new() { Height = 64 };
     private readonly VolumeKnob _volumeKnob = new();
     private readonly StereoSlider _stereo = new() { IsVisible = false };
 
@@ -178,7 +178,7 @@ internal sealed class PlayerWindow : Window
     private readonly ScrollViewer _songScroller = new();
     private readonly Button _songBack = new();
     private readonly Button _songOn = new();
-    /// <summary>The songs control beside Add to playlist: shown for a tune of several songs.</summary>
+    /// <summary>The songs control left of the play controls: shown for a tune of several songs.</summary>
     private readonly Border _songRow = new();
     private readonly PlaylistStrip _strip;
 
@@ -553,7 +553,10 @@ internal sealed class PlayerWindow : Window
     {
         _title.Foreground = SidPlayerPalette.Brush(SidPlayerPalette.Title);
         _details.Foreground = SidPlayerPalette.Brush(SidPlayerPalette.Subtitle);
-        _details.Margin = new Thickness(0, 2, 0, 0);
+        // Too long for the room there is, they end in dots, and a tip has all of it.
+        _title.Margin = new Thickness(0, 0, 16, 0);
+        _title.TextTrimming = _details.TextTrimming = TextTrimming.CharacterEllipsis;
+        _title.PointerMoved += (_, _) => ToolTip.SetTip(_title, CutShort(_title));
         // The SID chip in the line is plain text, but a click on it plays the tune on the other chip:
         // the hand and a tip say so as the pointer goes over it.
         _details.Background = Brushes.Transparent;
@@ -561,7 +564,7 @@ internal sealed class PlayerWindow : Window
         {
             bool on = OnChip(e.GetPosition(_details));
             _details.Cursor = on ? new Cursor(StandardCursorType.Hand) : Cursor.Default;
-            ToolTip.SetTip(_details, on ? $"Click to hear it on the {(ChipHeard() == "6581" ? "8580" : "6581")}" : null);
+            ToolTip.SetTip(_details, on ? $"Click to hear it on the {(ChipHeard() == "6581" ? "8580" : "6581")}" : CutShort(_details));
         };
         _details.PointerPressed += (_, e) =>
         {
@@ -573,12 +576,11 @@ internal sealed class PlayerWindow : Window
             }
         };
 
-        // Under the tune's name and details, in the player's own colours rather than the theme's.
+        // On the volume's left, in the player's own colours rather than the theme's.
         _open.Content = "Open tune...";
         _open.Click += (_, _) => _ = OpenAsync();
-        _open.HorizontalAlignment = HorizontalAlignment.Left;
-        _open.Margin = new Thickness(0, 10, 0, 0);
-        _open.Padding = new Thickness(14, 5);
+        _open.VerticalAlignment = VerticalAlignment.Center;
+        _open.Padding = new Thickness(14, 4);
         InPlayerColours(_open);
 
         // Beside it, the tune playing into a favourite playlist.
@@ -588,8 +590,9 @@ internal sealed class PlayerWindow : Window
             Spacing = 7,
             Children = { PlaylistStrip.HeartGlyph(), _favouriteText },
         };
-        _favourite.Margin = new Thickness(8, 10, 0, 0);
-        _favourite.Padding = new Thickness(12, 5);
+        _favourite.VerticalAlignment = VerticalAlignment.Center;
+        _favourite.Padding = new Thickness(12, 4);
+        ToolTip.SetTip(_favourite, "Add this tune to a playlist");
         InPlayerColours(_favourite);
         // The menu made new on each click, its items before it opens - one filled as it opens shows empty.
         _favourite.Click += (_, _) =>
@@ -597,24 +600,33 @@ internal sealed class PlayerWindow : Window
             if (_path is null)
                 return;
             var addTo = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedLeft };
-            foreach (var item in _strip.AddToItems(_path))
+            foreach (var item in _strip.AddToItems(_path, _tuneKey))
                 addTo.Items.Add(item);
             addTo.ShowAt(_favourite);
         };
 
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Children = { _open, _favourite, BuildSongControl() } };
-        var details = new StackPanel { Children = { _title, _details, buttons } };
-        // The volume and the menu together at the top right, the knob on the menu's left - and while
-        // a module plays, its stereo on the knob's left.
+        // The buttons, the volume and the menu together at the top right, on the line of the tune's name. What is
+        // only there at times is leftmost - a module's stereo, then Add to playlist - so that the rest stay put.
+        // The knob is higher than that line, and reaches out of it rather than making it higher.
         var corner = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             Spacing = 10,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Top,
-            Children = { _stereo, _volumeKnob, BuildMenu() },
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, -7),
+            Children = { _stereo, _favourite, _open, _volumeKnob, BuildMenu() },
         };
-        var header = new Grid { Margin = new Thickness(18, 12, 18, 6), Children = { details, corner } };
+        var header = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+            RowDefinitions = new RowDefinitions("Auto,Auto"),
+            Margin = new Thickness(18, 14, 18, 6),
+            Children = { _title, corner, _details },
+        };
+        Grid.SetColumn(corner, 1);
+        Grid.SetRow(_details, 1);
+        // In a narrow window the button is its heart alone, and the songs' control goes without its word.
+        header.SizeChanged += (_, e) => _favouriteText.IsVisible = _songLabel.IsVisible = e.NewSize.Width >= 760;
 
         BuildScopes(3);
 
@@ -677,12 +689,16 @@ internal sealed class PlayerWindow : Window
         };
         foreach (var child in controls.Children)
             child.VerticalAlignment = VerticalAlignment.Center;
+        // The tune's songs in the room left of the controls, which stay in the middle of the window.
+        var songs = BuildSongControl();
+        var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,*"), Children = { songs, controls } };
+        Grid.SetColumn(controls, 1);
         _timeBar.MaxWidth = 620;
         _timeBar.Margin = new Thickness(0, 4, 0, 0);
         var transport = new StackPanel
         {
             Margin = new Thickness(18, 2, 18, 6),
-            Children = { controls, _timeBar },
+            Children = { row, _timeBar },
         };
 
         _empty.Text = "Open a .sid, a tracker module or a recording - or drop one here";
@@ -813,9 +829,13 @@ internal sealed class PlayerWindow : Window
         return root;
     }
 
-    /// <summary>The tune's songs - sub-tunes - in one rounded control beside Add to playlist: SONG,
+    /// <summary>All of a text that is cut short where it is shown; null for one shown whole.</summary>
+    private static string? CutShort(TextBlock text) => text.TextLayout.TextLines.Any(line => line.HasCollapsed) ? text.Text : null;
+
+    /// <summary>The tune's songs - sub-tunes - in one rounded control left of the play controls: SONG,
     /// back a song, a pill for each - the one playing lit, a ring round it filling as it plays -
-    /// and on a song. About nine pills show at a time; more scroll, by the wheel too.</summary>
+    /// and on a song. About nine pills show at a time, fewer in a narrow window; more scroll, by the
+    /// wheel too.</summary>
     private Border BuildSongControl()
     {
         _songLabel.FontWeight = FontWeight.Bold;
@@ -832,6 +852,8 @@ internal sealed class PlayerWindow : Window
                 Math.Max(0, _songScroller.Offset.X - (e.Delta.Y + e.Delta.X) * 30 * TextScale));
             e.Handled = true;
         }, RoutingStrategies.Tunnel);
+        // With less room than before, the song playing is still one of those shown.
+        _songScroller.SizeChanged += (_, _) => ShowSongPlaying();
 
         foreach (var (button, back) in new[] { (_songBack, true), (_songOn, false) })
         {
@@ -861,18 +883,19 @@ internal sealed class PlayerWindow : Window
         ToolTip.SetTip(_songBack, "Song before (-)");
         ToolTip.SetTip(_songOn, "Next song (+)");
 
-        _songRow.Margin = new Thickness(12, 10, 0, 0);
+        _songRow.Margin = new Thickness(0, 0, 12, 0);
+        _songRow.HorizontalAlignment = HorizontalAlignment.Left;
         _songRow.Padding = new Thickness(2);
         _songRow.CornerRadius = new CornerRadius(18);
         _songRow.BorderThickness = new Thickness(1);
         _songRow.BorderBrush = SidPlayerPalette.Brush(SidPlayerPalette.PanelBorder);
         _songRow.Background = SidPlayerPalette.Brush(SidPlayerPalette.PanelBackground);
         _songRow.VerticalAlignment = VerticalAlignment.Center;
-        _songRow.Child = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            Children = { _songLabel, _songBack, _songScroller, _songOn },
-        };
+        // The pills last: they have the room the others leave.
+        DockPanel.SetDock(_songLabel, Dock.Left);
+        DockPanel.SetDock(_songBack, Dock.Left);
+        DockPanel.SetDock(_songOn, Dock.Right);
+        _songRow.Child = new DockPanel { Children = { _songLabel, _songBack, _songOn, _songScroller } };
         return _songRow;
     }
 
@@ -1382,7 +1405,19 @@ internal sealed class PlayerWindow : Window
         else if (meter == MeterKind.Outrun)
             _outrun ??= AddMeter(new OutrunView());
         else if (!_shaderMeters.ContainsKey(meter) && Array.FindIndex(ShaderMeters, m => m.Kind == meter) is >= 0 and var made)
-            _shaderMeters[meter] = AddMeter(ShaderMeters[made].Make());
+        {
+            var view = AddMeter(ShaderMeters[made].Make());
+            _shaderMeters[meter] = view;
+            if (view is ChristmasView game)
+            {
+                game.Best = _settings.ChristmasBest;
+                game.BestBeaten += best => Dispatcher.UIThread.Post(() =>
+                {
+                    _settings.ChristmasBest = best;
+                    _settings.Save();
+                });
+            }
+        }
         _landscape.IsVisible = _landscapeMeter.IsChecked = meter == MeterKind.Landscape;
         _neonMeter.IsChecked = meter == MeterKind.Neon;
         _ninjaMeter.IsChecked = meter == MeterKind.LastNinja;
@@ -1446,16 +1481,14 @@ internal sealed class PlayerWindow : Window
     }
 
     /// <summary>
-    /// The scopes and the piano at half their height where the window is too low for all of the instrument panel
-    /// under them, as on a laptop whose screen is scaled up: the rows and the panel have what they leave. By the
+    /// The scopes at half their height where the window is too low for all of the instrument panel under
+    /// them, as on a laptop whose screen is scaled up: the rows and the panel have what they leave. By the
     /// window's height alone, so that nothing changes place from one tune to the next.
     /// </summary>
     private void ShareHeight()
     {
         // What is above the rows and below them, and what the panel needs, which grows with the text.
-        double part = ClientSize.Height < 470 + (390 * TextScale) ? 0.5 : 1;
-        _scopeRow.Height = ScopesHeight * part;
-        _piano.Height = PianoHeight * part;
+        _scopeRow.Height = ClientSize.Height < 435 + (390 * TextScale) ? ScopesHeight / 2 : ScopesHeight;
     }
 
     private void ShowFontSize()
@@ -1655,6 +1688,9 @@ internal sealed class PlayerWindow : Window
         // Only with a tune to add: an empty window offers Open alone, not a button that cannot be used.
         _favourite.IsVisible = loaded;
         _stereo.IsVisible = _module is not null;
+        // The details go on under the buttons, as far as the volume - or the stereo, which reaches as low.
+        Grid.SetColumnSpan(_details, _stereo.IsVisible ? 1 : 2);
+        _details.Margin = new Thickness(0, 2, _stereo.IsVisible ? 16 : 100, 0);
         ShowNextTune();
         _songRow.IsVisible = _file is { Songs: > 1 };
         if (!loaded)
@@ -3487,12 +3523,14 @@ internal sealed class PlayerWindow : Window
         {
             pill.Lit = pill.Song == _song;
             pill.Progress = 0;
-            if (pill.Lit)
-                pill.BringIntoView();
         }
+        ShowSongPlaying();
         _songBack.IsEnabled = _song > 1;
         _songOn.IsEnabled = _file is { } file && _song < file.Songs;
     }
+
+    /// <summary>The song playing's pill scrolled to.</summary>
+    private void ShowSongPlaying() => _songPills.Children.ElementAtOrDefault(_song - 1)?.BringIntoView();
 
     /// <summary>A film's picture for the sound heard now, over the meter - or the picture put away
     /// when what plays is not a film.</summary>

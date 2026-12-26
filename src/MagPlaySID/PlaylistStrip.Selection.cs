@@ -186,7 +186,7 @@ internal sealed partial class PlaylistStrip
         add.Click += (_, _) =>
         {
             if (Marked is { Count: > 0 } tunes)
-                OpenMenu(add, AddToItems(tunes.ConvertAll(t => t.Path)).ToList());
+                OpenMenu(add, AddToItems(tunes).ToList());
         };
 
         var close = new Button
@@ -241,7 +241,7 @@ internal sealed partial class PlaylistStrip
     private List<Control> MarkedMenu(List<PlaylistTune> tunes)
     {
         var add = new MenuItem { Header = $"Add {tunes.Count} tunes to playlist" };
-        foreach (var item in AddToItems(tunes.ConvertAll(t => t.Path)))
+        foreach (var item in AddToItems(tunes))
             add.Items.Add(item);
         var items = new List<Control> { add };
         // A search's hits are in several playlists: taken out one by one, each from its own.

@@ -554,6 +554,8 @@ internal sealed partial class PlaylistStrip
         tune.Author = hit.Composer;
         tune.Songs = Math.Max(1, hit.Lengths.Length);
         tune.Length ??= ListedLength(hit);
+        if (hit.Md5.Length > 0)
+            tune.Contents = hit.Md5;
     }
 
     private static TimeSpan? ListedLength(MusicTune hit) => hit.Lengths is [{ TotalSeconds: > 0 } first, ..] ? first : null;
@@ -625,8 +627,8 @@ internal sealed partial class PlaylistStrip
         var add = new MenuItem { Header = "Add to playlist" };
         foreach (var favourite in _favourites)
         {
-            bool holds = favourite.Contains(tune.Path);
-            var item = Item(favourite.Name, () => Fetched(tune, () => AddAll(favourite, [tune.Path])));
+            bool holds = NotIn(favourite, [tune]).Count == 0;
+            var item = Item(favourite.Name, () => Fetched(tune, () => _ = AddAllAsync(favourite, [tune])));
             item.IsEnabled = !holds;
             if (holds)
             {
@@ -637,7 +639,7 @@ internal sealed partial class PlaylistStrip
         }
         if (_favourites.Count > 0)
             add.Items.Add(new Separator());
-        add.Items.Add(Item("New playlist...", () => Fetched(tune, () => _ = NewPlaylistAsync([tune.Path]))));
+        add.Items.Add(Item("New playlist...", () => Fetched(tune, () => _ = NewPlaylistAsync([tune]))));
         return [Item("Play", () => OpenMusicItem(tune)), add, Item("Info...", () => _ = ShowInfoAsync(tune))];
     }
 

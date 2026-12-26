@@ -743,7 +743,7 @@ internal sealed partial class PlaylistStrip : Border
                 return;
             }
             var add = new MenuItem { Header = "Add to playlist" };
-            foreach (var item in AddToItems(tune.Path))
+            foreach (var item in AddToItems([tune]))
                 add.Items.Add(item);
             var items = new List<Control> { Item("Info...", () => _ = ShowInfoAsync(tune)), add, Item("Set length...", () => _ = SetLengthAsync(tune)), RepeatItem(tune.Path) };
             if (PlaylistOf(tune) is { } playlist)
@@ -924,7 +924,7 @@ internal sealed partial class PlaylistStrip : Border
         }
         EndDrag();
         if (drop is not null)
-            AddAll(drop, held.ConvertAll(t => t.Path));
+            _ = AddAllAsync(drop, held);
         else if (place is { } to && Shown is { } playlist)
             MoveHeld(playlist, held, to);
     }
@@ -1017,7 +1017,7 @@ internal sealed partial class PlaylistStrip : Border
         if (target != _overList)
         {
             _overList = target;
-            _newThere = target is null || target == from ? 0 : NotIn(target, _held.ConvertAll(t => t.Path)).Count;
+            _newThere = target is null || target == from ? 0 : NotIn(target, _held).Count;
         }
         bool one = _held.Count == 1;
         _ghostWhere.Text = target is null ? (one ? "Drop on a playlist to add it" : "Drop on a playlist to add them")
@@ -1681,16 +1681,16 @@ internal sealed partial class PlaylistStrip : Border
     }
 
     /// <summary>The favourites to add a tune to - one already holding it ticked and not offered
-    /// again - and a new playlist for it.</summary>
-    public IEnumerable<Control> AddToItems(string path) => AddToItems([path]);
+    /// again - and a new playlist for it. <paramref name="key"/> is its key in <see cref="TuneHistory"/>.</summary>
+    public IEnumerable<Control> AddToItems(string path, string? key) => AddToItems([new PlaylistTune(path) { Contents = key }]);
 
     /// <summary>The same for several tunes: ticked is a playlist that holds them all.</summary>
-    private IEnumerable<Control> AddToItems(IReadOnlyList<string> paths)
+    private IEnumerable<Control> AddToItems(IReadOnlyList<PlaylistTune> tunes)
     {
         foreach (var favourite in _favourites)
         {
-            bool holds = NotIn(favourite, paths).Count == 0;
-            var item = Item(favourite.Name, () => AddAll(favourite, paths));
+            bool holds = NotIn(favourite, tunes).Count == 0;
+            var item = Item(favourite.Name, () => _ = AddAllAsync(favourite, tunes));
             item.IsEnabled = !holds;
             if (holds)
             {
@@ -1701,29 +1701,45 @@ internal sealed partial class PlaylistStrip : Border
         }
         if (_favourites.Count > 0)
             yield return new Separator();
-        yield return Item("New playlist...", () => _ = NewPlaylistAsync(paths));
+        yield return Item("New playlist...", () => _ = NewPlaylistAsync(tunes));
     }
 
-    /// <summary>Those of the files the playlist does not hold, each once.</summary>
-    private static List<string> NotIn(Playlist playlist, IReadOnlyList<string> paths)
+    /// <summary>Those of the tunes the playlist does not hold, each once. It holds a tune when it has
+    /// the file, or another that is the same to the byte: a tune often lies in several folders.</summary>
+    private static List<PlaylistTune> NotIn(Playlist playlist, IReadOnlyList<PlaylistTune> tunes)
     {
-        var held = playlist.Tunes.Select(t => t.Path).ToHashSet(Playlist.PathComparer);
-        return paths.Where(held.Add).ToList();
+        var files = playlist.Tunes.Select(t => t.Path).ToHashSet(Playlist.PathComparer);
+        var contents = playlist.Tunes.Select(t => t.Contents).OfType<string>().ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return tunes.Where(t => files.Add(t.Path) && (t.Contents is not { } held || contents.Add(held))).ToList();
     }
 
     /// <summary>Tunes added at the end of a playlist, in the order given; those it holds are left out.</summary>
-    private void AddAll(Playlist favourite, IReadOnlyList<string> paths)
+    private async Task AddAllAsync(Playlist favourite, IReadOnlyList<PlaylistTune> tunes)
     {
-        var tunes = NotIn(favourite, paths).ConvertAll(path => new PlaylistTune(path));
-        if (tunes.Count == 0)
-            return;
-        favourite.AddAll(tunes);
-        ReadHeaders(tunes);
-        Favourites.Save(_favourites);
-        if (Shown == favourite)
-            ShowTunes();
+        // A tune just opened or fetched may not have been read yet, and what is in it tells whether the
+        // playlist has it.
+        if (tunes.Where(t => t.Contents is null).ToList() is { Count: > 0 } unread)
+        {
+            var read = await Task.Run(() => unread.ConvertAll(t => t.ReadHeader()?.Key));
+            for (int i = 0; i < unread.Count; i++)
+                unread[i].Contents = read[i];
+            if (!_favourites.Contains(favourite))
+                return;
+        }
+
+        var added = NotIn(favourite, tunes).ConvertAll(t => new PlaylistTune(t.Path) { Contents = t.Contents });
+        if (added.Count > 0)
+        {
+            favourite.AddAll(added);
+            ReadHeaders(added);
+            Favourites.Save(_favourites);
+            if (Shown == favourite)
+                ShowTunes();
+        }
         if (_marked.Count > 0)
-            ShowMarkBar($"Added to {favourite.Name}");
+            ShowMarkBar(added.Count == 0 ? $"Already in {favourite.Name}"
+                : added.Count == tunes.Count ? $"Added to {favourite.Name}"
+                : $"Added {added.Count} of {tunes.Count}");
     }
 
     private void RemoveAll(Playlist favourite, IReadOnlyList<PlaylistTune> tunes)
@@ -1740,9 +1756,9 @@ internal sealed partial class PlaylistStrip : Border
         ShowTunes();
     }
 
-    /// <summary>A new favourite playlist, named by the user - with <paramref name="paths"/> in it
+    /// <summary>A new favourite playlist, named by the user - with <paramref name="tunes"/> in it
     /// when some are given - shown.</summary>
-    private async Task NewPlaylistAsync(IReadOnlyList<string>? paths)
+    private async Task NewPlaylistAsync(IReadOnlyList<PlaylistTune>? tunes)
     {
         string suggestion = "Favourites";
         for (int n = 2; _favourites.Any(p => string.Equals(p.Name, suggestion, StringComparison.OrdinalIgnoreCase)); n++)
@@ -1754,8 +1770,8 @@ internal sealed partial class PlaylistStrip : Border
         var playlist = new Playlist(name, []);
         _favourites.Add(playlist);
         _lists.Add(playlist);
-        if (paths is not null)
-            AddAll(playlist, paths);
+        if (tunes is not null)
+            await AddAllAsync(playlist, tunes);
         Favourites.Save(_favourites);
         ShowRequested?.Invoke();
         _listBox.SelectedItem = playlist;

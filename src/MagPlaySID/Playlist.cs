@@ -106,6 +106,12 @@ internal sealed class PlaylistTune : Observable
     /// <summary>What it is known by in <see cref="TuneHistory"/>; null until its header has been read.</summary>
     public string? Key { get; private set; }
 
+    /// <summary>What its file holds, as an MD5: the same tune in another folder has the same. Its key; until
+    /// its header has been read, what a collection's list or an earlier reading says. Null when not known.</summary>
+    public string? Contents { get => Key ?? _contents; set => _contents = value; }
+
+    private string? _contents;
+
     /// <summary>The tune's name, author and the rest from its file - null when the file cannot be
     /// read. Off the UI thread: a folder can hold thousands.</summary>
     public TuneHeader? ReadHeader()
@@ -301,8 +307,6 @@ internal sealed class Playlist : Observable
         var known = tunes.OrderBy(t => Filled(t).Length == 0);
         return descending ? known.ThenByDescending(Filled, StringComparer.CurrentCultureIgnoreCase) : known.ThenBy(Filled, StringComparer.CurrentCultureIgnoreCase);
     }
-
-    public bool Contains(string path) => Tunes.Any(t => SamePath(t.Path, path));
 
     /// <summary>The tune after <paramref name="tune"/>; null after the last.</summary>
     public PlaylistTune? After(PlaylistTune tune)

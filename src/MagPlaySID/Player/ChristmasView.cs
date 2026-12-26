@@ -9,13 +9,14 @@ namespace MagPlaySid.Player;
 /// On a beat he throws a parcel; it falls into a chimney ahead a whole number of beats later, and
 /// that house lights up. The bass makes him fly faster and the reindeer gallop, the strings of
 /// lights and the towers' windows follow the eight bands, and the camera moves on with a beat.
+/// Someone with a joystick or gamepad can fly him, and drop the parcels: the game is in ChristmasView.Game.cs.
 /// The sky and the towers are one shader (<see cref="SkySource"/>), the streets another laid over it
 /// (<see cref="CitySource"/>), the sleigh and the parcels a third (<see cref="TeamSource"/>): each pixel's ray is followed until it meets something. The snow and
 /// the golden dust are streaks of light over both.
 /// The world is measured in metres: x to the right across the street, y up, z on along the street.
 /// Without a graphics card it is a plain winter night: roofs, falling snow and the sleigh's lights.
 /// </summary>
-internal sealed class ChristmasView : ShaderMeterView
+internal sealed partial class ChristmasView : ShaderMeterView
 {
     private static readonly SKRuntimeEffect? Reach = Compile(ReachSource), City = Compile(CitySource), Sky = Compile(SkySource), Team = Compile(TeamSource), Finish = Compile(FilmSource);
 
@@ -33,12 +34,17 @@ internal sealed class ChristmasView : ShaderMeterView
 
     protected override bool DrawSelf(SKCanvas canvas, GRContext? gpu, float width, float height, Look look)
     {
-        Fly(look);
+        bool filmed = !(gpu is null || Sky is null || Reach is null || City is null || Team is null || Finish is null);
+        float before = _now;
+        Fly(look, filmed);
         Film(width / height);
-        if (gpu is null || Sky is null || Reach is null || City is null || Team is null || Finish is null)
-            Plain(canvas, width, height, look);
+        if (filmed)
+        {
+            Filmed(canvas, gpu!, width, height, look);
+            Board(canvas, width, height, _now - before);
+        }
         else
-            Filmed(canvas, gpu, width, height, look);
+            Plain(canvas, width, height, look);
         return true;
     }
 
@@ -47,8 +53,9 @@ internal sealed class ChristmasView : ShaderMeterView
 
     private struct Parcel
     {
-        public bool Alive;
-        public float Thrown, Takes, Colour;
+        /// <summary>Dropped by the player: Side is 0 when it will miss, and Speed how fast it goes on.</summary>
+        public bool Alive, ByHand;
+        public float Thrown, Takes, Colour, Speed;
         public double Z;
         public Vector3 From;
         public int Cell, Side;
@@ -85,7 +92,7 @@ internal sealed class ChristmasView : ShaderMeterView
     {
         get
         {
-            var way = Way(_z);
+            var way = At(_z);
             return new Vector3(way.X, way.Y + (0.25f * MathF.Sin(_now * 1.7f)) + (0.35f * _kick), (float)(_z - Origin));
         }
     }
@@ -102,15 +109,19 @@ internal sealed class ChristmasView : ShaderMeterView
             (float)(((cell + 0.5) * Lot) - Origin) + (kind < 2 ? 2 : -2));
     }
 
-    private void Fly(Look look)
+    private void Fly(Look look, bool playable)
     {
         float step = double.IsNaN(_last) ? 0 : (float)Math.Clamp(look.Time - _last, 0, 0.1);
         _last = look.Time;
         _now += step;
         _bassSlow += (look.Bass - _bassSlow) * (1 - MathF.Exp(-step / 0.5f));
         _highSlow += (look.High - _highSlow) * (1 - MathF.Exp(-step / 0.3f));
-        _speed += (12.5f + (9 * _bassSlow) - _speed) * (1 - MathF.Exp(-step / 1.2f));
+        var (stick, drop) = playable && step > 0 ? Hands() : default;
+        // A little slower with a player, who has to aim.
+        _speed += ((_playing ? 11 + (5 * _bassSlow) : 12.5f + (9 * _bassSlow)) - _speed) * (1 - MathF.Exp(-step / 1.2f));
+        double was = _z;
         _z += _speed * step;
+        Steer(stick, was, step);
         _gallop += step * (5.5f + (0.28f * _speed));
         _kick += (look.Beat - _kick) * (1 - MathF.Exp(-step / (look.Beat > _kick ? 0.06f : 0.25f)));
         bool beat = step > 0 && look.Beat > _lastBeat + 0.2f;
@@ -122,16 +133,25 @@ internal sealed class ChristmasView : ShaderMeterView
             if (parcel.Alive && _now - parcel.Thrown >= parcel.Takes)
             {
                 parcel.Alive = false;
+                if (parcel.ByHand)
+                    Down(parcel);
+                if (parcel.Side == 0)
+                    continue;
                 _gifts[_nextGift] = new Gift { Cell = parcel.Cell, Side = parcel.Side, At = _now };
                 _nextGift = (_nextGift + 1) % Gifts;
             }
         }
+        if (_playing && drop)
+            Drop();
+        Aim(step);
         if (!beat)
             return;
         float gap = _now - _beatAt;
         if (gap is > 0.25f and < 1.5f)
             _beatGap += (gap - _beatGap) * 0.4f;
         _beatAt = _now;
+        if (_playing)
+            return;
         if (_now - _shotAt > 7.5f)
             NextShot();
         Throw();
@@ -146,7 +166,7 @@ internal sealed class ChristmasView : ShaderMeterView
         float takes = _beatGap * MathF.Ceiling(1.15f / Math.Max(0.25f, _beatGap));
         // It keeps the sleigh's speed, so it comes down about as far on as the sleigh will be.
         double landing = _z + (_speed * takes);
-        int side = Way(landing).X >= 0 ? 1 : -1, cell = (int)Math.Floor(landing / Lot);
+        int side = At(landing).X >= 0 ? 1 : -1, cell = (int)Math.Floor(landing / Lot);
         if (Had(cell, side))
         {
             // That house has one on its way: the next, or the one over the street.
@@ -184,6 +204,12 @@ internal sealed class ChristmasView : ShaderMeterView
 
     private Vector3 ParcelAt(in Parcel parcel, float u)
     {
+        if (parcel.ByHand)
+        {
+            var falls = Falling(parcel, u * parcel.Takes);
+            // One that goes in finds the middle of the chimney on its way down.
+            return parcel.Side == 0 ? falls : falls + ((Chimney(parcel.Cell, parcel.Side) - Falling(parcel, parcel.Takes)) * u * u);
+        }
         var from = parcel.From with { Z = parcel.From.Z + (float)(parcel.Z - Origin) };
         var to = Chimney(parcel.Cell, parcel.Side);
         var at = Vector3.Lerp(from, to, u);
@@ -217,7 +243,7 @@ internal sealed class ChristmasView : ShaderMeterView
 
     private Shot _shot = Shots[0], _shotFrom = Shots[0];
     private int _shotNumber;
-    private float _shotAt;
+    private float _shotAt, _shotTakes = 3.2f;
     private Vector3 _eye, _ahead, _right, _up;
     private float _focal = 1.3f;
 
@@ -227,12 +253,13 @@ internal sealed class ChristmasView : ShaderMeterView
         _shotNumber = (_shotNumber + 1) % Order.Length;
         _shot = Shots[Order[_shotNumber]];
         _shotAt = _now;
+        _shotTakes = 3.2f;
     }
 
-    /// <summary>The shot now: moving over from the last for three seconds, then drifting slowly.</summary>
+    /// <summary>The shot now: moving over from the last for some seconds, then drifting slowly.</summary>
     private Shot Now()
     {
-        float u = Math.Clamp((_now - _shotAt) / 3.2f, 0, 1), k = u * u * u * ((u * ((u * 6) - 15)) + 10);
+        float u = Math.Clamp((_now - _shotAt) / _shotTakes, 0, 1), k = u * u * u * ((u * ((u * 6) - 15)) + 10);
         float round = _shot.Round - _shotFrom.Round;
         round -= 360 * MathF.Round(round / 360);
         float Mix(float a, float b) => a + ((b - a) * k);
@@ -245,22 +272,27 @@ internal sealed class ChristmasView : ShaderMeterView
     private void Film(float aspect)
     {
         var shot = Now();
-        float round = (shot.Round + (9 * MathF.Sin(_now * 0.21f))) * MathF.PI / 180;
-        float over = (shot.Over + (3 * MathF.Sin(_now * 0.17f))) * MathF.PI / 180;
+        // It wanders a little, hardly at all while someone aims.
+        float wander = 1 - (0.85f * _calm);
+        float round = (shot.Round + (9 * wander * MathF.Sin(_now * 0.21f))) * MathF.PI / 180;
+        float over = (shot.Over + (3 * wander * MathF.Sin(_now * 0.17f))) * MathF.PI / 180;
         var sleigh = Sleigh;
         // It follows the sleigh's swinging a little late, so the sleigh moves in the picture too.
-        var behind = Way(_z - 5);
+        var behind = At(_z - 5);
         var at = new Vector3((sleigh.X * 0.55f) + (behind.X * 0.45f), (sleigh.Y * 0.6f) + (behind.Y * 0.4f) + 0.9f, sleigh.Z + shot.Along);
-        _eye = at + (shot.Away * new Vector3(MathF.Sin(round) * MathF.Cos(over), MathF.Sin(over), MathF.Cos(round) * MathF.Cos(over)));
+        at.X += ((sleigh.X * CameraToSide) - at.X) * _calm;
+        // In a low, wide picture the player is shown more of the street, from further off.
+        float wide = Math.Max(1, aspect / 2.2f), away = shot.Away * (1 + (0.3f * _calm * Math.Min(1, wide - 1)));
+        _eye = at + (away * new Vector3(MathF.Sin(round) * MathF.Cos(over), MathF.Sin(over), MathF.Cos(round) * MathF.Cos(over)));
         _eye.Y = Math.Max(_eye.Y, 13.2f);
         // Looking a little over him, for the sky and the city ahead.
         _ahead = Vector3.Normalize(at + new Vector3(0, shot.Away * 0.085f * MathF.Cos(over * 2), 0) - _eye);
         // Leaning a little into the turns.
-        float lean = (Way(_z + 6).X - Way(_z - 6).X) * -0.006f * MathF.Cos(round);
+        float lean = (At(_z + 6).X - At(_z - 6).X) * -0.006f * MathF.Cos(round);
         _right = Vector3.Normalize(Vector3.Cross(new Vector3(lean, 1, 0), _ahead));
         _up = Vector3.Cross(_ahead, _right);
         // In a low, wide picture closer, or its ends would be drawn out.
-        _focal = shot.Close * MathF.Sqrt(Math.Max(1, aspect / 2.2f)) * (1 + (0.02f * _kick)) * Math.Min(1, 0.45f + (0.35f * aspect));
+        _focal = shot.Close * MathF.Pow(wide, 0.5f - (0.25f * _calm)) * (1 + (0.02f * _kick)) * Math.Min(1, 0.45f + (0.35f * aspect));
     }
 
     private bool Project(Vector3 p, float width, float height, out float x, out float y, out float depth)
@@ -328,7 +360,7 @@ internal sealed class ChristmasView : ShaderMeterView
             int turn = (int)MathF.Floor((_now + (h1 * life * 7)) / life);
             float a = LightStreaks.Hash((i * 7) + (turn * 131)) * MathF.Tau, r = LightStreaks.Hash((i * 11) + (turn * 37));
             double z = _z - 1.2 - (_speed * age);
-            var way = Way(z);
+            var way = At(z);
             var p = new Vector3(way.X + (MathF.Cos(a) * r * (0.7f + u)), way.Y - 0.3f + (MathF.Sin(a) * r * (0.5f + u)) - (1.1f * age * age), (float)(z - originZ) + (r * 2));
             if (!Project(p, width, height, out float x, out float y, out float depth) || depth < 1.5f)
                 continue;
@@ -336,6 +368,7 @@ internal sealed class ChristmasView : ShaderMeterView
             Dust(at, colours, x, y, (0.034f + (0.03f * r)) * _focal * height / depth, (1 - u) * (1 - u) * twinkle * (0.75f + (0.6f * _kick)), i % 4 == 0);
         }
 
+        Marks(at, colours, width, height);
         foreach (var gift in _gifts)
         {
             float age = _now - gift.At;
@@ -432,10 +465,13 @@ internal sealed class ChristmasView : ShaderMeterView
         }
 
         // The sleigh's own directions: along its way, leaning into the turns.
-        var before = Way(_z - 1.5);
-        var after = Way(_z + 1.5);
-        var along = Vector3.Normalize(new Vector3(after.X - before.X, (after.Y - before.Y) + (0.12f * MathF.Sin(_now * 1.3f)), 3));
-        float bend = after.X + before.X - (2 * Way(_z).X);
+        var before = At(_z - 1.5);
+        var after = At(_z + 1.5);
+        // Steered by hand it goes to the side faster than it does by itself: the team turns less than it moves.
+        float turn = 1 - (0.45f * _calm);
+        var along = Vector3.Normalize(new Vector3((after.X - before.X) * turn, ((after.Y - before.Y) * turn) + (0.12f * MathF.Sin(_now * 1.3f)), 3));
+        float bend = after.X + before.X - (2 * At(_z).X);
+        bend += ((_drift.X * 0.006f) - bend) * _calm;
         var side = Vector3.Normalize(Vector3.Cross(new Vector3(bend * 4 + (0.04f * MathF.Sin(_now * 0.9f)), 1, 0), along));
         var over = Vector3.Cross(along, side);
 

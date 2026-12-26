@@ -116,15 +116,17 @@ push or a tag, and none builds Windows or Linux.
   out after 2.14), an instrument and a page of a program stay half a second, lamps fade, numbers are read five times a
   second and the filter's curve glides as one piece.
 - **Selected tunes** (`PlaylistStrip.Selection.cs`): Shift or Ctrl and a click marks tunes (`IsMarked`), to be dragged or
-  added together. It is apart from the list box's `SelectedItem`, which is the tune playing and moves with it.
+  added together. It is apart from the list box's `SelectedItem`, which is the tune playing and moves with it. A playlist takes in no
+  tune it has already (`NotIn`): told by the file, or by what is in it (`PlaylistTune.Contents`), as a tune often lies in several folders.
 - **Repeat, shuffle and the DJ** (`PlayerWindow.ByIcon`): a click on an icon that is not lit opens its menu, and leaving
   the menu with the mouse switches it on (`WatchPointerLeave`); a click on a lit one switches it off.
 - **Screens at 125 % and other scalings**: laptops have them, and a picture kept to be drawn again (`RenderTargetBitmap`)
   has more pixels than the window has units there. `DrawImage` is told the part of the picture in pixels and its
   place in units; 2.13 gave units for both, and the piano's keys lay beside the notes. Try such a view at 1.25 too.
-- **A low window** (`PlayerWindow.ShareHeight`), as on a laptop whose screen is scaled up (1536 x 793 units): the scopes and the
-  piano are half as high, so the rows and all of the instrument panel fit under them. By the window's height and the
-  text's size alone. Try a view there and at 1180 x 900.
+- **A low window** (`PlayerWindow.ShareHeight`), as on a laptop whose screen is scaled up (1536 x 793 units): the scopes are
+  half as high, so the rows and all of the instrument panel fit under them. By the window's height and the text's size
+  alone. The piano is always whole: the buttons lie on the title's line and the song picker beside the play controls, so
+  neither has a line of its own. Try a view there, at 1180 x 900 and at the least, 900 x 600.
 - **Priority when the computer is busy** (`ProgramPriority.cs`, `WindowPriority.cs`, `Shortage.cs`): sound, then the
   window's buttons, then the meters, then the notes. A thread of low priority must never be starved: .NET's garbage
   collection waits for every thread, and one that got no time stopped the sound for seconds. So work on such a
@@ -158,6 +160,12 @@ push or a tag, and none builds Windows or Linux.
   scene is split in three shaders, built one per picture behind the plain fallback. A chimney's place is
   worked out both in C# (`Chimney`) and in the shader (`town`): change them together. SkSL here also has
   no `mod` and no `atan` of two numbers.
+- **The game in the Christmas meter** (`ChristmasView.Game.cs`): the first move of a joystick or gamepad while the meter is
+  shown takes the reins; 15 s without a touch gives them back. `At` is the sleigh's way, flown by hand or by itself (`Way`),
+  and everything that asks where the sleigh is or was goes through it. Where a parcel lands is worked out as it is thrown
+  (`Land`), so the ring, the picture and the score agree. Without a joystick the flight must be the very same as before.
+  `Gamepads.cs` reads them, on a thread that rests unless `Want` is called: XInput and winmm, Linux's `/dev/input/js*`,
+  Apple's GameController. None has been tried with a real joystick yet, the Mac's never run.
 - **How fast a meter is** depends on the card's own speed, which falls to a tenth when it has little to do: a
   meter that takes 3 ms flat out took 10 at sixty pictures a second, and 25 at the card's idle speed. Time it at the
   pace of the window, or on Windows' software device (ANGLE's WARP), whose times are steady. `PixelBudget` times the Christmas meter now and then and makes
@@ -187,7 +195,7 @@ push or a tag, and none builds Windows or Linux.
 
 ## 6. State (2026-12-26)
 
-Released 2.15 (`v2.15`): an instrument panel where nothing flashes. 2.14: the piano right again on scaled screens, a layout for low windows; the first built on Magnar's PC. 2.13: seven meters, the scopes, the piano, the SID chip, the start and the opening of tunes made quicker. 2.12: the Christmas meter is lighter and keeps up with slower graphics cards. 2.11: heavy digi tunes open and jump at once, song lengths take in filter sweeps, a clearer instrument panel. 2.10: several tunes selected and carried, the sound first when the computer is busy, glides in the notes, the Dancer's clothes. 2.9: repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
+Released 2.16 (`v2.16`): a game for joystick and gamepad in the Christmas meter, the buttons on the title's line and a whole piano in low windows, no duplicates in playlists. 2.15: an instrument panel where nothing flashes. 2.14: the piano right again on scaled screens, a layout for low windows; the first built on Magnar's PC. 2.13: seven meters, the scopes, the piano, the SID chip, the start and the opening of tunes made quicker. 2.12: the Christmas meter is lighter and keeps up with slower graphics cards. 2.11: heavy digi tunes open and jump at once, song lengths take in filter sweeps, a clearer instrument panel. 2.10: several tunes selected and carried, the sound first when the computer is busy, glides in the notes, the Dancer's clothes. 2.9: repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
 fireworks and Christmas sleigh. 2.6: the user's copy of
 HVSC keeps itself up to date (`HvscKeeper.cs`,
 `HvscPlaceWindow.cs`: asked once where it is to be kept, copied there, then updated; playlists follow

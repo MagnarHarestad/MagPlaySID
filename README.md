@@ -57,7 +57,8 @@ dotnet run --project src/MagPlaySID -c Release -- tune.sid
   any format but its own.
 - **To look at:** fourteen meters, a scope per voice or channel, and a piano; every format played at about
   the same loudness. **Menu > Graphics** draws the window another way where the graphics card will
-  not.
+  not. In the Christmas meter a joystick or gamepad flies the sleigh: drop the parcels down the
+  chimneys.
 
 Where it is going - a song format with every effect C64 players use, played in C# and checked
 against the original frame by frame - is in [docs/PLAN.md](docs/PLAN.md).

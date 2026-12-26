@@ -48,6 +48,9 @@ internal sealed class Settings
     /// <summary>Which meter shows the sound's spectrum - Meter in the menu, or a click on it.</summary>
     public MeterKind Meter { get; set; }
 
+    /// <summary>The most scored in the Christmas meter's game.</summary>
+    public int ChristmasBest { get; set; }
+
     /// <summary>Where the user left off, to start from again: the tune last played and its song -
     /// null before any has played.</summary>
     public string? LastTune { get; set; }
