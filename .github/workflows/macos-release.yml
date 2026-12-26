@@ -1,0 +1,109 @@
+name: macos-release
+
+# The Mac packages of a release, for Apple Silicon and Intel: the only ones GitHub builds, as a Mac
+# app can only be signed on a Mac. Windows and Linux are built on a PC by
+# tools/Release.ps1, which makes a DRAFT release of them and then starts this for it:
+#   gh workflow run macos-release.yml -f version=2.14
+# It adds the Mac packages to that draft and writes the checksums of all four anew. Release.ps1
+# publishes the draft when it is done. With "release" off it builds from the branch as it is, and the
+# packages are the run's artifacts only.
+#
+# The Mac app is signed with a Developer ID and notarised when the repository has these secrets;
+# ad hoc otherwise, and macOS then has to be told once to open it:
+#   MACOS_CERTIFICATE_P12        a "Developer ID Application" certificate with its key, base64
+#   MACOS_CERTIFICATE_PASSWORD   the .p12's password
+#   APPLE_API_KEY_P8             an App Store Connect API key (.p8), base64 - for notarising
+#   APPLE_API_KEY_ID             its key id
+#   APPLE_API_ISSUER             its issuer id
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to build, without the v (e.g. 2.14)
+        required: true
+      release:
+        description: Build the version's tag and add the packages to its draft release (off = a trial, artifacts only)
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    # An Intel Mac, and one job for both architectures: GitHub is often short of Apple Silicon
+    # runners (macos-latest) and gives a job up after 15 minutes in the queue, which failed the
+    # release. .NET builds for either architecture from the other.
+    runs-on: macos-26-intel
+    env:
+      VERSION: ${{ inputs.version }}
+      HAS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 != '' }}
+      HAS_API_KEY: ${{ secrets.APPLE_API_KEY_P8 != '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.release && format('v{0}', inputs.version) || github.ref }}
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - name: Put the Developer ID certificate in a keychain of its own
+        if: env.HAS_CERTIFICATE == 'true'
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password="$(uuidgen)"
+          echo "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$keychain"
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/certificate.p12"
+          identity="$(security find-identity -v -p codesigning "$keychain" | grep 'Developer ID Application' | head -1 | sed -E 's/.*"(.*)"/\1/')"
+          if [ -z "$identity" ]; then
+            echo "The certificate holds no Developer ID Application identity." >&2
+            exit 1
+          fi
+          echo "MACOS_SIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
+      - name: Put the notarisation key in place
+        if: env.HAS_CERTIFICATE == 'true' && env.HAS_API_KEY == 'true'
+        env:
+          API_KEY: ${{ secrets.APPLE_API_KEY_P8 }}
+          API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+        run: |
+          echo "$API_KEY" | base64 --decode > "$RUNNER_TEMP/notary.p8"
+          {
+            echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/notary.p8"
+            echo "APPLE_API_KEY_ID=$API_KEY_ID"
+            echo "APPLE_API_ISSUER=$API_ISSUER"
+          } >> "$GITHUB_ENV"
+      - name: Package MagPlaySID.app for Apple Silicon
+        run: bash packaging/magplaysid/package-macos.sh osx-arm64 "$VERSION"
+      - name: Package MagPlaySID.app for Intel
+        run: bash packaging/magplaysid/package-macos.sh osx-x64 "$VERSION"
+      - name: Remove the keychain and the key
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
+          rm -f "$RUNNER_TEMP/notary.p8"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages-macos
+          path: out/osx-*/MagPlaySID-*.zip
+          if-no-files-found: error
+      - name: Add them to the draft release, with the checksums of every package
+        if: inputs.release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "v$VERSION" out/osx-*/MagPlaySID-*.zip --clobber
+          mkdir dist
+          gh release download "v$VERSION" --pattern 'MagPlaySID-*' --dir dist
+          cd dist
+          shasum -a 256 MagPlaySID-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release upload "v$VERSION" SHA256SUMS.txt --clobber

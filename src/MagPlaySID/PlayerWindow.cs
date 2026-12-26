@@ -90,7 +90,10 @@ internal sealed class PlayerWindow : Window
     /// <summary>While a meter is full screen: where it was in the layout, and how the window was.</summary>
     private (int Index, Thickness Margin, double Height, WindowState State)? _fullFrom;
     private VoiceScopeView[] _scopes = [];
-    private readonly Grid _scopeRow = new() { Height = 110, Margin = new Thickness(18, 6, 18, 4) };
+    private readonly Grid _scopeRow = new() { Height = ScopesHeight, Margin = new Thickness(18, 6, 18, 4) };
+
+    /// <summary>The height of the voices' scopes, and of the piano; in a low window, half of it.</summary>
+    private const double ScopesHeight = 110, PianoHeight = 64;
     private readonly TransportButton _previous = new(TransportGlyph.Previous);
     private readonly TransportButton _playPause = new(TransportGlyph.Pause) { Round = true, Width = 52, Height = 52 };
     private readonly TransportButton _fastForward = new(TransportGlyph.FastForward);
@@ -1442,9 +1445,23 @@ internal sealed class PlayerWindow : Window
         return meter;
     }
 
+    /// <summary>
+    /// The scopes and the piano at half their height where the window is too low for all of the instrument panel
+    /// under them, as on a laptop whose screen is scaled up: the rows and the panel have what they leave. By the
+    /// window's height alone, so that nothing changes place from one tune to the next.
+    /// </summary>
+    private void ShareHeight()
+    {
+        // What is above the rows and below them, and what the panel needs, which grows with the text.
+        double part = ClientSize.Height < 470 + (390 * TextScale) ? 0.5 : 1;
+        _scopeRow.Height = ScopesHeight * part;
+        _piano.Height = PianoHeight * part;
+    }
+
     private void ShowFontSize()
     {
         double scale = TextScale;
+        ShareHeight();
         _title.FontSize = 20 * scale;
         _details.FontSize = 11.5 * scale;
         _open.FontSize = 12 * scale;
@@ -2325,6 +2342,8 @@ internal sealed class PlayerWindow : Window
         };
         PropertyChanged += (_, e) =>
         {
+            if (e.Property == ClientSizeProperty)
+                ShareHeight();
             // A meter's full screen is not the window's own: the size it goes back to is kept.
             if (e.Property == WindowStateProperty && WindowState != WindowState.Minimized && _fullFrom is null)
                 _maximized = WindowState is WindowState.Maximized or WindowState.FullScreen;

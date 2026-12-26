@@ -619,7 +619,16 @@ internal sealed class ScoreView : Control, ICustomHitTest
         double wave = top + 3 * RowHeight + gap;
         int free = (int)((height - wave - 2 * gap) / RowHeight);
         int steps = Math.Clamp((free - 2 - FilterRows - CurveRows) / 2, FewestSteps, MostSteps);
-        double pulse = wave + (1 + steps) * RowHeight + gap, filter = pulse + (1 + steps) * RowHeight + gap;
+        double PulseAt() => wave + (1 + steps) * RowHeight + gap;
+        double FilterAt() => PulseAt() + (1 + steps) * RowHeight + gap;
+        // In a low view a row less for each program, where the filter's curve would have next to no height.
+        if (height - gap - FilterAt() - FilterRows * RowHeight < 2 * RowHeight)
+            steps--;
+        // And only the step played, where that makes the room the filter's own rows need: big text in a low window.
+        double Lacking() => FilterAt() + FilterRows * RowHeight - height;
+        if (Lacking() > 0 && Lacking() <= 2 * RowHeight)
+            steps--;
+        double pulse = PulseAt(), filter = FilterAt();
 
         var (width, control) = timeline.SoundAt(_selected, call);
         Text(context, "WAVE", left, wave, colour, bold: true);

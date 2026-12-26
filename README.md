@@ -11,7 +11,8 @@ By Magnar Harestad of Censor Design. Built on the engine of the
 
 **Website and download: [magnarharestad.github.io/MagPlaySID](https://magnarharestad.github.io/MagPlaySID/)** -
 packages for Windows, macOS and Linux on the [releases](https://github.com/MagnarHarestad/MagPlaySID/releases)
-page, built by `.github/workflows/magplaysid-release.yml` from a tag `v0.1` and the like (`packaging/magplaysid`).
+page: Windows and Linux built on a PC by `tools/Release.ps1`, the Mac on GitHub by
+`.github/workflows/macos-release.yml` (`packaging/magplaysid`).
 
 ```bash
 dotnet run --project src/MagPlaySID -c Release -- tune.sid
@@ -77,6 +78,7 @@ src/
   MagSid.Playback/         from the MagSID editor: the 6502, the .sid and Sidplayer loaders, the audio output
   MagSid.Audio.PortAudio/  sound through PortAudio on Windows, macOS and Linux
 packaging/magplaysid/      the release packages
+tools/                     building the packages, and releasing
 docs/                      the website
 ```
 

@@ -266,7 +266,9 @@ internal sealed class PianoView : Control, ICustomHitTest
         if (Bounds.Width < 1 || Bounds.Height < 1)
             return;
         var unlit = Unlit();
-        context.DrawImage(unlit, new Rect(unlit.Size));
+        // The part of the picture is told in its pixels, the place in the window's units: more pixels to a unit
+        // on a scaled screen.
+        context.DrawImage(unlit, new Rect(unlit.PixelSize.ToSize(1)), new Rect(unlit.Size));
         context.DrawRectangle(SidPlayerPalette.Pen(SidPlayerPalette.PanelBorder), new Rect(Bounds.Size));
 
         var keys = KeysArea;
@@ -292,7 +294,10 @@ internal sealed class PianoView : Control, ICustomHitTest
         for (int octave = 0; octave < Octaves; octave++)
         {
             var label = _labels[octave];
-            label.Draw(context, new Point(keys.X + octave * 7 * white + (white - label.Width) / 2, keys.Bottom - label.Height - 1));
+            double top = keys.Bottom - label.Height - 1;
+            // In the middle of its key; in a low keyboard, where the black keys reach down to it, clear of them to the left.
+            double left = top < KeyRect(1).Bottom ? 2 : (white - label.Width) / 2;
+            label.Draw(context, new Point(keys.X + octave * 7 * white + left, top));
         }
     }
 

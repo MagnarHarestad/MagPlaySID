@@ -53,18 +53,17 @@ agent's own memory stays on the computer it was written on, so anything every co
 
 ## 4. Releasing
 
+Windows and Linux are built on Magnar's PC; GitHub builds only the Mac packages, as a Mac app can only be
+signed on a Mac. His choice (2026-12-26), and the way his other repos do it: no workflow here starts from a
+push or a tag, and none builds Windows or Linux.
+
 1. Raise `<Version>` in `src/MagPlaySID/MagPlaySID.csproj`. The app compares versions as .NET's
    `System.Version` (`UpdateCheck.cs`) and shows two parts: after the dot is a whole number, so 1.99 <
    1.100 and 2.01 is the same as 2.1. Write no leading zeros: after 2.0 comes 2.1.
 2. In `docs/index.html` (the website) change the version in `<span id="version">`, the three download
    links (`releases/download/vX.Y/MagPlaySID-X.Y-...`) and the version in the script's comment.
-3. Commit (`X.Y: ...`), push `main`, then `git tag vX.Y` and `git push origin vX.Y`.
-4. The tag starts `.github/workflows/magplaysid-release.yml` (about 3 minutes): packages for Windows,
-   macOS (Apple Silicon and Intel) and Linux, and a **draft** release. Wait for it:
-   `gh run watch <run id> --exit-status`.
-5. Replace the draft's notes with what is new for people using the app, then publish it:
-   `gh release edit vX.Y --notes-file notes.md --draft=false`. The website's downloads and the app's
-   "update in one click" follow the latest published release. Notes as earlier releases have them:
+3. Write what is new for people using the app in a Markdown file outside the repo. Notes as earlier
+   releases have them:
 
    ```markdown
    ## MagPlaySID X.Y
@@ -72,6 +71,19 @@ agent's own memory stays on the computer it was written on, so anything every co
    **Aurora meter**
    - What changed, in a short sentence a listener understands.
    ```
+4. Commit (`X.Y: ...`) and push `main`.
+5. `powershell -ExecutionPolicy Bypass -File tools/Release.ps1 -Notes <notes.md>` does the rest, in about 5
+   minutes: builds the Windows and Linux packages, tags the commit, opens a **draft** release with them,
+   starts `.github/workflows/macos-release.yml` for the Mac packages (Apple Silicon and Intel) and waits for
+   it, looks that everything is there and publishes. The website's downloads and the app's "update in one
+   click" follow the latest published release, so it is not published without the Mac packages. Did the Mac
+   build fail, the draft stays: put it right and run it again with `-Resume`.
+
+- `tools/Build-Packages.ps1` (or `Release.ps1 -DryRun`) only builds the two packages, into `out/`: both at once,
+  each in a build folder of its own (`out/build/<system>`, kept, so the next build takes seconds), at low priority and
+  with two of the processor's threads left free. `packaging/magplaysid/package.sh` makes one of them, in Git Bash.
+- The Linux package can be tried in WSL: unpacked, `./MagPlaySID --voice /none /none < /dev/null` starts the program
+  without a window and ends with 0.
 
 ## 5. Map of the code
 
@@ -105,6 +117,12 @@ agent's own memory stays on the computer it was written on, so anything every co
   added together. It is apart from the list box's `SelectedItem`, which is the tune playing and moves with it.
 - **Repeat, shuffle and the DJ** (`PlayerWindow.ByIcon`): a click on an icon that is not lit opens its menu, and leaving
   the menu with the mouse switches it on (`WatchPointerLeave`); a click on a lit one switches it off.
+- **Screens at 125 % and other scalings**: laptops have them, and a picture kept to be drawn again (`RenderTargetBitmap`)
+  has more pixels than the window has units there. `DrawImage` is told the part of the picture in pixels and its
+  place in units; 2.13 gave units for both, and the piano's keys lay beside the notes. Try such a view at 1.25 too.
+- **A low window** (`PlayerWindow.ShareHeight`), as on a laptop whose screen is scaled up (1536 x 793 units): the scopes and the
+  piano are half as high, so the rows and all of the instrument panel fit under them. By the window's height and the
+  text's size alone. Try a view there and at 1180 x 900.
 - **Priority when the computer is busy** (`ProgramPriority.cs`, `WindowPriority.cs`, `Shortage.cs`): sound, then the
   window's buttons, then the meters, then the notes. A thread of low priority must never be starved: .NET's garbage
   collection waits for every thread, and one that got no time stopped the sound for seconds. So work on such a
@@ -167,7 +185,7 @@ agent's own memory stays on the computer it was written on, so anything every co
 
 ## 6. State (2026-12-26)
 
-Released 2.13 (`v2.13`): seven meters, the scopes, the piano, the SID chip, the start and the opening of tunes made quicker. 2.12: the Christmas meter is lighter and keeps up with slower graphics cards. 2.11: heavy digi tunes open and jump at once, song lengths take in filter sweeps, a clearer instrument panel. 2.10: several tunes selected and carried, the sound first when the computer is busy, glides in the notes, the Dancer's clothes. 2.9: repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
+Released 2.14 (`v2.14`): the piano right again on scaled screens, a layout for low windows; the first built on Magnar's PC. 2.13: seven meters, the scopes, the piano, the SID chip, the start and the opening of tunes made quicker. 2.12: the Christmas meter is lighter and keeps up with slower graphics cards. 2.11: heavy digi tunes open and jump at once, song lengths take in filter sweeps, a clearer instrument panel. 2.10: several tunes selected and carried, the sound first when the computer is busy, glides in the notes, the Dancer's clothes. 2.9: repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
 fireworks and Christmas sleigh. 2.6: the user's copy of
 HVSC keeps itself up to date (`HvscKeeper.cs`,
 `HvscPlaceWindow.cs`: asked once where it is to be kept, copied there, then updated; playlists follow
