@@ -102,7 +102,7 @@ internal sealed class TransportButton : Control, ICustomHitTest
                 return;
             _badge = value;
             _badgeText = value is { Length: > 0 }
-                ? new TextLayout(value, Typeface.Default, 9, SidPlayerPalette.Brush(SidPlayerPalette.VoiceColour(1)))
+                ? new TextLayout(value, Typeface.Default, 9, SidPlayerPalette.AccentBrush())
                 : null;
             InvalidateVisual();
         }
@@ -241,7 +241,7 @@ internal sealed class TransportButton : Control, ICustomHitTest
         context.FillRectangle(Brushes.Transparent, new Rect(Bounds.Size));
 
         var colour = !IsEnabled ? SidPlayerPalette.ControlDisabled
-            : _lit ? SidPlayerPalette.VoiceColour(1)
+            : _lit ? SidPlayerPalette.Accent
             : _hovered ? SidPlayerPalette.ControlHover
             : Quiet ? SidPlayerPalette.Subtitle : SidPlayerPalette.Control;
         double w = Bounds.Width, h = Bounds.Height;
@@ -249,7 +249,7 @@ internal sealed class TransportButton : Control, ICustomHitTest
         if (Round)
         {
             // The disc, lighter under the pointer; the glyph in the window's background on it.
-            var accent = SidPlayerPalette.VoiceColour(1);
+            var accent = SidPlayerPalette.Accent;
             var disc = !IsEnabled ? SidPlayerPalette.ControlDisabled
                 : _hovered ? Color.FromRgb((byte)Math.Min(255, accent.R + 24), (byte)Math.Min(255, accent.G + 24), (byte)Math.Min(255, accent.B + 24)) : accent;
             double radius = (Math.Min(w, h) / 2) - 1 - inset;
@@ -268,7 +268,7 @@ internal sealed class TransportButton : Control, ICustomHitTest
         // Under the pointer a setting glows: a soft wash of the accent spreading from its middle.
         if (Quiet && _glow > 0 && IsEnabled)
         {
-            var accent = SidPlayerPalette.VoiceColour(1);
+            var accent = SidPlayerPalette.Accent;
             var glow = new RadialGradientBrush
             {
                 Center = new RelativePoint(0.5, 0.5, RelativeUnit.Relative),
@@ -289,7 +289,7 @@ internal sealed class TransportButton : Control, ICustomHitTest
         // A setting that is on sits on a disc of its own: the accent, mostly the window's own colour.
         if (Quiet && _lit && IsEnabled)
         {
-            var accent = SidPlayerPalette.VoiceColour(1);
+            var accent = SidPlayerPalette.Accent;
             var bg = SidPlayerPalette.Background;
             var disc = Color.FromRgb((byte)(bg.R + (accent.R - bg.R) * 0.2), (byte)(bg.G + (accent.G - bg.G) * 0.2), (byte)(bg.B + (accent.B - bg.B) * 0.2));
             double r = (Math.Min(w, h) / 2) - 1 - inset;

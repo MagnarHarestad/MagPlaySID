@@ -33,9 +33,9 @@ internal sealed class StereoSlider : Control, ICustomHitTest
     private const double LineY = 27;
     private const double Dot = 4;
 
-    private static readonly Color Accent = SidPlayerPalette.VoiceColour(1);
+    private static Color Accent => SidPlayerPalette.Accent;
     private static readonly IPen TrackPen = RoundPen(SidPlayerPalette.PanelBorder);
-    private static readonly IPen LevelPen = RoundPen(Accent);
+    private static readonly IPen LevelPen = new Pen(SidPlayerPalette.AccentBrush(), 3, lineCap: PenLineCap.Round);
     private static readonly Typeface WordFace = new(FontFamily.Default, FontStyle.Normal, FontWeight.SemiBold);
 
     private readonly Dictionary<string, TextLayout> _words = [];

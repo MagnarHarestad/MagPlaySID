@@ -459,7 +459,7 @@ internal static class InfoWindow
 
     private static IBrush Brush(Color colour) => SidPlayerPalette.Brush(colour);
 
-    private static Color AccentColour => SidPlayerPalette.VoiceColour(1);
+    private static Color AccentColour => SidPlayerPalette.Accent;
 
     /// <summary>The title large, the composer under it in the accent, and the tags as pills.</summary>
     private static Control Header(InfoSheet sheet)

@@ -3,12 +3,14 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
-using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Avalonia.Media.TextFormatting;
 using MagPlay.C64;
 using MagPlaySid.Player;
+using Avalonia.Platform;
 using Avalonia.Rendering;
+using Avalonia.Rendering.SceneGraph;
+using Avalonia.Skia;
 
 namespace MagPlaySid;
 
@@ -17,8 +19,9 @@ namespace MagPlaySid;
 /// key lights in the voice's colour - the scopes' - as bright as its envelope, so a note's release
 /// fades on the key. Read from the chip itself at the sample being heard, so it shows what sounds -
 /// an arpeggio, a slide, a drum - in any tune, whatever the transcription makes of it. A 2SID or
-/// 3SID tune's other chips light keys too, each voice in the colour of its place on its chip. The
-/// keys can be struck, too - and slid across - for the window to do with as it will.
+/// 3SID tune's other chips light keys too, each voice in its own colour. The
+/// keys can be struck, too - and slid across - for the window to do with as it will. How they look is
+/// <see cref="PianoPainter"/>'s; the lamps over them move while a tune plays.
 /// </summary>
 internal sealed class PianoView : Control, ICustomHitTest
 {
@@ -26,33 +29,15 @@ internal sealed class PianoView : Control, ICustomHitTest
     /// lines and shapes it last drew - every move of the mouse tested them all.</summary>
     public bool HitTest(Point point) => new Rect(Bounds.Size).Contains(point);
 
-    private const int Octaves = 8;
-    private const int Keys = Octaves * 12;
-    private const int WhiteKeys = Octaves * 7;
-
-    /// <summary>The keys of an octave that are black.</summary>
-    private static readonly bool[] Black = [false, true, false, true, false, false, true, false, true, false, true, false];
-
-    /// <summary>Each semitone's white key, or for a black one the white key it sits after.</summary>
-    private static readonly int[] WhiteOf = [0, 0, 1, 1, 2, 3, 3, 4, 4, 5, 5, 6];
-
-    private static readonly Color Ivory = Color.FromRgb(0xC9, 0xC9, 0xD8);
-    private static readonly Color IvoryLow = Color.FromRgb(0xE2, 0xE2, 0xEE);
-    private static readonly Color Ebony = Color.FromRgb(0x16, 0x16, 0x22);
-    private static readonly Color EbonyEdge = Color.FromRgb(0x30, 0x30, 0x46);
-
-    /// <summary>A struck key's glow: warm, as candlelight on ivory.</summary>
-    private static readonly Color Struck = Color.FromRgb(0xFF, 0xDC, 0x8C);
-
-    /// <summary>The white keys' face, made once.</summary>
-    private static readonly IBrush IvoryFace = new Avalonia.Media.Immutable.ImmutableLinearGradientBrush(
-        [new Avalonia.Media.Immutable.ImmutableGradientStop(0, Ivory), new Avalonia.Media.Immutable.ImmutableGradientStop(1, IvoryLow)],
-        startPoint: new RelativePoint(0, 0, RelativeUnit.Relative), endPoint: new RelativePoint(0, 1, RelativeUnit.Relative));
+    private const int Octaves = PianoPainter.Octaves, Keys = PianoPainter.Keys;
 
     /// <summary>How brightly each key is lit by each voice, 0-1; and the frame's being worked out,
     /// to draw again only when a key's light has changed.</summary>
-    private double[,] _lit = new double[Keys, 3];
-    private double[,] _next = new double[Keys, 3];
+    private double[,] _lit = new double[Keys, PianoPainter.Colours];
+    private double[,] _next = new double[Keys, PianoPainter.Colours];
+
+    /// <summary>Whether the lights are a recording's notes, coloured by how high they are and not by their voice.</summary>
+    private bool _byHeight;
 
     /// <summary>The octaves' names, laid out once for the text's size - as TextLayouts, which keep
     /// their layout when drawn.</summary>
@@ -86,6 +71,7 @@ internal sealed class PianoView : Control, ICustomHitTest
     public PianoView()
     {
         Height = 64;
+        _paints = [new(this), new(this), new(this)];
         _glowTimer.Tick += (_, _) => Fade();
     }
 
@@ -147,27 +133,20 @@ internal sealed class PianoView : Control, ICustomHitTest
 
     // ------------------------------------------------------------------ where the keys are
 
-    private Rect KeysArea => new Rect(Bounds.Size).Deflate(new Thickness(4, 4, 4, 5));
-
     private Rect KeyRect(int key)
     {
-        var keys = KeysArea;
-        double white = keys.Width / WhiteKeys;
-        if (!Black[key % 12])
-            return new Rect(keys.X + (key / 12 * 7 + WhiteOf[key % 12]) * white, keys.Y, white, keys.Height);
-        double blackWidth = white * 0.6;
-        double x = keys.X + (key / 12 * 7 + WhiteOf[key % 12] + 1) * white - blackWidth / 2;
-        return new Rect(x, keys.Y, blackWidth, keys.Height * 0.62);
+        var (left, top, width, height) = PianoPainter.KeyAt(key, (float)Bounds.Width, (float)Bounds.Height);
+        return new Rect(left, top, width, height);
     }
 
     /// <summary>The key under a point: a black one first, as it lies over the white.</summary>
     private int? KeyAt(Point point)
     {
         for (int key = 0; key < Keys; key++)
-            if (Black[key % 12] && KeyRect(key).Contains(point))
+            if (PianoPainter.IsBlack(key) && KeyRect(key).Contains(point))
                 return key;
         for (int key = 0; key < Keys; key++)
-            if (!Black[key % 12] && KeyRect(key).Contains(point))
+            if (!PianoPainter.IsBlack(key) && KeyRect(key).Contains(point))
                 return key;
         return null;
     }
@@ -182,17 +161,17 @@ internal sealed class PianoView : Control, ICustomHitTest
     public void Update(ITunePlayback engine, long at, IReadOnlyList<bool> muted)
     {
         Array.Clear(_next);
+        _byHeight = engine is IPolyphonicTune;
         if (engine is IPolyphonicTune polyphonic)
         {
-            // Every note heard at once, coloured by where it lies: the bass, the middle, the top.
+            // Every note heard at once, coloured by how high it is.
             Span<(int Key, float Strength)> keys = stackalloc (int, float)[32];
             int count = polyphonic.KeysAt(at, keys);
             for (int i = 0; i < count; i++)
             {
                 int key = keys[i].Key;
-                int colour = key < 36 ? 2 : key < 60 ? 1 : 0;
                 if (key is >= 0 and < Keys)
-                    _next[key, colour] = Math.Max(_next[key, colour], Math.Sqrt(keys[i].Strength));
+                    _next[key, 0] = Math.Max(_next[key, 0], Math.Sqrt(keys[i].Strength));
             }
         }
         for (int voice = 0; voice < Math.Min(engine is IPolyphonicTune ? 0 : engine.Voices, muted.Count); voice++)
@@ -208,13 +187,18 @@ internal sealed class PianoView : Control, ICustomHitTest
 
             int key = (int)Math.Round(note);
             if (key is >= 0 and < Keys)
-                _next[key, voice % 3] = Math.Max(_next[key, voice % 3], Math.Sqrt(envelope / 255.0));
+                _next[key, voice % PianoPainter.Colours] = Math.Max(_next[key, voice % PianoPainter.Colours], Math.Sqrt(envelope / 255.0));
         }
 
-        // Drawn again only when a light has changed - held notes and silence need no new frame.
-        bool changed = false;
+        // The lamps move on by the time that has passed, but not by that of a pause.
+        double passed = _lampClock.IsRunning ? _lampClock.Elapsed.TotalSeconds : 0;
+        _lampClock.Restart();
+        _lamps += Math.Min(passed, 0.1);
+
+        // Drawn again only when a light has changed, or the lamps have come a little further.
+        bool changed = _lamps - _lampsDrawn >= _painter.LampStep;
         for (int key = 0; key < Keys && !changed; key++)
-            for (int voice = 0; voice < 3; voice++)
+            for (int voice = 0; voice < PianoPainter.Colours; voice++)
                 if (Math.Abs(_next[key, voice] - _lit[key, voice]) > 0.004)
                 {
                     changed = true;
@@ -232,60 +216,34 @@ internal sealed class PianoView : Control, ICustomHitTest
         InvalidateVisual();
     }
 
-    /// <summary>The piano with no key lit, drawn once for its size: only the lit keys are drawn anew each time.</summary>
-    private RenderTargetBitmap? _unlit;
-    private (Size Size, double Scale) _unlitFor;
+    /// <summary>How long the lamps have moved, and had when the piano was last drawn.</summary>
+    private readonly Stopwatch _lampClock = new();
+    private double _lamps, _lampsDrawn;
 
-    private RenderTargetBitmap Unlit()
-    {
-        double scale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
-        if (_unlit is not null && _unlitFor == (Bounds.Size, scale))
-            return _unlit;
-        _unlit?.Dispose();
-        _unlitFor = (Bounds.Size, scale);
-        _unlit = new RenderTargetBitmap(PixelSize.FromSize(Bounds.Size, scale), new Vector(96 * scale, 96 * scale));
-        using var context = _unlit.CreateDrawingContext();
-        context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.PanelBackground), new Rect(Bounds.Size));
-        var seam = SidPlayerPalette.Pen(SidPlayerPalette.PanelBorder);
-        for (int key = 0; key < Keys; key++)
-            if (!Black[key % 12])
-                context.DrawRectangle(IvoryFace, seam, new RoundedRect(KeyRect(key).Deflate(new Thickness(0.5, 0)), 0, 0, 3, 3));
-        for (int key = 0; key < Keys; key++)
-            if (Black[key % 12])
-                DrawBlack(context, key);
-        return _unlit;
-    }
-
-    private void DrawBlack(DrawingContext context, int key) =>
-        context.DrawRectangle(SidPlayerPalette.Brush(Ebony), SidPlayerPalette.Pen(EbonyEdge), new RoundedRect(KeyRect(key), 0, 0, 2, 2));
-
-    private bool IsLit(int key) => key is >= 0 and < Keys && (_lit[key, 0] > 0 || _lit[key, 1] > 0 || _lit[key, 2] > 0 || _glow[key] > 0);
+    /// <summary>The keys as they are to be painted, three in turn: the renderer may still be painting the one before.</summary>
+    private readonly Paint[] _paints;
+    private int _nextPaint;
+    private readonly PianoPainter _painter = new();
 
     public override void Render(DrawingContext context)
     {
         if (Bounds.Width < 1 || Bounds.Height < 1)
             return;
-        var unlit = Unlit();
-        // The part of the picture is told in its pixels, the place in the window's units: more pixels to a unit
-        // on a scaled screen.
-        context.DrawImage(unlit, new Rect(unlit.PixelSize.ToSize(1)), new Rect(unlit.Size));
-        context.DrawRectangle(SidPlayerPalette.Pen(SidPlayerPalette.PanelBorder), new Rect(Bounds.Size));
 
-        var keys = KeysArea;
-        double white = keys.Width / WhiteKeys;
-        for (int key = 0; key < Keys; key++)
-            if (!Black[key % 12] && IsLit(key))
-                Light(context, key, new RoundedRect(KeyRect(key).Deflate(new Thickness(1, 0, 1, 1)), 0, 0, 3, 3));
+        var paint = _paints[_nextPaint];
+        _nextPaint = (_nextPaint + 1) % _paints.Length;
+        paint.Bounds = new Rect(Bounds.Size);
+        var frame = paint.Frame;
+        frame.ByHeight = _byHeight;
+        (frame.Width, frame.Height, frame.Lamps, _lampsDrawn) = ((float)Bounds.Width, (float)Bounds.Height, _lamps, _lamps);
         for (int key = 0; key < Keys; key++)
         {
-            if (!Black[key % 12])
-                continue;
-            // Over the light of the white keys it lies on.
-            if (IsLit(key - 1) || IsLit(key + 1))
-                DrawBlack(context, key);
-            if (IsLit(key))
-                Light(context, key, new RoundedRect(KeyRect(key).Deflate(1), 0, 0, 2, 2));
+            for (int voice = 0; voice < PianoPainter.Colours; voice++)
+                frame.Lit[key * PianoPainter.Colours + voice] = (float)_lit[key, voice];
+            frame.Struck[key] = (float)_glow[key];
         }
+        context.Custom(paint);
+        context.DrawRectangle(SidPlayerPalette.Pen(SidPlayerPalette.PanelBorder), new Rect(Bounds.Size).Deflate(0.5));
 
         // C of each octave named under its key, as on the rows: C-0 to C-7.
         _labels ??= Enumerable.Range(0, Octaves)
@@ -293,26 +251,34 @@ internal sealed class PianoView : Control, ICustomHitTest
             .ToArray();
         for (int octave = 0; octave < Octaves; octave++)
         {
-            var label = _labels[octave];
-            double top = keys.Bottom - label.Height - 1;
-            // In the middle of its key; in a low keyboard, where the black keys reach down to it, clear of them to the left.
-            double left = top < KeyRect(1).Bottom ? 2 : (white - label.Width) / 2;
-            label.Draw(context, new Point(keys.X + octave * 7 * white + left, top));
+            var (label, key) = (_labels[octave], KeyRect(octave * 12));
+            double top = key.Bottom - PianoPainter.Front - label.Height;
+            // In the middle of its key; where the black keys reach down to it, clear of them to the left.
+            double left = top < KeyRect(1).Bottom ? 2 : (key.Width - label.Width) / 2;
+            label.Draw(context, new Point(key.X + left, top));
         }
     }
 
-    /// <summary>A key in the colours of the voices on it, each as bright as its envelope.</summary>
-    private void Light(DrawingContext context, int key, RoundedRect shape)
+    private sealed class Paint(PianoView view) : ICustomDrawOperation
     {
-        for (int voice = 0; voice < 3; voice++)
+        public readonly PianoPainter.Frame Frame = new();
+
+        public Rect Bounds { get; set; }
+
+        public bool HitTest(Point p) => false;
+
+        public bool Equals(ICustomDrawOperation? other) => false;
+
+        public void Dispose()
         {
-            double level = _lit[key, voice];
-            if (level <= 0)
-                continue;
-            var colour = SidPlayerPalette.VoiceColour(voice);
-            context.DrawRectangle(SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(colour, (int)(70 + 185 * level))), null, shape);
         }
-        if (_glow[key] > 0)
-            context.DrawRectangle(SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(Struck, (int)(230 * _glow[key]) / 8 * 8)), null, shape);
+
+        public void Render(ImmediateDrawingContext context)
+        {
+            if (context.TryGetFeature<ISkiaSharpApiLeaseFeature>() is not { } feature)
+                return;
+            using var lease = feature.Lease();
+            view._painter.Paint(lease.SkCanvas, Frame, lease.GrContext is not null);
+        }
     }
 }

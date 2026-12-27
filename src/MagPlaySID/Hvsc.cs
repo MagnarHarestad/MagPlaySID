@@ -85,8 +85,11 @@ internal static class Hvsc
     private static MusicCatalog Read(string list)
     {
         MusicCatalog catalog;
+        // What the program knows of the tunes read beside their list: a folder is shown by their own names.
+        var index = Task.Run(() => HvscIndex.Instance);
         using (var reader = new StreamReader(list, Encoding.Latin1))
             catalog = MusicCatalog.ParseSonglengths(reader, (int)(reader.BaseStream.Length / 80));
+        index.Wait();
         // Its words for searching made behind it: the list is shown without waiting for them.
         _ = Task.Run(catalog.Warm);
         return catalog;

@@ -20,7 +20,7 @@ namespace MagPlaySid;
 /// plays takes over below what is on screen, so nothing the listener can see changes. Clicking a
 /// voice's rows selects it. A 2SID or 3SID tune shows every chip's voices, in narrower columns.
 /// </summary>
-internal sealed class ScoreView : Control, ICustomHitTest
+internal sealed partial class ScoreView : Control, ICustomHitTest
 {
     /// <summary>Under the pointer anywhere in its bounds: tested so, not against each of the
     /// lines and shapes it last drew - every move of the mouse tested them all.</summary>
@@ -75,22 +75,6 @@ internal sealed class ScoreView : Control, ICustomHitTest
     /// <summary>How far down the rows each call of the tune lies, counted in rows.</summary>
     private double[] _placed = [0];
 
-    /// <summary>A digi's samples as played, each with its number - S01 the first heard - and the
-    /// call it starts on in the timeline shown, worked out again when that changes.</summary>
-    private IReadOnlyList<MagPlay.C64.DataRun> _samples = [];
-    private int[] _sampleNumbers = [];
-    private int[] _sampleCalls = [];
-    private ScoreTimeline? _sampleCallsFor;
-
-    /// <summary>Each sample's name, S01 on, and its line in the panel: made once, not every frame.</summary>
-    private string[] _sampleNames = [];
-    private string[] _sampleLines = [];
-
-    /// <summary>The column of the digi's samples, after the voices': there when the tune plays one.</summary>
-    private bool HasDigi => _samples.Count > 0;
-
-    private double DigiWidth => 7 * _charWidth;
-
     /// <summary>The width the rows and the panel take.</summary>
     public double ContentWidth => TrackerWidth + Gap + PanelWidth;
 
@@ -98,9 +82,7 @@ internal sealed class ScoreView : Control, ICustomHitTest
 
     private int Voices => _score?.Voices.Length ?? 3;
 
-    private double TrackerWidth => Voices * VoiceWidth + (Voices - 1) * Gap + (HasDigi ? Gap + DigiWidth : 0);
-
-    private double DigiLeft => Voices * (VoiceWidth + Gap);
+    private double TrackerWidth => DigiLeft(_digi.Length) - Gap;
 
     private double PanelWidth => 30 * _charWidth;
 
@@ -134,50 +116,6 @@ internal sealed class ScoreView : Control, ICustomHitTest
         _placed = score is not null && timeline is not null ? Placed(score, timeline) : [0];
         _call = 0;
         ShowSamples([]);
-        _selected = Math.Min(_selected, Voices - 1);
-        Width = ContentWidth;
-        InvalidateVisual();
-    }
-
-    /// <summary>The samples a digi plays, shown in a column of their own beside the voices: the
-    /// row each starts on named by its number.</summary>
-    public void ShowSamples(IReadOnlyList<MagPlay.C64.DataRun> samples)
-    {
-        _samples = samples;
-        var numbers = new Dictionary<int, int>();
-        var starts = new List<int>();
-        var bytes = new List<int>();
-        _sampleNumbers = new int[samples.Count];
-        for (int i = 0; i < samples.Count; i++)
-        {
-            if (!numbers.TryGetValue(samples[i].Start, out int number))
-            {
-                numbers[samples[i].Start] = number = numbers.Count + 1;
-                starts.Add(samples[i].Start);
-                bytes.Add(0);
-            }
-            _sampleNumbers[i] = number;
-            bytes[number - 1] = Math.Max(bytes[number - 1], samples[i].Address - samples[i].Start + 1);
-        }
-        // Index 0 unused: a sample's number is its place.
-        _sampleNames = ["", .. starts.Select((_, n) => $"S{n + 1:D2}")];
-        _sampleLines = [.. starts.Select((start, n) => $"S{n + 1:D2}  ${start:X4}  {bytes[n],5} bytes")];
-        _sampleCallsFor = null;
-        if (!HasDigi && _selected >= Voices)
-            _selected = Voices - 1;
-        Width = ContentWidth;
-        InvalidateVisual();
-    }
-
-    /// <summary>The call each sample starts on, by the timeline shown.</summary>
-    private int[] SampleCalls(ScoreTimeline timeline)
-    {
-        if (_sampleCallsFor != timeline)
-        {
-            _sampleCalls = [.. _samples.Select(s => Math.Max(0, timeline.CallAt(s.Cycle)))];
-            _sampleCallsFor = timeline;
-        }
-        return _sampleCalls;
     }
 
     /// <summary>
@@ -238,8 +176,7 @@ internal sealed class ScoreView : Control, ICustomHitTest
         (_before, _beforeTimeline, _seam) = (was, wasTimeline, seam);
         (_score, _timeline, _rows, _firstOwn, _placed) = (score, timeline, rows, firstOwn, placed);
         _call = nowCall + into;
-        Width = ContentWidth;
-        InvalidateVisual();
+        LayOut();
     }
 
     /// <summary>The score before let go, once its rows have left the view or the tune has gone back to them.</summary>
@@ -327,19 +264,21 @@ internal sealed class ScoreView : Control, ICustomHitTest
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         double x = e.GetPosition(this).X;
-        for (int v = 0; v < Voices; v++)
+        for (int place = 0; place < _shown.Length; place++)
         {
-            double left = v * (VoiceWidth + Gap);
-            if (x >= left && x < left + VoiceWidth)
+            if (x >= VoiceLeft(place) && x < VoiceLeft(place) + VoiceWidth)
             {
-                _selected = v;
+                _selected = _shown[place];
                 InvalidateVisual();
             }
         }
-        if (HasDigi && x >= DigiLeft && x < DigiLeft + DigiWidth)
+        for (int c = 0; c < _digi.Length; c++)
         {
-            _selected = Voices;
-            InvalidateVisual();
+            if (x >= DigiLeft(c) && x < DigiLeft(c) + DigiWidth)
+            {
+                _selected = Voices + c;
+                InvalidateVisual();
+            }
         }
         base.OnPointerPressed(e);
     }
@@ -357,116 +296,33 @@ internal sealed class ScoreView : Control, ICustomHitTest
         {
             context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(SidPlayerPalette.Title, 18)),
                                   new Rect(0, line, TrackerWidth, RowHeight));
-            for (int v = 0; v < Voices; v++)
-                DrawVoice(context, score, timeline, v, v * (VoiceWidth + Gap), line, bounds.Height);
-            if (HasDigi)
-                DrawDigi(context, timeline, line, bounds.Height);
+            for (int place = 0; place < _shown.Length; place++)
+                DrawVoice(context, score, timeline, _shown[place], VoiceLeft(place), line, bounds.Height);
+            for (int c = 0; c < _digi.Length; c++)
+                DrawDigi(context, timeline, c, line, bounds.Height);
         }
 
-        for (int v = 0; v < Voices; v++)
+        for (int place = 0; place < _shown.Length; place++)
         {
-            double left = v * (VoiceWidth + Gap);
-            var colour = SidPlayerPalette.VoiceColour(v % 3);
+            int v = _shown[place];
+            double left = VoiceLeft(place);
+            var colour = SidPlayerPalette.VoiceColour(v);
             Text(context, Name(v), left + 4, 5 * _scale, v == _selected ? colour : SidPlayerPalette.WithAlpha(colour, 140), bold: true);
             if (v == _selected)
                 context.FillRectangle(SidPlayerPalette.Brush(colour), new Rect(left, HeaderHeight - 3, VoiceWidth, 2));
         }
-        if (HasDigi)
+        for (int c = 0; c < _digi.Length; c++)
         {
-            bool chosen = _selected == Voices;
-            Text(context, "DIGI", DigiLeft + 4, 5 * _scale, chosen ? SidPlayerPalette.Digi : SidPlayerPalette.WithAlpha(SidPlayerPalette.Digi, 140), bold: true);
+            bool chosen = _selected == Voices + c;
+            Text(context, _digi[c].Name, DigiLeft(c) + 4, 5 * _scale, chosen ? SidPlayerPalette.Digi : SidPlayerPalette.WithAlpha(SidPlayerPalette.Digi, 140), bold: true);
             if (chosen)
-                context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.Digi), new Rect(DigiLeft, HeaderHeight - 3, DigiWidth, 2));
+                context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.Digi), new Rect(DigiLeft(c), HeaderHeight - 3, DigiWidth, 2));
         }
 
         if (_selected >= Voices)
-            DrawSamplePanel(context, timeline, TrackerWidth + Gap);
+            DrawSamplePanel(context, score, timeline, _selected - Voices, TrackerWidth + Gap);
         else
             DrawPanel(context, score, timeline, TrackerWidth + Gap, bounds.Height);
-    }
-
-    // ------------------------------------------------------------------ the digi
-
-    /// <summary>The digi's column: on the rows of the voice with the most, each sample by its number
-    /// on the row it starts in, and the rows between dotted as a tracker's empty rows are.</summary>
-    private void DrawDigi(DrawingContext context, ScoreTimeline timeline, double line, double height)
-    {
-        var rows = _rows.MaxBy(r => r.Count);
-        if (rows is not { Count: > 0 })
-            return;
-
-        var calls = SampleCalls(timeline);
-        int now = Math.Max(0, RowAt(rows, (int)Math.Floor(_call)));
-        double at = PlacedAt(_call);
-        double Y(int i) => line + (PlacedAt(rows[i].Call) - at) * RowHeight;
-        int first = now;
-        while (first > 0 && Y(first - 1) > HeaderHeight - RowHeight)
-            first--;
-
-        // The first sample starting on or after the first row drawn, and on from there.
-        int sample = 0;
-        while (sample < calls.Length && calls[sample] < rows[first].Call)
-            sample++;
-        double last = double.NegativeInfinity;
-        for (int i = first; i < rows.Count && Y(i) < height; i++)
-        {
-            int end = i + 1 < rows.Count ? rows[i + 1].Call : int.MaxValue;
-            int starts = -1;
-            while (sample < calls.Length && calls[sample] < end)
-            {
-                if (starts < 0)
-                    starts = sample;
-                sample++;
-            }
-
-            double y = Y(i);
-            if (y - last < RowHeight * TooClose)
-                continue;
-            last = y;
-            bool sounding = i == now;
-            if (starts >= 0)
-                Text(context, _sampleNames[_sampleNumbers[starts]], DigiLeft + 4, y + 1, sounding ? SidPlayerPalette.Title : SidPlayerPalette.Digi, bold: sounding);
-            else
-                Text(context, "...", DigiLeft + 4, y + 1, sounding ? SidPlayerPalette.Title : SidPlayerPalette.WithAlpha(SidPlayerPalette.Subtitle, 110), bold: sounding);
-        }
-    }
-
-    /// <summary>The digi's samples listed, the one playing lit: each where it is in the tune's
-    /// memory and how many bytes it is, at the longest it was played.</summary>
-    private void DrawSamplePanel(DrawingContext context, ScoreTimeline timeline, double left)
-    {
-        double y = 5 * _scale;
-        Text(context, "DIGI", left, y, SidPlayerPalette.Digi, bold: true);
-        y += RowHeight;
-        Text(context, "Samples through the volume", left, y, SidPlayerPalette.Subtitle);
-        y += RowHeight * 1.5;
-
-        // The last sample started by now, if it is still being read.
-        long cycle = timeline.CycleOf((int)Math.Floor(_call));
-        int low = 0, high = _samples.Count - 1, latest = -1;
-        while (low <= high)
-        {
-            int middle = (low + high) / 2;
-            if (_samples[middle].Cycle <= cycle)
-            {
-                latest = middle;
-                low = middle + 1;
-            }
-            else
-            {
-                high = middle - 1;
-            }
-        }
-        int playing = latest >= 0 && cycle <= _samples[latest].LastCycle ? _sampleNumbers[latest] : -1;
-
-        for (int n = 0; n < _sampleLines.Length && y < Bounds.Height - RowHeight; n++)
-        {
-            bool lit = playing == n + 1;
-            if (lit)
-                context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(SidPlayerPalette.Digi, 60)), new Rect(left - 4, y, PanelWidth, RowHeight));
-            Text(context, _sampleLines[n], left, y + 1, lit ? SidPlayerPalette.Title : SidPlayerPalette.Control, bold: lit);
-            y += RowHeight;
-        }
     }
 
     // ------------------------------------------------------------------ the rows
@@ -478,7 +334,7 @@ internal sealed class ScoreView : Control, ICustomHitTest
         if (rows.Count == 0)
             return;
 
-        var colour = SidPlayerPalette.VoiceColour(v % 3);
+        var colour = SidPlayerPalette.VoiceColour(v);
         int now = Math.Max(0, RowAt(rows, (int)Math.Floor(_call)));
         using var clip = context.PushClip(new Rect(left - 6, HeaderHeight, VoiceWidth + 6, height - HeaderHeight));
         double at = PlacedAt(_call);
@@ -584,7 +440,8 @@ internal sealed class ScoreView : Control, ICustomHitTest
     /// The instrument of the voice chosen: its envelope, and what its wave, its pulse and the filter are set to and
     /// going through. Each part has its own place, and as many rows whatever is in it - so what is
     /// looked at stays where it is, from one instrument to the next. A tune changes these up to fifty times a second
-    /// and more, which is only flashing to look at: what is shown is held long enough to be read.
+    /// and more, which is only flashing to look at: what is shown is held long enough to be read. Only the pulse width
+    /// and the cutoff are always those of the call sounding.
     /// </summary>
     private void DrawPanel(DrawingContext context, MagPlay.Score.Score score, ScoreTimeline timeline, double left, double height)
     {
@@ -597,10 +454,11 @@ internal sealed class ScoreView : Control, ICustomHitTest
             at = call;
         }
         double rate = timeline.Calls > 1 ? (timeline.Calls - 1) / Math.Max(1e-9, (timeline.CycleOf(timeline.Calls - 1) - timeline.CycleOf(0)) / Machines.ClockHz(score.Machine)) : 50;
-        // The numbers are read a few times a second.
+        // What the filter is said to do is read a few times a second; the pulse width and the cutoff are those of
+        // the call sounding, always.
         int read = call - call % Math.Max(1, (int)(rate / ReadingsASecond));
         var position = timeline.PositionOf(_selected, call);
-        var colour = SidPlayerPalette.VoiceColour(_selected % 3);
+        var colour = SidPlayerPalette.VoiceColour(_selected);
         var dim = SidPlayerPalette.Subtitle;
         double top = 5 * _scale, gap = 8 * _scale;
 
@@ -652,9 +510,9 @@ internal sealed class ScoreView : Control, ICustomHitTest
 
         // The width as a share of the period, as a pulse is thought of: 800 is half.
         Text(context, "PULSE", left, pulse, colour, bold: true);
-        int width = timeline.SoundAt(_selected, read).Pulse;
+        int width = timeline.SoundAt(_selected, call).Pulse;
         var ink = Mixed(dim, SidPlayerPalette.Title, _lit[2]);
-        Text(context, width.ToString("X3"), left + 6 * _charWidth, pulse, ink, bold: _lit[2] >= 0.5);
+        Hex(context, width, left + 6 * _charWidth, pulse, ink, bold: _lit[2] >= 0.5);
         Text(context, $"{width * 100 / 4096,2}%", left + 10 * _charWidth, pulse, ink);
         // The bar glides: the middle of the widths just heard.
         int heard = Math.Min(call + 1, Math.Max(1, (int)(rate * 0.25)));
@@ -670,7 +528,7 @@ internal sealed class ScoreView : Control, ICustomHitTest
 
     // ------------------------------------------------------------------ holding what is shown
 
-    /// <summary>How many times a second the numbers in the panel are read.</summary>
+    /// <summary>How many times a second the filter's resonance, and how its cutoff moves, are read.</summary>
     private const int ReadingsASecond = 5;
 
     /// <summary>The seconds an instrument stays in the panel at the least, and a page of a program after the last of
@@ -732,14 +590,14 @@ internal sealed class ScoreView : Control, ICustomHitTest
 
     /// <summary>
     /// The filter, from <paramref name="y"/> down to <paramref name="bottom"/>: the types it is set to and the
-    /// voices that go through it, lit; its resonance, 0 to F; its cutoff, 000 to 7FF, and how much that moves a call,
-    /// both as they were at the call <paramref name="read"/>; and the cutoff's curve.
+    /// voices that go through it, lit; its cutoff now, 000 to 7FF; its resonance, 0 to F, and how much the cutoff
+    /// moves a call, both as they were at the call <paramref name="read"/>; and the cutoff's curve.
     /// </summary>
     private void DrawFilter(DrawingContext context, MagPlay.Score.Score score, ScoreTimeline timeline, double at, int read, double rate,
                             double left, double y, double bottom)
     {
         int chip = Math.Min(_selected / 3, score.Chips - 1), call = (int)at;
-        var (cutoff, control, _) = timeline.FilterAt(read, chip);
+        int cutoff = timeline.FilterAt(call, chip).Cutoff, control = timeline.FilterAt(read, chip).Control;
         var colour = SidPlayerPalette.Digi;
         var dim = SidPlayerPalette.Subtitle;
 
@@ -764,7 +622,7 @@ internal sealed class ScoreView : Control, ICustomHitTest
 
         Text(context, "voices", left, y, dim);
         for (int voice = 0; voice < 3; voice++)
-            Lamp(context, $"{voice + 1}", 10 + 3 * voice, left, y, _lit[voice], SidPlayerPalette.VoiceColour(voice));
+            Lamp(context, $"{voice + 1}", 10 + 3 * voice, left, y, _lit[voice], SidPlayerPalette.VoiceColour((chip * 3) + voice));
         Lamp(context, "EXT", 19, left, y, _lit[3], dim);
         y += RowHeight;
 
@@ -790,7 +648,7 @@ internal sealed class ScoreView : Control, ICustomHitTest
         if (movedAt < read && read - movedAt >= every)
             moved = 0;
         Text(context, "cutoff", left, y, dim);
-        Text(context, cutoff.ToString("X3"), left + 10 * _charWidth, y, ink, bold: used >= 0.5);
+        Hex(context, cutoff, left + 10 * _charWidth, y, ink, bold: used >= 0.5);
         Text(context, moved == 0 ? "steady" : every == 1 ? $"{Add(moved)} a call" : $"{Add(moved)} in {every} calls", left + 14 * _charWidth, y, moved != 0 ? Mixed(dim, SidPlayerPalette.Control, used) : dim);
         y += RowHeight + 3 * _scale;
 
@@ -997,4 +855,14 @@ internal sealed class ScoreView : Control, ICustomHitTest
 
     private void Text(DrawingContext context, string text, double x, double y, Color ink, bool bold = false) =>
         Measure(text, ink, bold).Draw(context, new Point(x, y));
+
+    private static readonly string[] HexDigits = [.. "0123456789ABCDEF".Select(c => c.ToString())];
+
+    /// <summary>A number of three hexadecimal digits that changes on nearly every call, a digit at a time: text laid
+    /// out is kept to be drawn again, and whole numbers would soon be thousands of them.</summary>
+    private void Hex(DrawingContext context, int value, double x, double y, Color ink, bool bold)
+    {
+        for (int digit = 2; digit >= 0; digit--, x += _charWidth)
+            Text(context, HexDigits[(value >> (4 * digit)) & 0xF], x, y, ink, bold);
+    }
 }

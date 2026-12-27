@@ -98,18 +98,10 @@ internal sealed class MusicFolder(Collection from, string name, string path, Mus
 /// with each song's length; Modland's from its allmods.txt, every file by its size and path - as
 /// folders to browse and words to search.
 /// </summary>
-internal sealed class MusicCatalog
+internal sealed partial class MusicCatalog
 {
     private readonly Dictionary<string, MusicTune> _byPath;
     private readonly Dictionary<string, MusicFolder> _folders = new(StringComparer.OrdinalIgnoreCase);
-    private readonly object _searchMade = new();
-    private MusicTune[]? _all;
-
-    /// <summary>Every tune's path made plain for searching (<see cref="Plain"/>), one after another
-    /// in <see cref="_all"/>'s order, tune i's from _starts[i] to _starts[i + 1]: one block, not a
-    /// string for each of 166,000 tunes for the collector to go through again and again.</summary>
-    private char[]? _searched;
-    private int[]? _starts;
 
     /// <summary>The folder the last tune added went into, by its path: a list is in order, so the next
     /// tune is most often in the same folder, found without a path made for each of its folders.</summary>
@@ -305,118 +297,10 @@ internal sealed class MusicCatalog
             Arrange(inner);
     }
 
-    /// <summary>The tunes whose path holds every word typed - "rob hubbard" finds Hubbard_Rob's,
-    /// "monty run" Monty_on_the_Run - in any case, with or without accents: those whose own name
-    /// holds them all first, then those whose folder does; at most <paramref name="most"/>.</summary>
-    public IReadOnlyList<MusicTune> Search(string text, int most)
-    {
-        var words = Plain(text).Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (words.Length == 0)
-            return [];
-        lock (_searchMade)
-        {
-            if (_searched is null)
-                MakeSearchable();
-        }
-        var all = _all!;
-        var searched = _searched!;
-        var starts = _starts!;
-        var named = new List<MusicTune>();
-        var inFolder = new List<MusicTune>();
-        for (int i = 0; i < all.Length && named.Count < most; i++)
-        {
-            var path = searched.AsSpan(starts[i], starts[i + 1] - starts[i]);
-            if (!HoldsAll(path, words))
-                continue;
-            var name = path[(path.LastIndexOf('/') + 1)..];
-            (HoldsAll(name, words) ? named : inFolder).Add(all[i]);
-        }
-        return [.. named.Concat(inFolder).Take(most)];
-    }
-
-    private static bool HoldsAll(ReadOnlySpan<char> text, string[] words)
-    {
-        foreach (string word in words)
-            if (text.IndexOf(word, StringComparison.Ordinal) < 0)
-                return false;
-        return true;
-    }
-
-    /// <summary>The tunes in order of their paths, and the paths made plain into one block.</summary>
-    private void MakeSearchable()
-    {
-        var all = _byPath.Values.ToArray();
-        Array.Sort(all, (a, b) => string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase));
-        // Most paths are plain letters, made plain as they go into the block; the few that are not
-        // made plain first, as they may come out shorter.
-        var odd = new Dictionary<int, string>();
-        int length = 0;
-        for (int i = 0; i < all.Length; i++)
-        {
-            string path = all[i].Path;
-            if (Ascii.IsValid(path))
-                length += path.Length;
-            else
-                length += (odd[i] = Plain(path)).Length;
-        }
-        var searched = new char[length];
-        var starts = new int[all.Length + 1];
-        int at = 0;
-        for (int i = 0; i < all.Length; i++)
-        {
-            starts[i] = at;
-            if (odd.TryGetValue(i, out var plain))
-            {
-                plain.CopyTo(searched.AsSpan(at));
-                at += plain.Length;
-                continue;
-            }
-            foreach (char c in all[i].Path)
-                searched[at++] = PlainAscii(c);
-        }
-        starts[all.Length] = at;
-
-        var folders = _folders.Values.Where(f => f.Tunes.Count > 0).ToArray();
-        Array.Sort(folders, (a, b) => string.Compare(a.Path, b.Path, StringComparison.OrdinalIgnoreCase));
-        _folderNames = [.. folders.Select(f => Plain(f.Name))];
-        _searchedFolders = folders;
-        (_all, _starts, _searched) = (all, starts, searched);
-    }
-
-    /// <summary>The folders of tunes whose name holds every word typed - "hubbard" finds Hubbard_Rob -
-    /// in the collection's order; at most <paramref name="most"/>. The folders that only sort others -
-    /// HVSC's "H" - are not offered.</summary>
-    public IReadOnlyList<MusicFolder> SearchFolders(string text, int most)
-    {
-        var words = Plain(text).Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (words.Length == 0)
-            return [];
-        lock (_searchMade)
-        {
-            if (_searched is null)
-                MakeSearchable();
-        }
-        var folders = _searchedFolders!;
-        var names = _folderNames!;
-        var found = new List<MusicFolder>();
-        for (int i = 0; i < folders.Length && found.Count < most; i++)
-            if (HoldsAll(names[i], words))
-                found.Add(folders[i]);
-        return found;
-    }
-
-    /// <summary>The folders with tunes of their own in order of their paths, and their names made plain.</summary>
-    private MusicFolder[]? _searchedFolders;
-    private string[]? _folderNames;
-
-    /// <summary>The words of every path made ready, off the UI thread - after the list is shown: the
-    /// first search is then as quick as the rest.</summary>
-    public void Warm() => Search("warm", 1);
-
     private static char PlainAscii(char c) => c is '_' or '-' ? ' ' : char.ToLowerInvariant(c);
 
     /// <summary>Lower case, without accents, a word's parts apart: "Mötley_Crüe" is "motley crue".</summary>
-    private static string Plain(string text)
+    internal static string Plain(string text)
     {
         // Most names are plain letters already: made so in one go, not taken apart for accents.
         if (Ascii.IsValid(text))

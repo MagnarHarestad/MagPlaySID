@@ -62,7 +62,7 @@ internal sealed class DireView : Control, ICustomHitTest
 
         foreach (var (voice, envelope) in started[..count])
         {
-            var colour = SidPlayerPalette.VoiceColour(voice % 3);
+            var colour = SidPlayerPalette.MeterColour(voice);
             uint argb = 0xFF000000u | ((uint)colour.R << 16) | ((uint)colour.G << 8) | colour.B;
             _world.Strike(BeatOf(voice, low, high), voice, argb, Math.Clamp(0.4f + (envelope / 255f), 0.4f, 1.2f));
         }

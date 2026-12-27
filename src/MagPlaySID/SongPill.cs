@@ -121,7 +121,7 @@ internal sealed class SongPill : Control, ICustomHitTest
 
     public override void Render(DrawingContext context)
     {
-        var accent = SidPlayerPalette.VoiceColour(1);
+        var accent = SidPlayerPalette.Accent;
         double size = Math.Min(Bounds.Width, Bounds.Height);
         var centre = new Point(Bounds.Width / 2, Bounds.Height / 2);
         double ring = 2 * _scale;
@@ -144,8 +144,7 @@ internal sealed class SongPill : Control, ICustomHitTest
         // The song's progress, clockwise from the top, in the accent on the dark track.
         if (_lit && _progress > 0)
         {
-            var pen = _arc ??= new Avalonia.Media.Immutable.ImmutablePen(
-                (Avalonia.Media.IImmutableBrush)SidPlayerPalette.Brush(accent), ring, lineCap: PenLineCap.Round);
+            var pen = _arc ??= new Pen(SidPlayerPalette.AccentBrush(), ring, lineCap: PenLineCap.Round);
             if (_progress >= 0.999)
                 context.DrawEllipse(null, pen, centre, radius, radius);
             else

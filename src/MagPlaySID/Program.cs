@@ -20,6 +20,12 @@ internal static class Program
             Environment.Exit(Dj.VoiceServer.Run(args));
             return;
         }
+        // After an update: the old version waited for.
+        args = AppUpdate.Starting(args);
+        // Started again while it runs, by a tune double-clicked: the window there plays it, and this one ends.
+        if (OneWindow.HandedOver(args))
+            return;
+        AppUpdate.TidyUp();
         // No full collection that stops every thread while the music plays, when one can be done
         // alongside: a stop of the sound's thread is a gap in the sound.
         System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency;
@@ -28,8 +34,6 @@ internal static class Program
         ProgramPriority.Raise();
         WindowPriority.Raise(ThreadPriority.Highest);
         AudioOutput.Open = PortAudioOutput.Open;
-        // After an update: the old version waited for; what it moved aside removed.
-        args = AppUpdate.Starting(args);
         args = Graphics.Choose(args);
         Graphics.Apply(BuildAvaloniaApp()).StartWithClassicDesktopLifetime(args);
     }
@@ -54,14 +58,17 @@ internal sealed class App : Application
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
         {
-            var window = new PlayerWindow(desktop.Args?.FirstOrDefault(File.Exists));
+            var window = new PlayerWindow();
             desktop.MainWindow = window;
+            OneWindow.Attend(window, OneWindow.FilesIn(desktop.Args ?? []));
             // On a Mac a file opened from Finder comes as an event, at start or while running.
             if (TryGetFeature(typeof(IActivatableLifetime)) is IActivatableLifetime activatable)
                 activatable.Activated += (_, e) =>
                 {
-                    if (e is FileActivatedEventArgs files)
-                        window.OpenGiven(files.Files.Select(f => f.TryGetLocalPath()).OfType<string>().ToList());
+                    if (e is not FileActivatedEventArgs files)
+                        return;
+                    window.OpenGiven(files.Files.Select(f => f.TryGetLocalPath()).OfType<string>().ToList());
+                    window.ComeForward();
                 };
         }
 

@@ -62,10 +62,28 @@ public static class Music
         if (recording.Calls.Count < 2)
             return null;
         Frames(recording, out var rises);
+        // The digi's notes tell them where the voices play too few to.
+        if (rises.Sum(r => r.Count) < NotesToTellRows && recording.Digi is { } digi)
+            rises = [.. digi.Channels.Select(channel => channel.Where(n => n.Starts).Select(n => CallOf(recording, n.Cycle)).ToList())];
         if (rises.Sum(r => r.Count) < NotesToTellRows)
             return null;
         var grid = Grid.Of(rises);
         return grid is { A: 1, B: 1 } ? null : grid;
+    }
+
+    /// <summary>The call sounding at <paramref name="cycle"/>.</summary>
+    private static int CallOf(Recording recording, long cycle)
+    {
+        int low = 0, high = recording.Calls.Count;
+        while (low < high)
+        {
+            int middle = (low + high) / 2;
+            if (recording.Calls[middle] <= cycle)
+                low = middle + 1;
+            else
+                high = middle;
+        }
+        return Math.Max(0, low - 1);
     }
 
     /// <summary>Note starts it takes to go by a recording's rows.</summary>
@@ -303,6 +321,20 @@ public static class Music
         private int Period => Funk ? A + B : A;
 
         public int CallOf(int row) => Origin + row / (Funk ? 2 : 1) * Period + (Funk && (row & 1) == 1 ? A : 0);
+
+        /// <summary>The calls its rows start on, up to <paramref name="calls"/>.</summary>
+        public List<int> Calls(int calls)
+        {
+            var starts = new List<int>();
+            int shift = 0;
+            for (int row = 0, call = CallOf(0); call < calls; call = Shifts is null ? CallOf(++row) : call + A)
+            {
+                while (Shifts is not null && shift < Shifts.Count && Shifts[shift] <= call)
+                    call = Shifts[shift++];
+                starts.Add(call);
+            }
+            return starts;
+        }
 
         /// <summary>The grid Import SID fits to the notes' starts, on the phase that delays them
         /// least - a player that starts some notes a call late, or early, has them delayed by one,

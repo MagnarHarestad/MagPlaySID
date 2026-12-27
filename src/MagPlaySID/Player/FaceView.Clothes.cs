@@ -461,7 +461,7 @@ internal sealed partial class FaceView
         public Garment Worn = new();
 
         /// <summary>Smooth noise from -1 to 1, its hills about one unit across.</summary>
-        private static float Noise(float x, float y, float z = 0)
+        public static float Noise(float x, float y, float z = 0)
         {
             int xi = (int)MathF.Floor(x), yi = (int)MathF.Floor(y), zi = (int)MathF.Floor(z);
             float fx = x - xi, fy = y - yi, fz = z - zi;
@@ -497,6 +497,8 @@ internal sealed partial class FaceView
             float down = Vector3.Dot(from, arm);
             bool onArm = down > 0.03f && (from - (arm * down)).Length() < 0.058f;
 
+            // The strap of the quiver, from over her right shoulder down to her left side.
+            float strap = 0.0095f - MathF.Abs(((p.X + 0.1f) * 0.905f) + ((p.Z - 1.56f) * 0.426f)) + Tear(p, 0.0015f);
             if (p.Z > 1.2f && p.Z < 1.62f && !onArm)
             {
                 if (p.Y < -0.045f && x < 0.18f)
@@ -521,9 +523,13 @@ internal sealed partial class FaceView
                 var side1 = Vector3.Normalize(Vector3.Cross(way, new Vector3(0.25f, -1, 0.45f)));
                 if (share is > 0 and < 1.03f && n.Y < 0.35f)
                     most = MathF.Max(most, 0.006f - MathF.Abs(Vector3.Dot(q - a, side1)) + Tear(p, 0.0028f));
+                most = MathF.Max(most, strap);
                 if (p.Y > -0.034f && x < 0.075f)
                     most = MathF.Max(most, 0.006f - MathF.Abs(p.Z - 1.562f - (0.12f * (p.Y + 0.028f))) + Tear(p, 0.0028f));
             }
+
+            if (p.Z is > 1.0f and <= 1.2f && !onArm)
+                most = MathF.Max(most, strap);
 
             if (p.Z > 0.68f && p.Z < 0.98f && x < 0.21f)
             {

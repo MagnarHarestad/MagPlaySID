@@ -200,7 +200,7 @@ internal sealed class ModuleView : Control, ICustomHitTest
         for (int c = 0; c < module.Channels; c++)
         {
             double left = RowNumberWidth + Gap + c * (ChannelWidth + Gap);
-            Text(context, $"CH {c + 1}", left, 5 * _scale, SidPlayerPalette.VoiceColour(c % 3), bold: true);
+            Text(context, $"CH {c + 1}", left, 5 * _scale, SidPlayerPalette.VoiceColour(c), bold: true);
         }
         Text(context, _patternText, 0, 5 * _scale, SidPlayerPalette.Subtitle);
 
@@ -286,7 +286,7 @@ internal sealed class ModuleView : Control, ICustomHitTest
             bool empty = empties[r * module.Channels + c];
             var ink = heard ? SidPlayerPalette.Title
                 : empty ? SidPlayerPalette.WithAlpha(SidPlayerPalette.Subtitle, 110)
-                : SidPlayerPalette.WithAlpha(SidPlayerPalette.VoiceColour(c % 3), 220);
+                : SidPlayerPalette.WithAlpha(SidPlayerPalette.VoiceColour(c), 220);
             Text(context, text, RowNumberWidth + Gap + c * (ChannelWidth + Gap), y + 1, ink, bold: heard);
         }
     }

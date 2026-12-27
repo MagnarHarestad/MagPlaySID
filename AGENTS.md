@@ -91,6 +91,15 @@ push or a tag, and none builds Windows or Linux.
   `UpdateCheck.cs` / `AppUpdate.cs` (updates), `Player/` (the meters and the tracker view).
 - `src/MagSid.*`, `src/MagPlay.*` - the C64 and SID emulation, playback, audio output, tracker modules,
   sheet music; `README.md` has the full list. `docs/PLAN.md` - how it fits together.
+- **One window** (`OneWindow.cs`): Windows and Linux start the program again for each tune double-clicked. The first to
+  start keeps `running.lock` beside the settings locked; one started later sends it its files through a pipe and ends. Files
+  that come within 0.3 s of each other are opened as one playlist, as Explorer starts one program per file. So a build started
+  while MagPlaySID runs from `publish-latest` only brings that window forward: close it first. Only `--graphics=` with
+  another way than the one kept starts a second one. A Mac needs none of it: it sends the running program an event.
+- **Media keys** (`MediaKeys.cs`): the system hands them to the program that says it plays. `Refresh` tells it what plays, and
+  a key does what the window's button does (`PressMediaKey`). Windows: the media transport controls, WinRT called as plain COM;
+  Linux: an MPRIS player on D-Bus, with the library Avalonia brings. Both can be driven from another program without a window
+  to be seen: `GlobalSystemMediaTransportControlsSessionManager` from PowerShell, `gdbus` in WSL. A Mac has none yet.
 - **Films** (`Video/`): `FilmFile.Open` tries the computer's own engine - `MediaFoundation.cs` on
   Windows, `AppleFilm.cs` (AVFoundation) on a Mac - then `FfmpegFilm.cs`, which runs an installed
   ffmpeg. `VideoDecoder` lays sound and picture on the film's clock; `FilmTiming.cs` puts right the
@@ -113,11 +122,22 @@ push or a tag, and none builds Windows or Linux.
   the notes come from how often the test bit starts the wave again.
 - **The instrument panel** (`ScoreView.DrawPanel`): wave, pulse and filter have places set by the view's height alone, so
   nothing in it moves with the music. Keep it so. Nor may anything in it flash: no mark on the step sounding (Magnar had it taken
-  out after 2.14), an instrument and a page of a program stay half a second, lamps fade, numbers are read five times a
-  second and the filter's curve glides as one piece.
+  out after 2.14), an instrument and a page of a program stay half a second, lamps fade, the resonance and how the cutoff moves are
+  read five times a second and the filter's curve glides as one piece. The pulse width and the cutoff themselves are always those
+  of the call sounding: held as well, they lagged behind the music, and Magnar asked for them as they are played.
 - **Selected tunes** (`PlaylistStrip.Selection.cs`): Shift or Ctrl and a click marks tunes (`IsMarked`), to be dragged or
   added together. It is apart from the list box's `SelectedItem`, which is the tune playing and moves with it. A playlist takes in no
   tune it has already (`NotIn`): told by the file, or by what is in it (`PlaylistTune.Contents`), as a tune often lies in several folders.
+- **The search** (`TuneQuery.cs` reads what is typed, the same for the playlists - `PlaylistStrip.Search.cs` - and the
+  collections - `MusicCatalog.Search.cs`): words, and conditions such as `year=1985-1987` or `length>5:00`. All conditions about a
+  song must hold for the same song, and that one is played (`Playlist.FoundSongs`). Misspellings (`Spelling.cs`) are looked for only
+  when nothing is found as typed. The names, years and lengths of HVSC's tunes are in `Hvsc.index` (`HvscIndex.cs`), found by the file's
+  MD5, so it works for a tune in any folder. `tools/HvscIndex` makes it: run it with a new HVSC
+  (`dotnet run --project tools/HvscIndex -c Release -- <C64Music>`, about a minute). Tunes newer than it are read from the user's own
+  copy of HVSC. Tempo, speed, filter, ring, sync and digi are not in it, as only playing a song tells them: Magnar chose to have them
+  collected as songs are played, in `tunes.json` (`TuneHistory.Heard`, told by `SongSound.cs` from the recording made for the
+  notes), so they find only what has been played. The tempo is an estimate: it can be half or double, and a song with no steady
+  beat has none.
 - **Repeat, shuffle and the DJ** (`PlayerWindow.ByIcon`): a click on an icon that is not lit opens its menu, and leaving
   the menu with the mouse switches it on (`WatchPointerLeave`); a click on a lit one switches it off.
 - **Screens at 125 % and other scalings**: laptops have them, and a picture kept to be drawn again (`RenderTargetBitmap`)
@@ -166,12 +186,25 @@ push or a tag, and none builds Windows or Linux.
   (`Land`), so the ring, the picture and the score agree. Without a joystick the flight must be the very same as before.
   `Gamepads.cs` reads them, on a thread that rests unless `Want` is called: XInput and winmm, Linux's `/dev/input/js*`,
   Apple's GameController. None has been tried with a real joystick yet, the Mac's never run.
+  Balloons and airships hang over one row of houses or the other, so the player has to change sides; one house in some has
+  a golden chimney, worth more; a parcel on a car costs points. Where on its roof a chimney stands comes from whole-number
+  arithmetic, the same in C# (`Chimney`) and in the shader, and the lots come round every `Round` (970) of them.
 - **How fast a meter is** depends on the card's own speed, which falls to a tenth when it has little to do: a
   meter that takes 3 ms flat out took 10 at sixty pictures a second, and 25 at the card's idle speed. Time it at the
   pace of the window, or on Windows' software device (ANGLE's WARP), whose times are steady. `PixelBudget` times the Christmas meter now and then and makes
   fewer pixels when it is too slow. In its shader, `town` and `team` leave out what is far away by boxes round each
   group of things (a box too small makes edges disappear), and `ReachSource` first finds how far each 4 by 4
   square of rays goes through clear air.
+- **The colours** (`SidPlayerPalette.Schemes`, Menu > Colours): five sets for the voices, the notes and the window's accent;
+  Classic, the first, is the one everybody had before, and stays the default (Magnar's choice). `AccentBrush` hands out brushes
+  that change colour themselves when another set is chosen, so a control given one needs no telling; what keeps a colour in a
+  picture or a shape of its own has to ask again (`VoiceScopeView.Recolour`, `PianoPainter`). The meters keep their own colours.
+- **The piano** (`Player/PianoPainter.cs`): the keys, their shadows and three slow lamps, painted by Skia. The lamps move only while a
+  tune plays, and the keys unlit are kept as a picture.
+- **Digis mixed in software** (`MagPlay.Transcribe/DigiMixer.cs`, shown by `ScoreView.Digi.cs`): ThcMOD's tunes, as LMan's, play up to
+  four channels of a module through the third voice, and never tell the chip a note. The notes are read from the mixer itself, in
+  the zero page, once a frame: how far it steps through a sample is the pitch, and a place it would not have come to by itself a new
+  start. `SamplePitch.cs` hears what note the sample itself is. None of ThcMOD's own code is in here.
 - **The Dancer meter** (`Player/FaceView.cs`, menu name Dancer, class still Face): a dancer posed by a
   skeleton of 19 bones. Her model is `Player/Face/dancer.gz`, made from Blender's human base mesh by
   `3d-objects/export-dancer.py` (how to run it is at its top). No embedded resource may be named
@@ -188,14 +221,18 @@ push or a tag, and none builds Windows or Linux.
     her own skin's triangles and moves as the skin does; the skirt and the strips are cloth, simulated in
     `Clothes` and drawn finer than simulated. Their points and triangles come after her skin's in the same
     arrays (16-bit indices: at most 65,535 points in all), so they are sorted, lit and lined with her.
+  - Her bow (`FaceView.Bow.cs`): every 15 to 25 s she takes it from her back, goes into one of six `Stances` and shoots a burning
+    arrow, 15 times in 100 at the viewer. Bow, quiver and arrows are points and triangles after her clothes', in the same arrays. Her
+    arms are bent by where her hands have to be (`TwoBones`); `Steady` keeps them from turning quicker than a body can, as the
+    shortest way between the dance and a stance may change sides from one picture to the next.
   - Unlike the shader meters, `FaceView` draws on the CPU (only its contour lines need the graphics
     card). So a small console app with a `ProjectReference` to `src/MagPlaySID` can make a `FaceView`
     by reflection, set its camera fields, call `DrawSelf` on an `SKSurface` and save PNGs. That is how
     her shape has been checked; such tools belong in a scratch folder, not the repo.
 
-## 6. State (2026-12-26)
+## 6. State (2026-12-27)
 
-Released 2.16 (`v2.16`): a game for joystick and gamepad in the Christmas meter, the buttons on the title's line and a whole piano in low windows, no duplicates in playlists. 2.15: an instrument panel where nothing flashes. 2.14: the piano right again on scaled screens, a layout for low windows; the first built on Magnar's PC. 2.13: seven meters, the scopes, the piano, the SID chip, the start and the opening of tunes made quicker. 2.12: the Christmas meter is lighter and keeps up with slower graphics cards. 2.11: heavy digi tunes open and jump at once, song lengths take in filter sweeps, a clearer instrument panel. 2.10: several tunes selected and carried, the sound first when the computer is busy, glides in the notes, the Dancer's clothes. 2.9: repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
+Released 2.17 (`v2.17`): the search by what a tune is, one window, media keys, the notes of digis mixed in software, a piano with depth and light, sets of colours, balloons and golden chimneys in the Christmas game, the Dancer's bow. 2.16: a game for joystick and gamepad in the Christmas meter, the buttons on the title's line and a whole piano in low windows, no duplicates in playlists. 2.15: an instrument panel where nothing flashes. 2.14: the piano right again on scaled screens, a layout for low windows; the first built on Magnar's PC. 2.13: seven meters, the scopes, the piano, the SID chip, the start and the opening of tunes made quicker. 2.12: the Christmas meter is lighter and keeps up with slower graphics cards. 2.11: heavy digi tunes open and jump at once, song lengths take in filter sweeps, a clearer instrument panel. 2.10: several tunes selected and carried, the sound first when the computer is busy, glides in the notes, the Dancer's clothes. 2.9: repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
 fireworks and Christmas sleigh. 2.6: the user's copy of
 HVSC keeps itself up to date (`HvscKeeper.cs`,
 `HvscPlaceWindow.cs`: asked once where it is to be kept, copied there, then updated; playlists follow

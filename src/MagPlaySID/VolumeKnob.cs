@@ -34,9 +34,9 @@ internal sealed class VolumeKnob : Control, ICustomHitTest
     /// <summary>How far a drag goes before it is a drag and not a click.</summary>
     private const double DragStart = 3;
 
-    private static readonly Color Accent = SidPlayerPalette.VoiceColour(1);
+    private static Color Accent => SidPlayerPalette.Accent;
     private static readonly IPen TrackPen = RoundPen(SidPlayerPalette.PanelBorder);
-    private static readonly IPen LevelPen = RoundPen(Accent);
+    private static readonly IPen LevelPen = new Pen(SidPlayerPalette.AccentBrush(), Ring, lineCap: PenLineCap.Round);
     private static readonly IPen MutedPen = RoundPen(SidPlayerPalette.ControlDisabled);
     private static readonly IPen WavePen = RoundPen(SidPlayerPalette.Control, 1.1);
     private static readonly IPen SlashPen = RoundPen(SidPlayerPalette.ControlDisabled, 1.3);

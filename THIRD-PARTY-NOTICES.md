@@ -301,13 +301,16 @@ GNU General Public License for more details.
 
 The GNU General Public License, version 2, is in [LICENSE](LICENSE).
 
-## High Voltage SID Collection song lengths
+## High Voltage SID Collection song lengths and names
 
 `src/MagPlaySID/HvscLengths.json` holds lengths from the High Voltage SID Collection's own list of
 song lengths (`Songlengths.md5`, https://www.hvsc.c64.org/), for the songs whose length
 MagPlaySID cannot measure itself - music played at random, or timed by the clock - by HVSC's key
 for each tune. MagPlaySID measures every song first, and uses these only when measuring finds no
 length. Thanks to the HVSC crew for the collection and its lengths.
+
+`src/MagPlaySID/Hvsc.index`, which the collection is searched by, holds each tune's title, composer and
+release from its file in HVSC, and its songs' lengths from the same list (`tools/HvscIndex` makes it).
 
 ## SIDId
 

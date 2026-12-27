@@ -264,11 +264,12 @@ internal sealed class PlayerWindow : Window
     /// <summary>Keeps the user's copy of HVSC the newest.</summary>
     private readonly HvscKeeper _hvsc;
 
-    public PlayerWindow(string? path = null)
+    public PlayerWindow()
     {
         Title = UpdateCheck.Product;
         if (typeof(PlayerWindow).Assembly.GetManifestResourceNames().FirstOrDefault(n => n.EndsWith(".ico", StringComparison.OrdinalIgnoreCase)) is { } icon)
             Icon = new WindowIcon(typeof(PlayerWindow).Assembly.GetManifestResourceStream(icon)!);
+        SidPlayerPalette.Choose(_settings.Colours);
         Background = SidPlayerPalette.Brush(SidPlayerPalette.Background);
         PlaceOnScreen();
 
@@ -470,19 +471,19 @@ internal sealed class PlayerWindow : Window
             _saying?.Dispose();
             _upcoming?.Cancel.Cancel();
             VoiceEngine.Shared.Stop();
+            // All is saved: one that starts from here on is the one that runs.
+            OneWindow.Release();
             if (_restartAs is { } mode)
                 Graphics.Restart(mode);
         };
 
         ShowEmpty();
-        if (path is not null)
-            _given = [path];
         Opened += (_, _) =>
         {
             _shown = true;
             if (_given is { } given)
                 OpenPaths(given);
-            else
+            else if (!FilesComing)
                 Resume();
             _given = null;
         };
@@ -495,6 +496,7 @@ internal sealed class PlayerWindow : Window
         // first key struck, it held the window half a second; not at once either, so a tune the app
         // was started with begins on its own.
         Opened += (_, _) => DispatcherTimer.RunOnce(OpenPianoSoon, TimeSpan.FromSeconds(8));
+        Opened += (_, _) => _mediaKeys = MediaKeys.For(this, PressMediaKey);
         // The thread that draws the window a step above other programs' too, as the window's own is.
         Opened += (_, _) => WindowPriority.RaiseDrawing(this);
         // A window the screen shows nothing of - only its title bar - drawn again a plainer way.
@@ -509,21 +511,34 @@ internal sealed class PlayerWindow : Window
     private IReadOnlyList<string>? _given;
     private bool _shown;
 
-    /// <summary>Files the system asks MagPlaySID to open - on a Mac a double-clicked .sid comes this
-    /// way, not on the command line, and may come before the window is shown or while it plays.</summary>
+    /// <summary>Set before the window is shown, when files are on their way (see <see cref="OneWindow"/>):
+    /// it does not go back to where it was left off.</summary>
+    public bool FilesComing { get; set; }
+
+    /// <summary>Files the system asks MagPlaySID to open: those it was started with, and those
+    /// double-clicked later. On a Mac they may come before the window is shown.</summary>
     public void OpenGiven(IReadOnlyList<string> paths)
     {
-        if (paths.Count == 0)
+        if (paths.Count == 0 || _closed)
             return;
-        if (!_shown)
-        {
+        if (_shown)
+            OpenPaths(paths);
+        else
             _given = paths;
-            return;
-        }
-        OpenPaths(paths);
+    }
+
+    /// <summary>The window in front of the others, up from the taskbar as it was before it went there.
+    /// False once it has closed.</summary>
+    public bool ComeForward()
+    {
+        if (_closed)
+            return false;
+        if (!_shown)
+            return true;
         if (WindowState == WindowState.Minimized)
-            WindowState = WindowState.Normal;
+            WindowState = _fullFrom is not null ? WindowState.FullScreen : _maximized ? WindowState.Maximized : WindowState.Normal;
         Activate();
+        return true;
     }
 
     /// <summary>Playlists open as playlists, one file plays, a folder or several tunes become a playlist.</summary>
@@ -820,12 +835,18 @@ internal sealed class PlayerWindow : Window
         DockPanel.SetDock(_piano, Dock.Bottom);
         root.Children.Add(_piano);
         // Sideways when the rows are wider than the window: big text, or a 2SID or 3SID tune's columns.
-        root.Children.Add(new ScrollViewer
+        var rows = new ScrollViewer
         {
             Content = retro,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-        });
+        };
+        // Only for the rows, though: the line over them is cut short instead, or a long one would push them aside.
+        _retroStatus.HorizontalAlignment = HorizontalAlignment.Left;
+        _retroStatus.TextTrimming = TextTrimming.CharacterEllipsis;
+        _retroStatus.PointerMoved += (_, _) => ToolTip.SetTip(_retroStatus, CutShort(_retroStatus));
+        rows.SizeChanged += (_, size) => _retroStatus.MaxWidth = Math.Max(100, size.NewSize.Width - 36);
+        root.Children.Add(rows);
         return root;
     }
 
@@ -906,8 +927,8 @@ internal sealed class PlayerWindow : Window
         button.BorderThickness = new Thickness(1);
         var panel = SidPlayerPalette.Brush(SidPlayerPalette.PanelBackground);
         var border = SidPlayerPalette.Brush(SidPlayerPalette.PanelBorder);
-        var lit = SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(SidPlayerPalette.VoiceColour(1), 40));
-        var edge = SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(SidPlayerPalette.VoiceColour(1), 150));
+        var lit = SidPlayerPalette.AccentBrush(40);
+        var edge = SidPlayerPalette.AccentBrush(150);
         foreach (var (key, value) in new (string, IBrush)[]
         {
             ("ButtonBackground", panel), ("ButtonBackgroundPointerOver", lit), ("ButtonBackgroundPressed", panel),
@@ -1005,6 +1026,26 @@ internal sealed class PlayerWindow : Window
             meter.Items.Add(item);
         }
 
+        // Each in its own colours, so they are seen before one is chosen.
+        var colours = new MenuItem { Header = "Colours" };
+        foreach (var scheme in SidPlayerPalette.Schemes)
+        {
+            var dots = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
+            foreach (var colour in scheme.Voices.Take(4))
+                dots.Children.Add(new Border { Width = 9, Height = 9, CornerRadius = new CornerRadius(4.5), Background = SidPlayerPalette.Brush(colour) });
+            var name = new TextBlock { Text = scheme.Name, Width = 104, VerticalAlignment = VerticalAlignment.Center };
+            var item = new MenuItem
+            {
+                Header = new StackPanel { Orientation = Orientation.Horizontal, Children = { name, dots } },
+                ToggleType = MenuItemToggleType.Radio,
+                GroupName = "Colours",
+                IsChecked = SidPlayerPalette.Chosen == scheme,
+            };
+            AutomationProperties.SetName(item, scheme.Name);
+            item.Click += (_, _) => ChooseColours(scheme);
+            colours.Items.Add(item);
+        }
+
         var chip = new MenuItem { Header = "SID chip" };
         foreach (var (item, model) in new[] { (_tuneChip, (string?)null), (_chip6581, "6581"), (_chip8580, "8580") })
         {
@@ -1097,7 +1138,7 @@ internal sealed class PlayerWindow : Window
             },
             Padding = new Thickness(9, 7),
             VerticalAlignment = VerticalAlignment.Center,
-            Flyout = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight, Items = { openFolder, openM3u, archives, _showPlaylists, _everySong, new Separator(), _exportNotes, _exportSound, new Separator(), meter, chip, dj, graphics, new Separator(), _checkForUpdates, checkNow, new Separator(), _smallFont, _bigFont } },
+            Flyout = new MenuFlyout { Placement = PlacementMode.BottomEdgeAlignedRight, Items = { openFolder, openM3u, archives, _showPlaylists, _everySong, new Separator(), _exportNotes, _exportSound, new Separator(), meter, colours, chip, dj, graphics, new Separator(), _checkForUpdates, checkNow, new Separator(), _smallFont, _bigFont } },
         };
         ToolTip.SetTip(menu, "Menu");
         AutomationProperties.SetName(menu, "Menu");
@@ -1643,7 +1684,7 @@ internal sealed class PlayerWindow : Window
         }
         if (digi)
         {
-            var scope = new VoiceScopeView(voices, "DIGI", SidPlayerPalette.Digi, mutable: false) { TextScale = TextScale };
+            var scope = new VoiceScopeView(voices, "DIGI", digi: true) { TextScale = TextScale };
             _scopes = [.. _scopes, scope];
             _scopeRow.Children.Add(scope);
         }
@@ -2167,7 +2208,9 @@ internal sealed class PlayerWindow : Window
                 return;
             }
             // Every song of it, from the one chosen to play first - or the first - or the one it starts on.
-            if (Load(here.Tune.Path, quiet: true, everySong: _settings.PlayEverySong))
+            // A search that asked about songs plays the one it found.
+            int? found = here.List.FoundSongs.TryGetValue(here.Tune, out int song) ? song : null;
+            if (Load(here.Tune.Path, quiet: true, firstSong: found, everySong: _settings.PlayEverySong))
             {
                 // The next of a collection's fetched while this one plays, so it follows without a wait.
                 if (After(here.List, here.Tune) is { } next && MusicSource.NeedsFetchAny(next.Tune.Path))
@@ -3229,7 +3272,7 @@ internal sealed class PlayerWindow : Window
                     _transcription = opening;
                     ShowSpeed(opening.Score);
                     _view.SetScore(opening.Score, opening.Timeline);
-                    _view.ShowSamples(opening.Samples);
+                    ShowDigi(opening);
                     _retroStatus.Text = $"The first {OpeningSeconds} seconds - the whole tune is on its way";
                     // At once where the tune has got to, not a frame at its start first.
                     Refresh();
@@ -3243,9 +3286,12 @@ internal sealed class PlayerWindow : Window
                     _exportNotes.IsEnabled = true;
                     _exportSound.IsEnabled = true;
                     _view.ContinueWith(whole.Score, whole.Timeline);
-                    _view.ShowSamples(whole.Samples);
+                    ShowDigi(whole);
                     // With no player, the opening knows what the whole run keeps none of: whether it is a digi.
                     _retroStatus.Text = whole.NoPlayer && opening.NoPlayer ? opening.Describe() : whole.Describe();
+                    // Kept for the search. The whole run keeps nothing of the samples played beside the music.
+                    if (tuneKey is not null)
+                        TuneHistory.Heard(tuneKey, song, whole.Sound with { Digi = whole.Sound.Digi || opening.Sound.Digi });
                     _lengthsChosen = true;
                     ChooseLength();
                 });
@@ -3271,6 +3317,15 @@ internal sealed class PlayerWindow : Window
             Name = "Transcription",
         };
         thread.Start();
+    }
+
+    /// <summary>The digi beside the voices' notes: the channels it mixes, or the samples it plays as they are.</summary>
+    private void ShowDigi(Transcription transcription)
+    {
+        if (transcription.Digi is { } digi)
+            _view.ShowDigi(digi, transcription.RowCalls);
+        else
+            _view.ShowSamples(transcription.Samples);
     }
 
     /// <summary>The music player the tune was made with, as SIDId finds it - looked for away from the
@@ -3366,6 +3421,37 @@ internal sealed class PlayerWindow : Window
         _engine.Paused = !_engine.Paused;
         ShowPaused(_engine.Paused);
     }
+
+    /// <summary>The keyboard's media keys and the headphones' buttons, whatever window is in front.</summary>
+    private MediaKeys? _mediaKeys;
+
+    /// <summary>A media key does what the window's own button does.</summary>
+    private void PressMediaKey(MediaKey key)
+    {
+        if (_closed)
+            return;
+        switch (key)
+        {
+            case MediaKey.PlayOrPause:
+            case MediaKey.Play when _engine is { Paused: true }:
+            case MediaKey.Pause when _engine is { Paused: false }:
+                TogglePause();
+                break;
+            case MediaKey.Next:
+                NextTune();
+                break;
+            case MediaKey.Previous when HasTune:
+                PreviousTune();
+                break;
+            case MediaKey.ComeForward:
+                ComeForward();
+                break;
+        }
+    }
+
+    /// <summary>Whose the tune playing is, when it says.</summary>
+    private string? Artist() =>
+        (_file?.Author ?? _recordingTags?.Artist)?.Trim() is { Length: > 0 } artist and not "<?>" ? artist : null;
 
     /// <summary>Back a tune in the playlist, at one press - or, with no tune before it, this one
     /// from its start.</summary>
@@ -3566,6 +3652,9 @@ internal sealed class PlayerWindow : Window
         if (_refreshedAt != 0)
             _shortage.Passed(System.Diagnostics.Stopwatch.GetElapsedTime(_refreshedAt, clock).TotalMilliseconds);
         _refreshedAt = clock;
+        // Told from here, as so much changes what plays: it is passed on only when it is news.
+        _mediaKeys?.Tell(_engine is null || !HasTune ? null
+            : new NowPlaying(_title.Text ?? "", Artist(), _engine.Paused, _next.IsEnabled));
         if (_engine is not { } engine || _output is not { } output)
             return;
 
@@ -3698,6 +3787,19 @@ internal sealed class PlayerWindow : Window
     };
 
     /// <summary>The SID chip chosen and kept; a .sid playing heard on it at once, playing on.</summary>
+    /// <summary>Draws the voices, their notes and the piano's keys, and what is lit in the window, in other colours.</summary>
+    private void ChooseColours(SidPlayerPalette.Scheme scheme)
+    {
+        _settings.Colours = scheme == SidPlayerPalette.Schemes[0] ? null : scheme.Name;
+        _settings.Save();
+        SidPlayerPalette.Choose(scheme.Name);
+        foreach (var scope in _scopes)
+            scope.Recolour();
+        // The rest of what draws itself asks for its colours each time.
+        foreach (var visual in Avalonia.VisualTree.VisualExtensions.GetVisualDescendants(this))
+            visual.InvalidateVisual();
+    }
+
     private void ChooseChip(string? model)
     {
         if (_settings.SidChip == model)

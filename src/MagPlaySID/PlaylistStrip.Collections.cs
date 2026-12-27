@@ -97,7 +97,7 @@ internal sealed partial class PlaylistStrip
     private Control BuildCollectionRow(Browsed browsed)
     {
         var icon = Icon(GlobeIcon, 14, 14);
-        icon.Foreground = SidPlayerPalette.Brush(Accent);
+        icon.Foreground = Accent();
         icon.VerticalAlignment = VerticalAlignment.Center;
         browsed.RowName.Text = browsed.Source.Name;
         browsed.RowName.Foreground = SidPlayerPalette.Brush(SidPlayerPalette.Control);
@@ -131,8 +131,8 @@ internal sealed partial class PlaylistStrip
     }
 
     private void LightRow(Browsed browsed, bool hover = false) =>
-        browsed.Row.Background = SidPlayerPalette.Brush(_at == browsed ? SidPlayerPalette.WithAlpha(Accent, 52)
-            : hover ? SidPlayerPalette.WithAlpha(SidPlayerPalette.Title, 14) : Colors.Transparent);
+        browsed.Row.Background = _at == browsed ? Accent(52)
+            : SidPlayerPalette.Brush(hover ? SidPlayerPalette.WithAlpha(SidPlayerPalette.Title, 14) : Colors.Transparent);
 
     /// <summary>The bar over a collection's list: up a folder, and the way to the one shown.</summary>
     private Control BuildMusicNav()
@@ -278,7 +278,7 @@ internal sealed partial class PlaylistStrip
         var playlist = AddFolder(folder.Title, [.. listed.Keys]);
         foreach (var tune in playlist.Tunes)
             if (listed.TryGetValue(tune.Path, out var hit) && source.NeedsFetch(tune.Path))
-                DescribeFromList(tune, hit);
+                DescribeFromList(tune, hit, browsed.Catalog);
 
         var tunes = playlist.Tunes.ToList();
         int done = 0, failed = 0;
@@ -471,27 +471,38 @@ internal sealed partial class PlaylistStrip
 
         var items = new List<object>();
         var tunes = new List<PlaylistTune>();
+        var songs = new Dictionary<PlaylistTune, int>();
         if (Searching)
         {
             string text = _search.Text!.Trim();
-            var folders = catalog.SearchFolders(text, 50);
-            var hits = catalog.Search(text, MostHits);
+            var query = TuneQuery.Read(text);
+            var folders = catalog.SearchFolders(query, 50);
+            var found = catalog.Search(query, MostHits);
             items.AddRange(folders);
-            foreach (var hit in hits)
+            foreach (var (hit, song, says) in found.Tunes)
             {
                 var tune = MusicTuneRow(browsed, hit);
                 // Where it is, for a tune its composer's name does not place: HVSC's game's or demo's;
                 // for Modland's, its format.
-                tune.FoundIn = hit.From == Collection.Modland ? hit.Path[..hit.Path.IndexOf('/')]
-                    : hit.Composer.Length == 0 ? hit.Folder : null;
+                tune.FoundIn = FoundLine(says, hit.From == Collection.Modland ? hit.Path[..hit.Path.IndexOf('/')]
+                    : hit.Composer.Length == 0 ? hit.Folder : null);
+                if (song > 0)
+                    songs[tune] = song;
                 tunes.Add(tune);
             }
             _heading.Text = $"Search {source.Name}";
-            string found = hits.Count == 0 ? "No tunes" : hits.Count == 1 ? "1 tune" : hits.Count >= MostHits ? $"The first {hits.Count} tunes" : $"{hits.Count} tunes";
-            _count.Text = folders.Count > 0 ? $"{found}, {(folders.Count == 1 ? "1 folder" : $"{folders.Count} folders")}" : found;
+            string total = found.Total.ToString("N0", System.Globalization.CultureInfo.CurrentCulture);
+            string count = found.Total == 0 ? "No tunes" : found.Total == 1 ? "1 tune" : found.Total > tunes.Count ? $"The first {tunes.Count} of {total} tunes" : $"{total} tunes";
+            if (folders.Count > 0)
+                count += folders.Count == 1 ? ", 1 folder" : $", {folders.Count} folders";
+            if (found.Total > 0 && NoteOf(query, found.Nearly) is { } note)
+                count += $" - {note}";
+            _count.Text = count;
             _musicNav.IsVisible = false;
-            _empty.Text = $"Nothing in {source.Name} matches “{text}” - by its name, composer or folder.";
-            _empty.IsVisible = hits.Count == 0 && folders.Count == 0;
+            // Modland's list has names alone.
+            _empty.Text = source.Kind == Collection.Modland && !query.OnlyNames
+                ? "Modland can be searched by name, composer and folder only." : NothingFound(query, text, source.Name);
+            _empty.IsVisible = tunes.Count == 0 && folders.Count == 0;
         }
         else
         {
@@ -518,6 +529,8 @@ internal sealed partial class PlaylistStrip
         var list = new Playlist(source.Name, []);
         foreach (var tune in tunes)
             list.Add(tune);
+        foreach (var (tune, song) in songs)
+            list.FoundSongs[tune] = song;
         _musicLists.Add(list);
         browsed.List = list;
         _playAll.IsVisible = true;
@@ -535,23 +548,31 @@ internal sealed partial class PlaylistStrip
     }
 
     /// <summary>The row of one of a collection's tunes - the one made before, if it has been listed -
-    /// named from its file and folder, with HVSC's count of songs and the first's length, until its own
-    /// header is read.</summary>
+    /// named as <see cref="DescribeFromList"/> has it, until its own header is read.</summary>
     private static PlaylistTune MusicTuneRow(Browsed browsed, MusicTune hit)
     {
         if (browsed.Tunes.TryGetValue(hit.Path, out var made))
             return made;
         var tune = new PlaylistTune(browsed.Source.LocalPath(hit.Path));
-        DescribeFromList(tune, hit);
+        DescribeFromList(tune, hit, browsed.Catalog);
         browsed.Tunes[hit.Path] = tune;
         return tune;
     }
 
-    /// <summary>A tune of a collection not fetched yet, named as the collection's list names it.</summary>
-    private static void DescribeFromList(PlaylistTune tune, MusicTune hit)
+    /// <summary>A tune of a collection not fetched yet: by its own names, for one of HVSC's the program knows,
+    /// or else from its file's and its folder's; with HVSC's count of songs and the first's length.</summary>
+    private static void DescribeFromList(PlaylistTune tune, MusicTune hit, MusicCatalog? catalog)
     {
         tune.Title = hit.Name;
         tune.Author = hit.Composer;
+        if (catalog?.Index is { } index && index.Find(hit.Md5) is >= 0 and var known)
+        {
+            // One with no title of its own goes by its file's name still.
+            if (index.Title(known) is { Length: > 0 } title and not "<?>")
+                tune.Title = title;
+            tune.Author = index.Authors[index.Author(known)];
+            tune.TakeReleased(index.Releases[index.Release(known)]);
+        }
         tune.Songs = Math.Max(1, hit.Lengths.Length);
         tune.Length ??= ListedLength(hit);
         if (hit.Md5.Length > 0)

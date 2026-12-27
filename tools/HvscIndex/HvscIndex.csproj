@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Makes src/MagPlaySID/Hvsc.index, what the app knows of every tune in HVSC, from a copy of HVSC:
+       see Program.cs. Not in the solution, as it is only run when a new HVSC is out. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RootNamespace>MagPlaySid</RootNamespace>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\MagSid.Playback\MagSid.Playback.csproj" />
+  </ItemGroup>
+
+  <!-- The app's own reader of the index, and its telling of the music player a tune was made with. -->
+  <ItemGroup>
+    <Compile Include="..\..\src\MagPlaySID\HvscIndex.cs" Link="App\HvscIndex.cs" />
+    <Compile Include="..\..\src\MagPlaySID\SidPlayers.cs" Link="App\SidPlayers.cs" />
+    <EmbeddedResource Include="..\..\src\MagPlaySID\SidId\sidid.cfg" LogicalName="sidid.cfg" />
+    <EmbeddedResource Include="..\..\src\MagPlaySID\SidId\sidid.nfo" LogicalName="sidid.nfo" />
+  </ItemGroup>
+
+</Project>

@@ -251,10 +251,10 @@ internal sealed class AudioView : Control, ICustomHitTest
                 double bottom = line + ((note.End - _now) * PixelsPerSecond);
                 double x = ((note.Pitch - _lowKey) * column) + 1;
                 bool now = note.Start <= _now && note.End > _now;
-                int band = note.Pitch < 48 ? 2 : note.Pitch < 72 ? 1 : 0;
                 // Strength in four steps of alpha, so the brushes are a handful, kept.
                 int alpha = now ? 255 : 120 + (int)(Math.Round(note.Strength * 3) * 40);
-                var colour = now ? SidPlayerPalette.Title : SidPlayerPalette.WithAlpha(SidPlayerPalette.VoiceColour(band), alpha);
+                var own = SidPlayerPalette.HeightColour(note.Pitch - 12);
+                var colour = now ? SidPlayerPalette.Blend(own, SidPlayerPalette.Title, 0.7f) : SidPlayerPalette.WithAlpha(own, alpha);
                 context.FillRectangle(SidPlayerPalette.Brush(colour), new Rect(x, top, Math.Max(2, column - 2), Math.Max(2, bottom - top)), (float)(2 * _scale));
             }
         }
@@ -286,7 +286,7 @@ internal sealed class AudioView : Control, ICustomHitTest
         y += row * 1.5;
         if (_chordText.Length > 0)
         {
-            Text(context, _chordText, left, y, SidPlayerPalette.VoiceColour(1), bold: true);
+            Text(context, _chordText, left, y, SidPlayerPalette.Accent, bold: true);
             y += row * 1.2;
         }
         if (_notesText.Length > 0 && y < height - row)

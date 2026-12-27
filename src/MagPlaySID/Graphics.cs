@@ -53,16 +53,10 @@ internal static class Graphics
         var rest = new List<string>();
         foreach (var arg in args)
         {
-            if (arg.StartsWith(Option, StringComparison.OrdinalIgnoreCase)
-                && Enum.TryParse<GraphicsMode>(arg[Option.Length..], ignoreCase: true, out var chosen)
-                && Enum.IsDefined(chosen))
-            {
+            if (ModeIn(arg) is { } chosen)
                 mode = chosen;
-            }
             else
-            {
                 rest.Add(arg);
-            }
         }
         if (mode != settings.Graphics)
         {
@@ -72,6 +66,16 @@ internal static class Graphics
         Mode = Enum.IsDefined(mode) ? mode : GraphicsMode.Gpu;
         return [.. rest];
     }
+
+    /// <summary>Whether the command line asks for another way than the one remembered.</summary>
+    public static bool Changes(string[] args) =>
+        args.Select(ModeIn).LastOrDefault(m => m is not null) is { } asked && asked != Settings.Load().Graphics;
+
+    /// <summary>The way an argument names, if it is the option.</summary>
+    private static GraphicsMode? ModeIn(string arg) =>
+        arg.StartsWith(Option, StringComparison.OrdinalIgnoreCase)
+        && Enum.TryParse<GraphicsMode>(arg[Option.Length..], ignoreCase: true, out var mode)
+        && Enum.IsDefined(mode) ? mode : null;
 
     /// <summary>The builder told how to draw on Windows; elsewhere as it is.</summary>
     public static AppBuilder Apply(AppBuilder builder) => !OperatingSystem.IsWindows() ? builder : Mode switch

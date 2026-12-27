@@ -33,11 +33,70 @@ internal static class SidPlayerPalette
 
     private static readonly float[] VoicePositions = [0.16f, 0.55f, 0.95f];
 
-    public static Color VoiceColour(int voice) => Sample(VoicePositions[voice]);
+    /// <summary>The three colours the meters are painted in.</summary>
+    public static Color MeterColour(int voice) => Sample(VoicePositions[voice % 3]);
 
-    /// <summary>A digi's: the sweep's other end from the voices', its ember red - apart from them, as
-    /// it is played apart from them, and of the same colours.</summary>
-    public static readonly Color Digi = Sample(0f);
+    /// <summary>Colours for what is played: those of the voices and channels, the first ones furthest apart; those of
+    /// a recording's notes, from the bass to the top; and that of a digi.</summary>
+    public sealed record Scheme(string Name, Color[] Voices, Color[] Heights, Color Digi);
+
+    private static Color[] Hex(params uint[] colours) => [.. colours.Select(c => Color.FromUInt32(0xFF000000 | c))];
+
+    public static readonly Scheme[] Schemes =
+    [
+        new("Classic", [MeterColour(0), MeterColour(1), MeterColour(2)], [MeterColour(2), MeterColour(2), MeterColour(2), MeterColour(1), MeterColour(1), MeterColour(0), MeterColour(0)], Sample(0f)),
+        new("Neon", Hex(0x35D6FF, 0xFF4F9A, 0xFFC83D, 0x8C7BFF, 0x4BE38C, 0xFF7A45, 0x5C9DFF, 0xD96BFF), Hex(0x7A5CFF, 0x3E8BFF, 0x2FD8E8, 0x58E08A, 0xFFD24A, 0xFF8A4A, 0xFF4F8B), Color.FromRgb(0xFF, 0x7A, 0x45)),
+        new("Northern lights", Hex(0x7FDCC4, 0xAF9FFF, 0xFFB78C, 0x7DB7FF, 0xEE90B6, 0xCBE087, 0x5FC6E0, 0xEBCB72), Hex(0x6C7DFA, 0x56A8F5, 0x5FD0C5, 0xA6DD8C, 0xF0D57A, 0xF5A97F, 0xEE8BA8), Color.FromRgb(0xF5, 0x8F, 0xA0)),
+        new("Commodore", Hex(0x8683FF, 0xEDF171, 0xE07F85, 0x75CEC8, 0xA9FF9F, 0xC468D0, 0xD98B48, 0xC4C4CC), Hex(0x5B58E8, 0x9A5CDC, 0xD0707A, 0xD98B48, 0xEDF171, 0xA9FF9F, 0x75CEC8), Color.FromRgb(0xD9, 0x8B, 0x48)),
+        new("Ember", Hex(0xF5A53A, 0x4FD1B5, 0xF06F8E, 0xE6DB62, 0x62ACF0, 0xB593EE, 0x5CDB7E, 0xF07F4F), Hex(0xF2604F, 0xF28C3C, 0xF2C03C, 0xC9DB62, 0x63D28A, 0x45C7C7, 0x5FA3F2), Color.FromRgb(0xF2, 0x6D, 0x5B)),
+    ];
+
+    /// <summary>The colours chosen in the menu; the first of them until others are.</summary>
+    public static Scheme Chosen { get; private set; } = Schemes[0];
+
+    /// <summary>Chooses the colours called <paramref name="name"/>, the first of them if none is.</summary>
+    public static void Choose(string? name)
+    {
+        Chosen = Schemes.FirstOrDefault(s => s.Name == name) ?? Schemes[0];
+        foreach (var (key, brush) in AccentBrushes)
+            brush.Color = AccentAs(key.Alpha, key.Lighter);
+    }
+
+    /// <summary>The colour of what plays and what is chosen, all over the window: the second voice's.</summary>
+    public static Color Accent => VoiceColour(1);
+
+    private static readonly Dictionary<(int Alpha, bool Lighter), SolidColorBrush> AccentBrushes = [];
+
+    /// <summary>A brush of the accent that changes with the colours chosen, so what has been given it once need not be told
+    /// of it. Asked for by the window's own thread only.</summary>
+    /// <param name="lighter">Halfway to white, as under the pointer.</param>
+    public static IBrush AccentBrush(int alpha = 255, bool lighter = false)
+    {
+        if (!AccentBrushes.TryGetValue((alpha, lighter), out var brush))
+            AccentBrushes[(alpha, lighter)] = brush = new SolidColorBrush(AccentAs(alpha, lighter));
+        return brush;
+    }
+
+    private static Color AccentAs(int alpha, bool lighter) => WithAlpha(lighter ? Blend(Accent, Colors.White, 0.5f) : Accent, alpha);
+
+    /// <summary>The colour of a voice or channel, from 0: neighbours differ, however many there are.</summary>
+    public static Color VoiceColour(int voice) => Chosen.Voices[voice % Chosen.Voices.Length];
+
+    /// <summary>The colour of a note of a recording, by how high it is: its key from C-0 on.</summary>
+    public static Color HeightColour(int key)
+    {
+        var colours = Chosen.Heights;
+        float at = Math.Clamp((key - 12) / 72f, 0, 1) * (colours.Length - 1);
+        int below = Math.Min((int)at, colours.Length - 2);
+        return Blend(colours[below], colours[below + 1], at - below);
+    }
+
+    /// <summary>A colour so far on the way to another.</summary>
+    public static Color Blend(Color from, Color to, float share) => Color.FromRgb(
+        (byte)(from.R + ((to.R - from.R) * share)), (byte)(from.G + ((to.G - from.G) * share)), (byte)(from.B + ((to.B - from.B) * share)));
+
+    /// <summary>A digi's: apart from the voices', as it is played apart from them.</summary>
+    public static Color Digi => Chosen.Digi;
 
     /// <summary>The sweep at <paramref name="position"/> in [0, 1], linearly between stops.</summary>
     public static Color Sample(float position)

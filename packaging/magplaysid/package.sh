@@ -50,7 +50,7 @@ case "$rid" in
 Type=Application
 Name=MagPlaySID
 Comment=Plays C64 .sid tunes, tracker modules and recordings, and shows how they are built
-Exec=MagPlaySID %f
+Exec=MagPlaySID %F
 Icon=magplaysid
 Categories=AudioVideo;Audio;Player;
 MimeType=audio/prs.sid;

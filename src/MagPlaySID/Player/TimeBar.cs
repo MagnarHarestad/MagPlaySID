@@ -180,7 +180,7 @@ internal sealed class TimeBar : Control, ICustomHitTest
         if (filled > 0)
         {
             double end = from + ((to - from) * filled);
-            context.DrawRectangle(SidPlayerPalette.Brush(SidPlayerPalette.VoiceColour(1)), null, new Rect(from, mid - (thick / 2), end - from, thick), thick / 2, thick / 2);
+            context.DrawRectangle(SidPlayerPalette.Brush(SidPlayerPalette.Accent), null, new Rect(from, mid - (thick / 2), end - from, thick), thick / 2, thick / 2);
             double knob = _canJump && (_hover >= 0 || _dragging) ? 6 : 4;
             context.DrawEllipse(SidPlayerPalette.Brush(SidPlayerPalette.Title), null, new Point(end, mid), knob, knob);
         }

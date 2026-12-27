@@ -66,6 +66,9 @@ public sealed class Recording
     /// without them, runs of data read are a player's tables, not samples.</summary>
     private const double DigiWritesPerSecond = 500;
 
+    /// <summary>What the channels of a digi mixed in software play; null for a tune with none, or a mixer not known.</summary>
+    public MixedDigi? Digi { get; init; }
+
     /// <summary>The cycle the recording ends on.</summary>
     public required long End { get; init; }
 
@@ -78,8 +81,9 @@ public sealed class Recording
     public static Recording Record(SidFile file, int song, double seconds)
     {
         var tune = SidTune.Load(file, song);
+        var mixer = new DigiMixer(tune.Computer);
         tune.RunUnlessHalted((long)(seconds * Machines.ClockHz(tune.Computer.Machine)));
-        return Of(tune.Computer, frames: file.IsBasic);
+        return Of(tune.Computer, frames: file.IsBasic, mixer: mixer);
     }
 
     /// <summary>
@@ -103,6 +107,7 @@ public sealed class Recording
         var streamed = first.Streamed is { } found ? new Streamed(found.Registers) : null;
         var tune = SidTune.Load(file, song);
         tune.Places = places;
+        var mixer = new DigiMixer(tune.Computer);
         // Init's writes too, before the first call: the volume, envelopes and waveforms the player's
         // notes are played with.
         tune.Computer.Keep = (write, context) =>
@@ -145,7 +150,7 @@ public sealed class Recording
         // A tune with no length that halts the CPU while it is recorded has ended there.
         if (length is null && C64SongLength.Halted(tune) is { } halted)
             (length, keep) = (halted, halted.Total.TotalSeconds + 1);
-        return (Of(tune.Computer, player, end: (long)(keep * clock), frames: file.IsBasic, streamed: streamed), length);
+        return (Of(tune.Computer, player, end: (long)(keep * clock), frames: file.IsBasic, streamed: streamed, mixer: mixer), length);
     }
 
     /// <summary>The seconds a tune that streams its sound has played when its notes are first looked through for
@@ -159,14 +164,18 @@ public sealed class Recording
     /// when given - with the player its writes show, unless <paramref name="player"/> is given. With
     /// <paramref name="frames"/>, a player outside the calls is framed in sixtieths of a second: a
     /// BASIC tune's, whose POKEs come as BASIC gets to them. <paramref name="streamed"/> is what was heard
-    /// of the registers streamed, for a computer that kept only that of them - the player given then too.</summary>
+    /// of the registers streamed, for a computer that kept only that of them - the player given then too.
+    /// <paramref name="mixer"/> has listened to the digi's channels.</summary>
     public static Recording Of(MagPlay.C64.C64 computer, WriteContext? player = null, long? end = null, bool frames = false,
-                               Streamed? streamed = null)
+                               Streamed? streamed = null, DigiMixer? mixer = null)
     {
         // Every chip's writes in the order made: the first chip's, and each other's numbered from
         // $20 a chip.
         int chips = 1 + Math.Min(2, computer.ExtraSidWrites.Count);
         long until = Math.Min(end ?? long.MaxValue, computer.Cycle);
+        double clock = Machines.ClockHz(computer.Machine);
+        bool throughVolume = computer.VolumeWritesOutsideCalls >= DigiWritesPerSecond * Math.Max(1, computer.Cycle / clock);
+        var mixed = mixer?.Heard(until, throughVolume);
         // Made as long as it can come to at once: a tune has hundreds of thousands.
         var all = new List<(TimedWrite First, WriteContext Second)>(computer.SidWrites.Count + computer.ExtraSidWrites.Take(chips - 1).Sum(w => w.Count));
         for (int chip = 0; chip < chips; chip++)
@@ -194,6 +203,9 @@ public sealed class Recording
                           .Where(w => w.First is not null).Select(w => (w.First!.Value, w.Second))];
             }
         }
+        // Where all that is heard is mixed, what writes to the chip is only the stream: the calls are the music's all the same.
+        if (mixed is not null && (throughVolume || player is null))
+            player = WriteContext.Call;
         List<long> calls = player switch
         {
             WriteContext.Call => [.. computer.Calls.Where(c => c < until)],
@@ -231,11 +243,11 @@ public sealed class Recording
         }
         Called(calls.Count);
 
-        double clock = Machines.ClockHz(computer.Machine);
         if (streamed is not null)
             foreach (int control in streamed.Registers)
                 Tune(callWrites, calls, control - 4, streamed.Pitches(control, calls, until, clock));
-        bool digi = computer.VolumeWritesOutsideCalls >= DigiWritesPerSecond * Math.Max(1, computer.Cycle / clock);
+        // What a mixer reads and plays is its buffers, not samples.
+        bool digi = throughVolume && mixed is null;
         return new Recording
         {
             Machine = computer.Machine,
@@ -246,6 +258,7 @@ public sealed class Recording
             Basic = frames && player is not null and not WriteContext.Call,
             CallWrites = callWrites,
             Between = between,
+            Digi = mixed,
             End = until,
             Samples = digi ? [.. computer.DataRuns.Where(run => run.Cycle < until && IsSample(run, clock))] : [],
         };

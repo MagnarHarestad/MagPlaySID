@@ -14,7 +14,8 @@ namespace MagPlaySid.Player;
 /// She dances ballet to the music - first position, fifth en haut, passé and pirouettes, arabesques,
 /// développés, pliés, a grand jeté when it is lively - a new step every few beats, slow and wide when
 /// it is calm. She wears a small torn bikini and a short ragged skirt that flutter in the wind and
-/// as she moves (FaceView.Clothes.cs). Dark cubes break off her on the beats and drift away; streaks
+/// as she moves (FaceView.Clothes.cs), and on her back a bow and a quiver: now and then she takes them and shoots
+/// a burning arrow (FaceView.Bow.cs). Dark cubes break off her on the beats and drift away; streaks
 /// run down from her; the picture glitches: bands of it jump sideways.
 /// Behind her a halo of light, a web of thin threads and sparks; the room black when the music is
 /// dark and heavy, grey when it is light. A camera moves slowly from her face to all of her.
@@ -144,6 +145,7 @@ internal sealed partial class FaceView : ShaderMeterView
             _shotAt = t;
             _hairFresh = true;
             Seed();
+            ForgetShots(t);
         }
 
         float energy = (look.Bass + look.Mid + look.High) / 3;
@@ -225,8 +227,10 @@ internal sealed partial class FaceView : ShaderMeterView
         var wind = new Vector3(MathF.Sin(from) * gust, (MathF.Cos(from) * gust) + 0.15f, (0.15f * look.Bass) + (0.1f * look.Beat));
         _wind += (wind - _wind) * (1 - MathF.Exp(-dt / 0.6f));
 
+        Shoot(t, dancer, beat);
         Dance(t, dt);
         PoseBody(dancer);
+        Fly(dt);
         Track(t, dt, height, fresh);
         _windWorld = Vector3.Transform(_wind, Quaternion.CreateFromAxisAngle(Vector3.UnitZ, _poseNow[ITurn] + _spin));
         Parallel.Invoke(() => Hair(dancer, dt, gpu), () => Clothes(dancer, dt));
@@ -562,21 +566,28 @@ internal sealed partial class FaceView : ShaderMeterView
         }
         else
         {
-            for (int s = 0; s < 2; s++)
-            {
-                // A leg rising off the floor while the other is still up waits for that one to come
-                // down to stand on: she steps onto it, not sinks between the two.
-                int o = 1 - s;
-                if (Stands(_poseNow, s) && !Stands(_poseAim, s) && !Stands(_poseNow, o) && Stands(_poseAim, o))
-                {
-                    float down = _moveTime * 0.7f;
-                    MoveLeg(o, t, down);
-                    MoveLeg(s, t, _moveTime, t + (down * 0.8f));
-                    length = Math.Max(length, (down * 0.8f) + (_moveTime * 1.18f) + 0.35f);
-                }
-            }
+            length = Math.Max(length, StepOver(t));
         }
         _nextStep = t + length;
+    }
+
+    /// <summary>A leg rising off the floor while the other is still up waits for that one to come down to stand on: she
+    /// steps onto it, not sinks between the two. How long the step then takes at the least; 0 where neither waits.</summary>
+    private float StepOver(double t)
+    {
+        float length = 0;
+        for (int s = 0; s < 2; s++)
+        {
+            int o = 1 - s;
+            if (Stands(_poseNow, s) && !Stands(_poseAim, s) && !Stands(_poseNow, o) && Stands(_poseAim, o))
+            {
+                float down = _moveTime * 0.7f;
+                MoveLeg(o, t, down);
+                MoveLeg(s, t, _moveTime, t + (down * 0.8f));
+                length = (down * 0.8f) + (_moveTime * 1.18f) + 0.35f;
+            }
+        }
+        return length;
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -659,6 +670,8 @@ internal sealed partial class FaceView : ShaderMeterView
             rot[toes] = Quaternion.Normalize(Quaternion.Slerp(rot[foot], flat, Math.Clamp(_poseNow[s == 0 ? IToesL : IToesR], 0, 1)));
         }
 
+        HoldBow(d);
+
         var at = _at;
         at[Pelvis] = d.Start[Pelvis];
         for (int b = 1; b < Bones; b++)
@@ -666,9 +679,10 @@ internal sealed partial class FaceView : ShaderMeterView
             int p = d.Parent[b];
             at[b] = at[p] + Vector3.Transform(d.Start[b] - d.Start[p], rot[p]);
         }
-        // On the floor: her lowest heel, ball or toe on it - or above it, leaping.
+        // On the floor: her lowest heel, ball, toe or knee on it - or above it, leaping.
         Vector3 On(int bone, Vector3 rest) => at[bone] + Vector3.Transform(rest - d.Start[bone], rot[bone]);
-        Span<Vector3> touch = [On(FootL, d.Heel[0]), On(FootR, d.Heel[1]), at[ToesL], at[ToesR], On(ToesL, d.Toe[0]), On(ToesR, d.Toe[1])];
+        Span<Vector3> touch = [On(FootL, d.Heel[0]), On(FootR, d.Heel[1]), at[ToesL], at[ToesR], On(ToesL, d.Toe[0]), On(ToesR, d.Toe[1]),
+            at[ShinL] - new Vector3(0, 0, 0.055f), at[ShinR] - new Vector3(0, 0, 0.055f)];
         var low = touch[0];
         foreach (var p in touch)
         {
@@ -695,7 +709,8 @@ internal sealed partial class FaceView : ShaderMeterView
             m.Translation = at[b] - Vector3.Transform(d.Start[b], half);
             _halfway[b] = m;
         }
-        _stance = new Vector3(low.X, low.Y, 0);
+        _stance = new Vector3(low.X, low.Y, 0) * (1 - _down);
+        SetDown(shift);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -721,8 +736,20 @@ internal sealed partial class FaceView : ShaderMeterView
     {
         bool sizeChanged = height < 260 != _lastHeight < 260 || (height >= 420) != (_lastHeight >= 420);
         _lastHeight = height;
+        if (_wide)
+        {
+            // All of her, and room for the arrow on the side she shoots to; a shot of the dance's own after it.
+            _shot = ShotExtent.Length - 1;
+            _shotAt = t - (height < 420 ? 23 : 12);
+            // On her feet the bow reaches well over her head: from a little higher and further off then.
+            bool standing = _shooting is { Height: > 1 };
+            _cameraTarget[0] = MathF.Log(standing ? 3.7f : 3.1f);
+            _cameraTarget[2] = 0.05f;
+            _cameraTarget[3] = _shooting is null || _atViewer ? 0 : -0.24f * Vector3.Dot(_aim, _right);
+            _cameraTarget[4] = standing ? 0.33f : 0;
+        }
         float turn = MathF.Abs(_energySlow - _energyLong) + (0.7f * MathF.Abs(_bright - _brightLong));
-        if (fresh || sizeChanged || (turn > 0.14f && t - _shotAt > 9) || t - _shotAt > 26)
+        if (fresh || (sizeChanged && !_wide) || (turn > 0.14f && t - _shotAt > 9) || t - _shotAt > 26)
         {
             int allowed = height < 260 ? 2 : height < 420 ? 3 : 4;
             float calm = 1 - Math.Clamp(_energySlow * 1.4f, 0, 1);
@@ -754,7 +781,7 @@ internal sealed partial class FaceView : ShaderMeterView
             Approach(ref _camera[i], _cameraMid[i], 1.7f, dt);
         }
         // Where it looks follows her, a little behind.
-        var focus = FocusOf(Math.Max(0, _shot));
+        var focus = FocusOf(Math.Max(0, _shot)) + new Vector3(0, 0, _camera[4]);
         if (fresh)
             _focus = focus;
         else
@@ -906,19 +933,25 @@ internal sealed partial class FaceView : ShaderMeterView
     private void Scene(SKCanvas canvas, GRContext? gpu, Dancer d)
     {
         Backdrop(canvas, d);
+        FireOnFloor(canvas);
         Threads(canvas);
         DrawCubes(canvas, behind: true);
         // Her hair behind her first, for her to cover; the rest over her.
         LayBody(gpu, d);
         LayHair();
+        LayFire();
+        DrawFire(canvas, _fireBehind);
         _hairBehind!.Draw(canvas, SKBlendMode.SrcOver);
         DrawBody(canvas, gpu);
         Frayed(canvas, d);
         Eyes(canvas, d);
         _hairFront!.Draw(canvas, SKBlendMode.SrcOver);
+        DrawString(canvas);
         DrawDrips(canvas);
         DrawCubes(canvas, behind: false);
+        DrawFire(canvas, _fireBefore);
         Sparks(canvas);
+        Bloom(canvas);
     }
 
     private static SKColor Grey(float v, float alpha = 1)
@@ -972,9 +1005,9 @@ internal sealed partial class FaceView : ShaderMeterView
         // Her shadow on the floor, under her feet.
         if (Project(_stance, out float sx, out float sy, out _, out float ss))
         {
-            float rw = 0.45f * ss, rh = Math.Max(2, rw * 0.22f * Math.Max(0.15f, Math.Abs(_forward.Z) + 0.15f));
+            float rw = (0.45f + (0.4f * _down)) * ss, rh = Math.Max(2, rw * 0.22f * Math.Max(0.15f, Math.Abs(_forward.Z) + 0.15f));
             float a = (0.2f + (0.3f * paper)) / (1 + (_lift * 4));
-            using var shade = SKShader.CreateRadialGradient(new SKPoint(sx, sy), rw, [new SKColor(0, 0, 0, (byte)(a * 255)), SKColors.Transparent], SKShaderTileMode.Clamp);
+            using var shade = SKShader.CreateRadialGradient(new SKPoint(sx, sy), rw, [new SKColor(0, 0, 0, (byte)(a * 255)), new SKColor(0, 0, 0, 0)], SKShaderTileMode.Clamp);
             using var paint = new SKPaint { Shader = shade };
             canvas.Save();
             canvas.Scale(1, rh / rw, sx, sy);
@@ -1139,6 +1172,8 @@ internal sealed partial class FaceView : ShaderMeterView
         const float period = 0.0105f;
         var glowSide = Vector3.Normalize(_forward + (0.35f * _up) + (0.2f * _right));
         float jawCos = MathF.Cos(0.2f * _jaw), jawSin = MathF.Sin(0.2f * _jaw);
+        var gear = d.Bow;
+        bool burning = _fireLight > 0.01f;
         Parallel.For(0, Chunks, part =>
         {
             int from = n * part / Chunks, to = n * (part + 1) / Chunks;
@@ -1149,7 +1184,11 @@ internal sealed partial class FaceView : ShaderMeterView
                 if (d.Expressive[i])
                     p += Expression(d, i, rest, jawCos, jawSin);
                 Vector3 world, normal;
-                if (i < d.Worn.FirstLoose)
+                if (i >= gear.First)
+                {
+                    Carried(d, i, out world, out normal);
+                }
+                else if (i < d.Worn.FirstLoose)
                 {
                     Posed(d, i, p, out world, out normal);
                 }
@@ -1180,8 +1219,9 @@ internal sealed partial class FaceView : ShaderMeterView
                 shade *= 1 - (0.6f * inside);
                 // Cloth: its torn edges, worn thin, catch the light. Skin: in the shadow of the cloth over it.
                 bool cloth = i >= d.SkinPoints;
-                shade = cloth ? Math.Min(1, shade + (0.2f * d.Worn.Hem[i - d.SkinPoints])) : shade * (1 - d.Worn.Shadow[i]);
-                _vc[i] = Grey(shade);
+                shade = i >= gear.First ? shade : cloth ? Math.Min(1, shade + (0.2f * d.Worn.Hem[i - d.SkinPoints])) : shade * (1 - d.Worn.Shadow[i]);
+                float warm = burning ? Firelight(world, normal) : 0;
+                _vc[i] = warm > 0.004f ? Rgb(shade + warm, shade + (0.42f * warm), shade + (0.12f * warm)) : Grey(shade);
                 // The contour lines, brightest where she is darkest.
                 if (lines)
                     _vt[i] = new SKPoint((Vector3.Distance(rest, cloth ? clothCentre : centre) / period) - flow,
@@ -1212,6 +1252,8 @@ internal sealed partial class FaceView : ShaderMeterView
             float nearest = float.MaxValue, farthest = float.MinValue;
             for (int t = from; t < to; t++)
             {
+                if (t >= gear.ArrowTriangle && !_arrowShown)
+                    break;
                 int i0 = tris[t * 3], i1 = tris[(t * 3) + 1], i2 = tris[(t * 3) + 2];
                 if (_depth[i0] < Close || _depth[i1] < Close || _depth[i2] < Close)
                     continue;
@@ -1221,14 +1263,18 @@ internal sealed partial class FaceView : ShaderMeterView
                     (a.X > right && b.X > right && c.X > right) || (a.Y > bottom && b.Y > bottom && c.Y > bottom))
                     continue;
                 var w0 = _world[i0];
-                // Skin and what is worn close to it from outside only; loose cloth from both its sides.
-                bool cloth = t >= d.SkinTriangles;
+                // Skin, what is worn close to it and what she carries from outside only; loose cloth from both its sides.
+                bool cloth = t >= d.SkinTriangles && t < gear.FirstTriangle;
                 if ((!cloth || i0 < d.Worn.FirstLoose) && Vector3.Dot(Vector3.Cross(_world[i1] - w0, _world[i2] - w0), eye - w0) * winding <= 0)
                     continue;
                 // Cloth lies on her: put a little nearer, so that the skin under it is always drawn first.
                 float key = _depth[i0] + _depth[i1] + _depth[i2] - (cloth ? 0.024f : 0);
-                nearest = Math.Min(nearest, key);
-                farthest = Math.Max(farthest, key);
+                // An arrow far off is only farther than all of her.
+                if (t < gear.ArrowTriangle)
+                {
+                    nearest = Math.Min(nearest, key);
+                    farthest = Math.Max(farthest, key);
+                }
                 _keys[shown] = key;
                 _order[shown++] = t;
             }
@@ -1254,7 +1300,7 @@ internal sealed partial class FaceView : ShaderMeterView
         float perDepth = (buckets - 1) / Math.Max(1e-5f, far - near);
         for (int s = 0; s < total; s++)
         {
-            int bucket = buckets - 1 - (int)((_keys[s] - near) * perDepth);
+            int bucket = Math.Clamp(buckets - 1 - (int)((_keys[s] - near) * perDepth), 0, buckets - 1);
             _bucketOf[s] = bucket;
             _counts[bucket + 1]++;
         }
@@ -1610,7 +1656,7 @@ internal sealed partial class FaceView : ShaderMeterView
     private bool _hairFresh = true;
     private Vector3 _lastRoot;
     /// <summary>What her hair bumps off: egg shapes, each with the square of how far from its middle it reaches.</summary>
-    private readonly (Vector3 Centre, Quaternion Back, Vector3 Radii, float Reach2)[] _colliders = new (Vector3, Quaternion, Vector3, float)[6];
+    private readonly (Vector3 Centre, Quaternion Back, Vector3 Radii, float Reach2)[] _colliders = new (Vector3, Quaternion, Vector3, float)[7];
     private int _hairCount;
 
     private void Colliders(Dancer d)
@@ -1635,6 +1681,11 @@ internal sealed partial class FaceView : ShaderMeterView
             float reach = Math.Max(radii.X, Math.Max(radii.Y, radii.Z));
             _colliders[i] = (Vector3.Transform(centre, _skin[bone]), Quaternion.Conjugate(_rot[bone]), radii, reach * reach);
         }
+        // And the quiver on her back.
+        var foot = d.Bow.QuiverFoot;
+        var mouth = d.Bow.QuiverMouth;
+        _colliders[rest.Length] = (Vector3.Transform((foot + mouth) / 2, _skin[Chest]), Quaternion.Conjugate(_rot[Chest] * Arc(Vector3.UnitZ, Vector3.Normalize(mouth - foot))),
+            new Vector3(0.052f, 0.052f, 0.31f), 0.31f * 0.31f);
         _faceFrom = _colliders[0].Centre;
         var turned = Quaternion.Conjugate(_colliders[0].Back);
         (_faceX, _faceY, _faceZ) = (Vector3.Transform(Vector3.UnitX, turned), Vector3.Transform(Vector3.UnitY, turned), Vector3.Transform(Vector3.UnitZ, turned));
@@ -2475,6 +2526,24 @@ internal sealed partial class FaceView : ShaderMeterView
             Reserve(6);
             SKPoint a = new(x - r, y - r), b = new(x + r, y - r), c = new(x + r, y + r), d = new(x - r, y + r);
             SKPoint ta = new(0, 0), tb = new(64, 0), tc = new(64, 64), td = new(0, 64);
+            Put(a, ta, colour);
+            Put(b, tb, colour);
+            Put(c, tc, colour);
+            Put(a, ta, colour);
+            Put(c, tc, colour);
+            Put(d, td, colour);
+        }
+
+        /// <summary>A square about (x, y), turned by <paramref name="turn"/>, of picture <paramref name="number"/> of a row
+        /// of them, each 64 pixels.</summary>
+        public void Quad(float x, float y, float r, SKColor colour, int number, float turn)
+        {
+            Reserve(6);
+            var (sin, cos) = MathF.SinCos(turn);
+            (sin, cos) = (sin * r, cos * r);
+            SKPoint a = new(x - cos + sin, y - sin - cos), b = new(x + cos + sin, y + sin - cos), c = new(x + cos - sin, y + sin + cos), d = new(x - cos - sin, y - sin + cos);
+            float u = number * 64;
+            SKPoint ta = new(u, 0), tb = new(u + 64, 0), tc = new(u + 64, 64), td = new(u, 64);
             Put(a, ta, colour);
             Put(b, tb, colour);
             Put(c, tc, colour);
@@ -3427,6 +3496,7 @@ internal sealed partial class FaceView : ShaderMeterView
                 d.PartLips();
                 d.Reshape();
                 d.Dress();
+                d.MakeBow();
                 d.Hair(normals);
                 return d;
             }

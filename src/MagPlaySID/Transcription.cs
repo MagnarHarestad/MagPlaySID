@@ -22,9 +22,18 @@ internal sealed class Transcription
     /// <summary>The samples of a digi the tune plays, as it plays them; empty for one with none.</summary>
     public IReadOnlyList<MagPlay.C64.DataRun> Samples { get; private init; } = [];
 
+    /// <summary>What the channels of a digi mixed in software play; null for a tune without.</summary>
+    public MixedDigi? Digi { get; private init; }
+
+    /// <summary>The calls the rows start on: what the digi is shown by where the voices play no notes.</summary>
+    public IReadOnlyList<int> RowCalls { get; private init; } = [];
+
     /// <summary>The rows its notes fall on, for the whole tune to keep; null when it had too few
     /// notes to tell.</summary>
     public Music.Grid? Rows { get; private init; }
+
+    /// <summary>Its tempo and what it uses of the SID.</summary>
+    public required SongSound Sound { get; init; }
 
     /// <summary>No player found: the tune writes nothing that comes as a player's calls do - Reed's
     /// Flamethrower, for one, silences the voices and then only streams samples through the volume
@@ -90,7 +99,11 @@ internal sealed class Transcription
             Timeline = ScoreTimeline.Of(score, Math.Max(1, recording.Calls.Count)),
             Report = report,
             Rows = grid,
+            // By its own rows: the opening's are told from half a minute, and may be of another size.
+            Sound = SongSound.Of(recording, rows is null ? grid : Music.RowsOf(recording), score.CyclesPerCall),
             Samples = recording.Samples,
+            Digi = recording.Digi,
+            RowCalls = recording.Digi is null ? [] : (grid ?? new Music.Grid(score.Tempo, score.Tempo, 0)).Calls(recording.Calls.Count),
             NoPlayer = recording.Player is null,
         };
     }
@@ -104,7 +117,12 @@ internal sealed class Transcription
                 : "No notes to show: nothing the tune writes comes as a player's notes do";
         var score = Score;
         string grid = score.FunkTempo is { } funk ? $"{score.Tempo}/{funk}" : $"{score.Tempo}";
-        return $"{score.Instruments.Count} instruments, {score.Patterns.Count} patterns, rows of {grid} calls - " +
+        string digi = Digi is not { } mixed ? "" : mixed.Channels.Length == 1 ? $"a digi of {mixed.Samples.Count} samples" : $"a digi of {mixed.Channels.Length} channels and {mixed.Samples.Count} samples";
+        if (Digi is not null && score.Instruments.Count == 0)
+            return $"The whole tune is {digi} - rows of {grid} calls";
+        if (Digi is not null)
+            digi = $" and {digi}";
+        return $"{score.Instruments.Count} instruments, {score.Patterns.Count} patterns{digi}, rows of {grid} calls - " +
                $"the score makes {Report.Music:P1} of the tune's register changes, the rest is written raw";
     }
 }

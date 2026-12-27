@@ -156,7 +156,7 @@ internal sealed partial class PlaylistStrip
         _markCount.VerticalAlignment = VerticalAlignment.Center;
         var badge = new Border
         {
-            Background = SidPlayerPalette.Brush(Accent),
+            Background = Accent(),
             CornerRadius = new CornerRadius(11),
             Padding = new Thickness(7, 2),
             MinWidth = 22,
@@ -177,12 +177,12 @@ internal sealed partial class PlaylistStrip
         Quiet(add);
         ToolTip.SetTip(add, "Add the selected tunes to a playlist - or drag them up onto one");
         add.CornerRadius = new CornerRadius(8);
-        foreach (var (key, colour) in new (string, Color)[]
+        foreach (var (key, brush) in new[]
         {
-            ("ButtonBackground", SidPlayerPalette.WithAlpha(Accent, 40)), ("ButtonBackgroundPointerOver", SidPlayerPalette.WithAlpha(Accent, 80)),
-            ("ButtonBackgroundPressed", SidPlayerPalette.WithAlpha(Accent, 110)), ("ButtonForeground", SidPlayerPalette.Title),
+            ("ButtonBackground", Accent(40)), ("ButtonBackgroundPointerOver", Accent(80)),
+            ("ButtonBackgroundPressed", Accent(110)), ("ButtonForeground", SidPlayerPalette.Brush(SidPlayerPalette.Title)),
         })
-            add.Resources[key] = SidPlayerPalette.Brush(colour);
+            add.Resources[key] = brush;
         add.Click += (_, _) =>
         {
             if (Marked is { Count: > 0 } tunes)
@@ -215,7 +215,7 @@ internal sealed partial class PlaylistStrip
         _markBar.Padding = new Thickness(10, 7, 7, 7);
         _markBar.CornerRadius = new CornerRadius(12);
         _markBar.Background = SidPlayerPalette.Brush(Color.FromRgb(0x1D, 0x1D, 0x2C));
-        _markBar.BorderBrush = SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(Accent, 90));
+        _markBar.BorderBrush = Accent(90);
         _markBar.BorderThickness = new Thickness(1);
         _markBar.BoxShadow = BoxShadows.Parse("0 6 18 0 #A0000000");
         _markBar.Transitions = [new DoubleTransition { Property = OpacityProperty, Duration = TimeSpan.FromMilliseconds(140) }];
@@ -268,7 +268,7 @@ internal sealed partial class PlaylistStrip
         IsVisible = false,
         Height = 3,
         CornerRadius = new CornerRadius(1.5),
-        Background = SidPlayerPalette.Brush(Accent),
+        Background = Accent(),
     };
 
     /// <summary>The tunes held while over their own list: put together where the line shows, when the

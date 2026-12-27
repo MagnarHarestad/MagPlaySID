@@ -62,8 +62,8 @@ internal sealed partial class PlaylistStrip : Border
     private const string PlayedNote = "Known once a tune has been played. Tunes not played yet come last.";
 
     /// <summary>The colour of what plays: the second voice's, as the player's buttons light.</summary>
-    private static readonly Color Accent = SidPlayerPalette.VoiceColour(1);
-    private static readonly Color Heart = SidPlayerPalette.VoiceColour(0);
+    private static IBrush Accent(int alpha = 255) => SidPlayerPalette.AccentBrush(alpha);
+    private static readonly Color Heart = SidPlayerPalette.MeterColour(0);
 
     /// <summary>The colours a favourite's heart can take; the first is the usual one, kept as none.</summary>
     private static readonly (string Name, Color Colour)[] HeartColours =
@@ -380,7 +380,6 @@ internal sealed partial class PlaylistStrip : Border
         };
         foreach (var (key, colour) in new (string, Color)[]
         {
-            ("ButtonBackground", Accent), ("ButtonBackgroundPointerOver", Lighter(Accent)), ("ButtonBackgroundPressed", Accent),
             ("ButtonBackgroundDisabled", SidPlayerPalette.PanelBorder),
             ("ButtonForeground", SidPlayerPalette.Background), ("ButtonForegroundPointerOver", SidPlayerPalette.Background),
             ("ButtonForegroundPressed", SidPlayerPalette.Background), ("ButtonForegroundDisabled", SidPlayerPalette.ControlDisabled),
@@ -388,6 +387,8 @@ internal sealed partial class PlaylistStrip : Border
             ("ButtonBorderBrushPressed", Colors.Transparent), ("ButtonBorderBrushDisabled", Colors.Transparent),
         })
             _playAll.Resources[key] = SidPlayerPalette.Brush(colour);
+        _playAll.Resources["ButtonBackground"] = _playAll.Resources["ButtonBackgroundPressed"] = Accent();
+        _playAll.Resources["ButtonBackgroundPointerOver"] = SidPlayerPalette.AccentBrush(lighter: true);
 
         var titles = new StackPanel { Margin = new Thickness(0, 0, 40, 0), Children = { _heading, _count } };
         var heading = new Grid { Margin = new Thickness(18, 0, 14, 4), Children = { titles, _playAll } };
@@ -591,7 +592,7 @@ internal sealed partial class PlaylistStrip : Border
         };
         number.Bind(IsVisibleProperty, When(playing: false));
         var bars = Icon(BarsIcon, 12 * _scale, 13 * _scale);
-        bars.Foreground = SidPlayerPalette.Brush(Accent);
+        bars.Foreground = Accent();
         bars.HorizontalAlignment = HorizontalAlignment.Right;
         bars.Margin = new Thickness(0, 0, 12, 0);
         bars.Bind(IsVisibleProperty, When(playing: true));
@@ -602,7 +603,7 @@ internal sealed partial class PlaylistStrip : Border
             Width = 17 * _scale,
             Height = 17 * _scale,
             CornerRadius = new CornerRadius(8.5 * _scale),
-            Background = SidPlayerPalette.Brush(Accent),
+            Background = Accent(),
             HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 9, 0),
@@ -615,7 +616,7 @@ internal sealed partial class PlaylistStrip : Border
         title.Bind(TextBlock.ForegroundProperty, new Binding(nameof(PlaylistTune.IsPlaying))
         {
             Converter = new FuncValueConverter<bool, IBrush>(playing =>
-                SidPlayerPalette.Brush(playing ? Accent : SidPlayerPalette.Title)),
+                playing ? Accent() : SidPlayerPalette.Brush(SidPlayerPalette.Title)),
         });
         var author = new TextBlock
         {
@@ -625,7 +626,14 @@ internal sealed partial class PlaylistStrip : Border
             Margin = new Thickness(0, 1, 0, 0),
         };
         author.Bind(TextBlock.TextProperty, new Binding(nameof(PlaylistTune.Author)));
-        author.Bind(IsVisibleProperty, new Binding(nameof(PlaylistTune.Author)) { Converter = StringConverters.IsNotNullOrEmpty });
+        // The year it came out after it, where the row has room for both.
+        var year = new TextBlock { FontSize = 11 * _scale, Foreground = SidPlayerPalette.Brush(SidPlayerPalette.Subtitle), Margin = new Thickness(0, 1, 0, 0) };
+        year.Bind(TextBlock.TextProperty, new Binding(nameof(PlaylistTune.Years))
+        {
+            Converter = new FuncValueConverter<ReleaseYear, string>(when => when.Known ? $" · {when.Shown}" : ""),
+        });
+        var by = new WholeOrNot(author, year);
+        by.Bind(IsVisibleProperty, new Binding(nameof(PlaylistTune.Author)) { Converter = StringConverters.IsNotNullOrEmpty });
 
         // A tune of several songs says how many, in a small badge at the end of its row.
         var songs = new Border
@@ -682,17 +690,17 @@ internal sealed partial class PlaylistStrip : Border
                 _ = ShowInfoAsync(tune);
         };
 
-        // A search's hit says which playlist it is in.
+        // A search's hit says which playlist it is in, and what was asked for as it has it.
         var foundIn = new TextBlock
         {
             FontSize = 11 * _scale,
-            Foreground = SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(Accent, 200)),
+            Foreground = Accent(200),
             TextTrimming = TextTrimming.CharacterEllipsis,
             Margin = new Thickness(0, 1, 0, 0),
         };
-        foundIn.Bind(TextBlock.TextProperty, new Binding(nameof(PlaylistTune.FoundIn)) { StringFormat = "in {0}" });
+        foundIn.Bind(TextBlock.TextProperty, new Binding(nameof(PlaylistTune.FoundIn)));
         foundIn.Bind(IsVisibleProperty, new Binding(nameof(PlaylistTune.FoundIn)) { Converter = StringConverters.IsNotNullOrEmpty });
-        var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { title, author, foundIn } };
+        var names = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { title, by, foundIn } };
         var grid = new Grid
         {
             // Built, not parsed from text: "37,5,*,Auto" - Big font's 37.5 where a comma is the
@@ -711,7 +719,7 @@ internal sealed partial class PlaylistStrip : Border
         Grid.SetColumn(info, 3);
         var row = new Border { Padding = new Thickness(5, 5, 9, 5), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(6), Child = grid };
         IValueConverter Tinted(int alpha) => new FuncValueConverter<bool, IBrush>(marked =>
-            marked ? SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(Accent, alpha)) : Brushes.Transparent);
+            marked ? Accent(alpha) : Brushes.Transparent);
         row.Bind(BackgroundProperty, new Binding(nameof(PlaylistTune.IsMarked)) { Converter = Tinted(44) });
         row.Bind(BorderBrushProperty, new Binding(nameof(PlaylistTune.IsMarked)) { Converter = Tinted(110) });
 
@@ -967,17 +975,17 @@ internal sealed partial class PlaylistStrip : Border
         _ghost.CornerRadius = new CornerRadius(8);
         _ghost.Padding = new Thickness(10, 6);
         _ghost.Background = SidPlayerPalette.Brush(SidPlayerPalette.Background);
-        _ghost.BorderBrush = SidPlayerPalette.Brush(Accent);
+        _ghost.BorderBrush = Accent();
         _ghost.BorderThickness = new Thickness(1);
         _ghostTitle.Foreground = SidPlayerPalette.Brush(SidPlayerPalette.Title);
         _ghostAuthor.Foreground = SidPlayerPalette.Brush(SidPlayerPalette.Subtitle);
-        _ghostWhere.Foreground = SidPlayerPalette.Brush(Accent);
+        _ghostWhere.Foreground = Accent();
         _ghostWhere.Margin = new Thickness(0, 3, 0, 0);
         // Several tunes carried: how many, in a round badge before their names.
         _ghostCount.Foreground = SidPlayerPalette.Brush(SidPlayerPalette.Background);
         _ghostCount.FontWeight = FontWeight.Bold;
         _ghostCount.HorizontalAlignment = HorizontalAlignment.Center;
-        _ghostBadge.Background = SidPlayerPalette.Brush(Accent);
+        _ghostBadge.Background = Accent();
         _ghostBadge.CornerRadius = new CornerRadius(12);
         _ghostBadge.MinWidth = 24;
         _ghostBadge.Padding = new Thickness(7, 3);
@@ -1097,7 +1105,7 @@ internal sealed partial class PlaylistStrip : Border
         _dropRow = row;
         _dropOn = target;
         if (row is not null)
-            row.SetValue(BackgroundProperty, SidPlayerPalette.Brush(Color.FromArgb(0x55, Accent.R, Accent.G, Accent.B)));
+            row.SetValue(BackgroundProperty, Accent(0x55));
     }
 
     /// <summary>The playlist whose row is at <paramref name="at"/> in the playlists, and the row; none
@@ -1167,7 +1175,8 @@ internal sealed partial class PlaylistStrip : Border
 
     /// <summary>The box at the top of the strip: what is typed finds tunes in every playlist by their
     /// name, composer, group, year or file name - every word somewhere, in any case and with or
-    /// without accents. Enter plays the first, Escape or the cross ends it.</summary>
+    /// without accents - and by what they are, as <see cref="TuneQuery"/> reads it. Enter plays the first,
+    /// Escape or the cross ends it.</summary>
     private Control BuildSearch()
     {
         // A soft pill, as the app's other controls are: filled, no edge until the pointer or the
@@ -1219,15 +1228,20 @@ internal sealed partial class PlaylistStrip : Border
             bool typed = !string.IsNullOrEmpty(_search.Text), active = _search.IsFocused || _search.IsKeyboardFocusWithin;
             _clearSearch.IsVisible = typed;
             keycap.IsVisible = !typed && !active;
-            glass.Foreground = SidPlayerPalette.Brush(active || typed ? Accent : SidPlayerPalette.Subtitle);
+            _searchHelp.IsVisible = typed || active || _searchHelpOpen;
+            glass.Foreground = active || typed ? Accent() : SidPlayerPalette.Brush(SidPlayerPalette.Subtitle);
         }
-        _search.GotFocus += (_, _) => Lit();
+        _search.GotFocus += (_, _) =>
+        {
+            Lit();
+            HvscIndex.Warm();
+        };
         _search.LostFocus += (_, _) => Lit();
         _search.TextChanged += (_, _) => Lit();
 
         _search.Watermark = SearchHint;
         _search.InnerLeftContent = glass;
-        _search.InnerRightContent = new Panel { Children = { keycap, _clearSearch } };
+        _search.InnerRightContent = new StackPanel { Orientation = Orientation.Horizontal, Children = { BuildSearchHelp(Lit), keycap, _clearSearch } };
         _search.FontSize = 13;
         _search.Height = 36;
         _search.MinHeight = 36;
@@ -1236,7 +1250,7 @@ internal sealed partial class PlaylistStrip : Border
         _search.CornerRadius = new CornerRadius(18);
         _search.BorderThickness = new Thickness(1);
         _search.VerticalContentAlignment = VerticalAlignment.Center;
-        _search.CaretBrush = SidPlayerPalette.Brush(Accent);
+        _search.CaretBrush = Accent();
         AutomationProperties.SetName(_search, "Search playlists");
         foreach (var (key, colour) in new (string, Color)[]
         {
@@ -1249,10 +1263,10 @@ internal sealed partial class PlaylistStrip : Border
             ("TextControlPlaceholderForegroundFocused", SidPlayerPalette.WithAlpha(SidPlayerPalette.Subtitle, 150)),
             ("TextControlBorderBrush", Colors.Transparent),
             ("TextControlBorderBrushPointerOver", SidPlayerPalette.PanelBorder),
-            ("TextControlBorderBrushFocused", SidPlayerPalette.WithAlpha(Accent, 150)),
-            ("TextControlSelectionHighlightColor", SidPlayerPalette.WithAlpha(Accent, 110)),
         })
             _search.Resources[key] = SidPlayerPalette.Brush(colour);
+        _search.Resources["TextControlBorderBrushFocused"] = Accent(150);
+        _search.Resources["TextControlSelectionHighlightColor"] = Accent(110);
         // Fluent thickens a focused box's lower edge: one pixel all round instead.
         _search.Resources["TextControlBorderThemeThicknessFocused"] = new Thickness(1);
         _search.Resources["TextControlBorderThemeThickness"] = new Thickness(1);
@@ -1331,52 +1345,6 @@ internal sealed partial class PlaylistStrip : Border
         _owner.Focus();
     }
 
-    /// <summary>The tunes the search finds, in the playlists' order, each saying where it is.</summary>
-    private void ShowHits()
-    {
-        var words = _search.Text!.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var compare = System.Globalization.CultureInfo.InvariantCulture.CompareInfo;
-        const System.Globalization.CompareOptions exact = System.Globalization.CompareOptions.IgnoreCase | System.Globalization.CompareOptions.IgnoreWidth;
-        const System.Globalization.CompareOptions loose = exact | System.Globalization.CompareOptions.IgnoreNonSpace;
-        // A word in plain letters finds them with or without marks - "motorhead" finds Motörhead -
-        // but a word typed with ø, ü or å means that letter: ignoring its marks would make "ø" an
-        // "o" and find nearly every tune.
-        var options = words.ToDictionary(word => word, word => word.Any(c => c > '\u007F') ? exact : loose);
-        ForgetHits();
-        var hits = new List<PlaylistTune>();
-        foreach (var playlist in _lists)
-            foreach (var tune in playlist.Tunes)
-            {
-                string text = $"{tune.Title} {tune.Author} {tune.Group} {tune.Year} {System.IO.Path.GetFileNameWithoutExtension(tune.Path)}";
-                if (words.All(word => compare.IndexOf(text, word, options[word]) >= 0))
-                {
-                    hits.Add(tune);
-                    _found[tune] = playlist;
-                    tune.FoundIn = playlist.Name;
-                }
-            }
-        _hits = hits;
-        _tuneBox.ItemsSource = hits;
-        _heading.Text = "Search";
-        _playAll.IsVisible = false;
-        _sort.IsVisible = false;
-        _empty.Text = $"No tune in the playlists matches \u201c{_search.Text!.Trim()}\u201d - by its name, composer, group, year or file name.";
-        _empty.IsVisible = hits.Count == 0;
-        Count();
-        if (_playing is not null && hits.Contains(_playing))
-            _tuneBox.SelectedItem = _playing;
-        KeepListedSelected();
-    }
-
-    /// <summary>The last search's hits no longer say where they were found.</summary>
-    private void ForgetHits()
-    {
-        foreach (var tune in _found.Keys)
-            tune.FoundIn = null;
-        _found.Clear();
-        _hits = [];
-    }
-
     /// <summary>The playlist called <paramref name="name"/>; null when there is none.</summary>
     public Playlist? Find(string? name) =>
         name is null ? null : _lists.FirstOrDefault(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase));
@@ -1412,6 +1380,7 @@ internal sealed partial class PlaylistStrip : Border
             return;
         }
         ForgetHits();
+        _ownWords = null;
         var playlist = Shown;
         _tuneBox.ItemsSource = playlist?.Tunes;
         _heading.Text = playlist?.Name ?? "";
@@ -1564,6 +1533,8 @@ internal sealed partial class PlaylistStrip : Border
             int lists = _found.Values.Distinct().Count();
             _count.Text = _hits.Count == 0 ? "Nothing found"
                 : $"{(_hits.Count == 1 ? "1 tune" : $"{_hits.Count} tunes")} in {(lists == 1 ? "1 playlist" : $"{lists} playlists")}";
+            if (_searchNote is { } note && _hits.Count > 0)
+                _count.Text += $" - {note}";
             return;
         }
         var playlist = Shown;
@@ -1853,7 +1824,7 @@ internal sealed partial class PlaylistStrip : Border
                 // One of a collection's - from an M3U, or added from it - fetched only when played: as
                 // the collection's list has it till then.
                 else if (!File.Exists(tune.Path) && MusicSource.Listed(tune.Path) is { } hit)
-                    Dispatcher.UIThread.Post(() => DescribeFromList(tune, hit), DispatcherPriority.Background);
+                    Dispatcher.UIThread.Post(() => DescribeFromList(tune, hit, MusicSource.Of(tune.Path)?.Catalog), DispatcherPriority.Background);
             }
             Dispatcher.UIThread.Post(() =>
             {
@@ -1864,6 +1835,8 @@ internal sealed partial class PlaylistStrip : Border
                     playlist.Resort();
                     LightPlaying(playlist);
                 }
+                // They have their own names now, where a search had their files'.
+                _ownWords = null;
                 done?.Invoke();
             }, DispatcherPriority.Background);
         });
@@ -1909,11 +1882,10 @@ internal sealed partial class PlaylistStrip : Border
         {
             ("SystemControlHighlightListLowBrush", SidPlayerPalette.WithAlpha(SidPlayerPalette.Title, 14)),
             ("SystemControlHighlightListMediumBrush", SidPlayerPalette.WithAlpha(SidPlayerPalette.Title, 24)),
-            ("SystemControlHighlightListAccentLowBrush", SidPlayerPalette.WithAlpha(Accent, 38)),
-            ("SystemControlHighlightListAccentMediumBrush", SidPlayerPalette.WithAlpha(Accent, 52)),
-            ("SystemControlHighlightListAccentHighBrush", SidPlayerPalette.WithAlpha(Accent, 64)),
         })
             list.Resources[key] = SidPlayerPalette.Brush(colour);
+        foreach (var (key, alpha) in new[] { ("Low", 38), ("Medium", 52), ("High", 64) })
+            list.Resources[$"SystemControlHighlightListAccent{key}Brush"] = Accent(alpha);
     }
 
     /// <summary>A button that is only its icon until the pointer is on it.</summary>
@@ -1943,9 +1915,6 @@ internal sealed partial class PlaylistStrip : Border
         Height = 12,
         Foreground = SidPlayerPalette.Brush(Heart),
     };
-
-    private static Color Lighter(Color colour) =>
-        Color.FromRgb((byte)((colour.R + 255) / 2), (byte)((colour.G + 255) / 2), (byte)((colour.B + 255) / 2));
 
     private static MenuItem Item(string header, Action click)
     {

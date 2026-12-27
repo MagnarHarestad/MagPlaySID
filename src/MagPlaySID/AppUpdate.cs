@@ -314,8 +314,7 @@ internal static class AppUpdate
     }
 
     /// <summary>As MagPlaySID starts: after an update, the old version waited for - its settings
-    /// are saved as it closes - and the arguments that said so taken off. Then, either way, what an
-    /// update moved aside is removed, alongside.</summary>
+    /// are saved as it closes - and the arguments that said so taken off.</summary>
     public static string[] Starting(string[] args)
     {
         if (args.Length >= 2 && args[0] == AfterUpdate)
@@ -333,9 +332,14 @@ internal static class AppUpdate
             }
             args = args[2..];
         }
+        return args;
+    }
+
+    /// <summary>What an update moved aside removed, alongside the start.</summary>
+    public static void TidyUp()
+    {
         if (Installed() is { } installed)
             _ = Task.Run(() => CleanUp(installed));
-        return args;
     }
 
     /// <summary>What an update moved aside removed - only what it wrote down that it moved - and

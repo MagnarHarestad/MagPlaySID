@@ -9,7 +9,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>MagPlaySID</AssemblyName>
     <RootNamespace>MagPlaySid</RootNamespace>
-    <Version>2.16</Version>
+    <Version>2.17</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
@@ -35,6 +35,7 @@
     <EmbeddedResource Include="Player\Molten\*.*" LogicalName="Molten.%(Filename)%(Extension)" />
     <EmbeddedResource Include="Player\Face\*.*" LogicalName="Face.%(Filename)%(Extension)" />
     <EmbeddedResource Include="HvscLengths.json" LogicalName="HvscLengths.json" />
+    <EmbeddedResource Include="Hvsc.index" LogicalName="Hvsc.index" />
     <EmbeddedResource Include="SidId/sidid.cfg" LogicalName="sidid.cfg" />
     <EmbeddedResource Include="SidId/sidid.nfo" LogicalName="sidid.nfo" />
     <!-- The licences of what the DJ voice downloads, written beside it - nothing of it comes with MagPlaySID. -->

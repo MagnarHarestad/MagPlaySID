@@ -70,7 +70,7 @@ internal sealed class NinjaView : Control, ICustomHitTest
 
         if (chosen >= 0)
         {
-            var colour = SidPlayerPalette.VoiceColour(chosen % 3);
+            var colour = SidPlayerPalette.MeterColour(chosen);
             uint argb = 0xFF000000u | ((uint)colour.R << 16) | ((uint)colour.G << 8) | colour.B;
             _world.Strike(BeatOf(chosen, low, high), argb, Math.Clamp(0.4f + (loudest / 255f), 0.4f, 1.2f));
         }

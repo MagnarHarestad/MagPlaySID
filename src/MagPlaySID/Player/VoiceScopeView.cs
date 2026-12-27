@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Media.Imaging;
 using Avalonia.Media.TextFormatting;
 using Avalonia.Platform;
 using MagSid.Playback;
@@ -15,7 +16,7 @@ namespace MagPlaySid.Player;
 /// <summary>
 /// One SID voice's own waveform, before the filter and the mix, triggered on a rising zero crossing
 /// so a steady note stands still. A click mutes the voice. A port of the Windows editor's view.
-/// A voice past the third - on a second or third SID - takes the colour of its place on its chip.
+/// Each voice and channel has a colour of its own (<see cref="SidPlayerPalette.VoiceColour"/>).
 /// </summary>
 internal sealed class VoiceScopeView : Control, ICustomHitTest
 {
@@ -35,10 +36,15 @@ internal sealed class VoiceScopeView : Control, ICustomHitTest
     /// <summary>What the label shortens to where the scope is too narrow for the name: a module's
     /// channel number alone, when there are many.</summary>
     private readonly string _shortName;
-    private readonly Color _colour;
+    private readonly bool _digi;
+    private Color _colour;
     private readonly IBrush _fill = SidPlayerPalette.PanelFill();
     private readonly IPen _border = SidPlayerPalette.Pen(SidPlayerPalette.PanelBorder);
     private readonly IPen _centre = SidPlayerPalette.Pen(Color.FromRgb(0x20, 0x20, 0x30));
+
+    /// <summary>The screen behind the trace, drawn for the scope's size and the screen's scaling.</summary>
+    private RenderTargetBitmap? _screen;
+    private (PixelSize Size, double Scale) _screenFor;
 
     /// <summary>The trace as it is to be painted, three in turn: the renderer may still be painting the one before.</summary>
     private readonly Trace[] _traces;
@@ -50,25 +56,24 @@ internal sealed class VoiceScopeView : Control, ICustomHitTest
     private (bool Muted, double Scale, double Width) _labelFor;
 
     private bool _muted;
-    private readonly bool _mutable;
 
     /// <summary>1 for the small text, more for bigger: the voice's name in the corner.</summary>
     public double TextScale { get; set; } = 1;
     private float _level;
 
     /// <param name="name">What the scope is labelled; VOICE and the voice's number when left out.</param>
-    /// <param name="colour">Its colour; the voice's place on its chip's when left out.</param>
-    /// <param name="mutable">Whether a click mutes it - not a digi's, which plays through the volume.</param>
+    /// <param name="digi">Whether it is a digi's, in a colour of its own; a click does not mute it, as it plays through
+    /// the volume.</param>
     /// <param name="shortName">The label where the name does not fit; the name when left out.</param>
-    public VoiceScopeView(int voice, string? name = null, Color? colour = null, bool mutable = true, string? shortName = null)
+    public VoiceScopeView(int voice, string? name = null, bool digi = false, string? shortName = null)
     {
         _voice = voice;
-        _mutable = mutable;
+        _digi = digi;
         _name = name ?? $"VOICE {voice + 1}";
         _shortName = shortName ?? _name;
-        _colour = colour ?? SidPlayerPalette.VoiceColour(voice % 3);
+        _colour = Colour;
         _traces = [new(this), new(this), new(this)];
-        if (mutable)
+        if (Mutable)
         {
             Cursor = new Cursor(StandardCursorType.Hand);
             ToolTip.SetTip(this, "Click to mute, right-click to hear it alone");
@@ -81,7 +86,18 @@ internal sealed class VoiceScopeView : Control, ICustomHitTest
     /// <summary>A right-click: the voice to be heard alone - or, alone already, with the rest again.</summary>
     public event Action<int>? SoloAsked;
 
-    public bool Mutable => _mutable;
+    public bool Mutable => !_digi;
+
+    private Color Colour => _digi ? SidPlayerPalette.Digi : SidPlayerPalette.VoiceColour(_voice);
+
+    /// <summary>Other colours have been chosen: all of it drawn anew in them.</summary>
+    public void Recolour()
+    {
+        _colour = Colour;
+        _screenFor = default;
+        _labelFor = default;
+        InvalidateVisual();
+    }
 
     /// <summary>Whether the voice is muted - set by the window too, for a solo.</summary>
     public bool Muted
@@ -127,14 +143,14 @@ internal sealed class VoiceScopeView : Control, ICustomHitTest
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         var properties = e.GetCurrentPoint(this).Properties;
-        if (_mutable && properties.IsLeftButtonPressed)
+        if (Mutable && properties.IsLeftButtonPressed)
         {
             _muted = !_muted;
             MuteToggled?.Invoke(_voice, _muted);
             InvalidateVisual();
             e.Handled = true;
         }
-        else if (_mutable && properties.IsRightButtonPressed)
+        else if (Mutable && properties.IsRightButtonPressed)
         {
             SoloAsked?.Invoke(_voice);
             e.Handled = true;
@@ -157,7 +173,8 @@ internal sealed class VoiceScopeView : Control, ICustomHitTest
     public override void Render(DrawingContext context)
     {
         var bounds = new Rect(0, 0, Math.Max(1, Bounds.Width), Math.Max(1, Bounds.Height));
-        context.FillRectangle(_fill, bounds);
+        var screen = Screen(bounds);
+        context.DrawImage(screen, new Rect(screen.PixelSize.ToSize(1)), new Rect(screen.Size));
 
         double midY = bounds.Height / 2;
         context.DrawLine(_centre, new Point(0, midY), new Point(bounds.Width, midY));
@@ -190,6 +207,49 @@ internal sealed class VoiceScopeView : Control, ICustomHitTest
             }
         }
         _label!.Draw(context, new Point(8, bounds.Height - _label.Height - 4));
+    }
+
+    /// <summary>The distance between two dots of the screen, and how many of them there are to a line of its grid.</summary>
+    private const int DotsApart = 5, DotsToALine = 5;
+
+    /// <summary>
+    /// The screen behind the trace: glass with a fine grid of dots in it, as an old oscilloscope's, lit from behind by a
+    /// little of the voice's colour. The dots are strongest at the middle, where the trace is, and die away towards the
+    /// edges; a line of brighter ones divides the screen as a scope's divisions do. It is drawn once and kept, on whole
+    /// pixels, so the dots are as sharp at any scaling.
+    /// </summary>
+    private RenderTargetBitmap Screen(Rect bounds)
+    {
+        double scale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1;
+        var size = PixelSize.FromSize(bounds.Size, scale);
+        if (_screen is not null && _screenFor == (size, scale))
+            return _screen;
+        _screen?.Dispose();
+        _screenFor = (size, scale);
+        _screen = new RenderTargetBitmap(size, new Vector(96 * scale, 96 * scale));
+        using var context = _screen.CreateDrawingContext();
+        context.FillRectangle(_fill, bounds);
+        var glow = new RadialGradientBrush { RadiusX = new RelativeScalar(0.62, RelativeUnit.Relative), RadiusY = new RelativeScalar(0.85, RelativeUnit.Relative) };
+        glow.GradientStops.Add(new GradientStop(SidPlayerPalette.WithAlpha(_colour, 26), 0));
+        glow.GradientStops.Add(new GradientStop(SidPlayerPalette.WithAlpha(_colour, 0), 1));
+        context.FillRectangle(glow, bounds);
+
+        // A dot is a whole number of the screen's pixels, and so is the way to the next one.
+        double pixel = 1 / scale, dot = Math.Max(1, Math.Round(scale)) * pixel, apart = Math.Round(DotsApart * scale) * pixel;
+        double middleX = Math.Round(bounds.Width / 2 * scale) * pixel, middleY = Math.Round(bounds.Height / 2 * scale) * pixel;
+        int across = (int)(middleX / apart), down = (int)(middleY / apart);
+        for (int j = -down; j <= down; j++)
+        {
+            for (int i = -across; i <= across; i++)
+            {
+                double x = middleX + (i * apart), y = middleY + (j * apart), away = Math.Pow((x - middleX) / middleX, 2) * 0.8 + (Math.Pow((y - middleY) / middleY, 2) * 0.9);
+                bool line = i % DotsToALine == 0 || j % DotsToALine == 0;
+                // In steps, so the brushes are a handful.
+                int alpha = (int)(Math.Clamp(1 - away, 0.15, 1) * (line ? 96 : 48) / 6) * 6;
+                context.FillRectangle(SidPlayerPalette.Brush(SidPlayerPalette.WithAlpha(SidPlayerPalette.Blend(SidPlayerPalette.Subtitle, _colour, 0.45f), alpha)), new Rect(x, y, dot, dot));
+            }
+        }
+        return _screen;
     }
 
     private void DrawTrace(DrawingContext context, Rect bounds, double midY)

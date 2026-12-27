@@ -3,7 +3,6 @@ using System.ComponentModel;
 using System.Collections.Specialized;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using MagSid.Playback;
 
 namespace MagPlaySid;
@@ -50,9 +49,6 @@ internal sealed record TuneHeader(string Title, string Author, int Songs, string
 /// <summary>A tune in a playlist: its file, named by the file until its header has been read.</summary>
 internal sealed class PlaylistTune : Observable
 {
-    /// <summary>A year in a header's released text, or a decade: "199?" is as near as some are known.</summary>
-    private static readonly Regex YearIn = new(@"\b((?:19|20)\d\d)\b|\b((?:19|20)\d)\?", RegexOptions.Compiled);
-
     private string _title;
     private string _author = "";
     private int _songs = 1;
@@ -87,7 +83,8 @@ internal sealed class PlaylistTune : Observable
     /// <summary>Selected together with others, to be carried or added to a playlist with them.</summary>
     public bool IsMarked { get => _marked; set => Set(ref _marked, value); }
 
-    /// <summary>The playlist it was found in, while it is listed as a search's hit; null otherwise.</summary>
+    /// <summary>Where it was found - "in Favourites" - and what was asked for as it has it, while it is listed
+    /// as a search's hit; null otherwise, or for one with nothing to say.</summary>
     public string? FoundIn { get => _foundIn; set => Set(ref _foundIn, value); }
 
     private string? _foundIn;
@@ -96,7 +93,12 @@ internal sealed class PlaylistTune : Observable
     public TimeSpan? Length { get => _length; set => Set(ref _length, value); }
 
     /// <summary>The year it came out, the most its header can say; null when it does not.</summary>
-    public int? Year { get; private set; }
+    public int? Year => Years.Known ? Years.From : null;
+
+    /// <summary>The same, with the decade it may be all that is known of it.</summary>
+    public ReleaseYear Years { get => _years; private set => Set(ref _years, value); }
+
+    private ReleaseYear _years;
 
     /// <summary>Who released it, from its header: the released text without the year.</summary>
     public string Group { get; private set; } = "";
@@ -148,10 +150,15 @@ internal sealed class PlaylistTune : Observable
     {
         (Title, Author, Songs) = (header.Title, header.Author, header.Songs);
         (Key, Written) = (header.Key, header.Written);
-        var year = YearIn.Match(header.Released);
-        Year = !year.Success ? null : year.Groups[1].Success ? int.Parse(year.Groups[1].Value) : int.Parse(year.Groups[2].Value) * 10;
-        Group = (year.Success ? header.Released.Remove(year.Index, year.Length) : header.Released).Trim(' ', '?', '-', ',', '.');
+        TakeReleased(header.Released);
         Length = TuneHistory.Of(Key)?.Length;
+    }
+
+    /// <summary>Its year and who released it, from its released text.</summary>
+    public void TakeReleased(string released)
+    {
+        Years = ReleaseYear.Of(released, out string group);
+        Group = group;
     }
 }
 
@@ -199,6 +206,10 @@ internal sealed class Playlist : Observable
     public TuneList Tunes { get; } = new();
 
     public TuneSort Sort { get; private set; }
+
+    /// <summary>The songs a search found of its tunes, for those it was not the tune's first: played from it
+    /// while the search's hits are.</summary>
+    public Dictionary<PlaylistTune, int> FoundSongs { get; } = [];
 
     /// <summary>In the order the user put them, whatever they are sorted by.</summary>
     public IReadOnlyList<PlaylistTune> OwnOrder => Sort == TuneSort.Own ? Tunes : _own;

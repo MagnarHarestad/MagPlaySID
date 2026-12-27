@@ -53,8 +53,9 @@ internal sealed partial class ChristmasView : ShaderMeterView
 
     private struct Parcel
     {
-        /// <summary>Dropped by the player: Side is 0 when it will miss, and Speed how fast it goes on.</summary>
-        public bool Alive, ByHand;
+        /// <summary>Dropped by the player: Side is 0 when it will miss, OnCar tells that it comes down on a car,
+        /// and Speed is how fast it goes on.</summary>
+        public bool Alive, ByHand, OnCar;
         public float Thrown, Takes, Colour, Speed;
         public double Z;
         public Vector3 From;
@@ -100,13 +101,36 @@ internal sealed partial class ChristmasView : ShaderMeterView
     /// <summary>The kind of house on a lot, 0-4: the shader works it out the same way.</summary>
     private static int KindOf(int cell, int side) => (((cell * 7) + (side > 0 ? 3 : 0)) % 5 + 5) % 5;
 
-    /// <summary>The top of a house's chimney.</summary>
+    /// <summary>The houses come again after so many lots, to the shader: a multiple of all that <see cref="KindOf"/> and
+    /// <see cref="Shuffled"/> count by, so nothing changes there.</summary>
+    private const int Round = 970;
+
+    private static int Whole(int a, int b) => ((a % b) + b) % b;
+
+    /// <summary>A whole number under 97 out of another: as if by chance, but the same every time, and small enough
+    /// for the shader to get the very same.</summary>
+    private static int Shuffled(int x)
+    {
+        x = Whole(x, 97);
+        return ((34 * x) + 1) * x % 97;
+    }
+
+    /// <summary>The top of a house's chimney: anywhere on its roof, lower the further down the roof it stands. The
+    /// shader works it out the same way.</summary>
     private Vector3 Chimney(int cell, int side)
     {
-        int kind = KindOf(cell, side);
-        bool high = kind % 2 == 1;
-        return new Vector3(side * (HouseAt + (kind % 2 == 0 ? 2.2f : -2.2f)), (high ? 7.2f : 4.6f) + 3.1f + 1.1f,
-            (float)(((cell + 0.5) * Lot) - Origin) + (kind < 2 ? 2 : -2));
+        int kind = KindOf(cell, side), a = Shuffled((cell * 29) + (side > 0 ? 41 : 0)), b = Shuffled(a + (cell * 13) + 7);
+        float across = ((a / 48f) - 1) * 3.7f, along = ((b / 48f) - 1) * 4.6f;
+        float off = kind <= 2 ? Math.Abs(across) / 5.2f : Math.Abs(along) / 6.2f;
+        return new Vector3(side * (HouseAt + across), (kind % 2 == 1 ? 7.2f : 4.6f) + 4.2f - (2.2f * off), (float)(((cell + 0.5) * Lot) - Origin) + along);
+    }
+
+    /// <summary>Whether a house's chimney is one of gold, about one in seven: worth more in the game, and gold to be
+    /// seen only there.</summary>
+    private static bool Golden(int cell, int side)
+    {
+        int a = Shuffled((cell * 29) + (side > 0 ? 41 : 0)), b = Shuffled(a + (cell * 13) + 7);
+        return Shuffled(b + (cell * 5) + 3) < 13;
     }
 
     private void Fly(Look look, bool playable)
@@ -122,6 +146,7 @@ internal sealed partial class ChristmasView : ShaderMeterView
         double was = _z;
         _z += _speed * step;
         Steer(stick, was, step);
+        Meet();
         _gallop += step * (5.5f + (0.28f * _speed));
         _kick += (look.Beat - _kick) * (1 - MathF.Exp(-step / (look.Beat > _kick ? 0.06f : 0.25f)));
         bool beat = step > 0 && look.Beat > _lastBeat + 0.2f;
@@ -464,6 +489,8 @@ internal sealed partial class ChristmasView : ShaderMeterView
                 (_gifts[i].Cell - Cell0, _gifts[i].Side, _gifts[i].At > 0 ? 0.7f + (1.6f * MathF.Exp(-age * 2)) : 0, 0);
         }
 
+        Balloons();
+
         // The sleigh's own directions: along its way, leaning into the turns.
         var before = At(_z - 1.5);
         var after = At(_z + 1.5);
@@ -472,12 +499,13 @@ internal sealed partial class ChristmasView : ShaderMeterView
         var along = Vector3.Normalize(new Vector3((after.X - before.X) * turn, ((after.Y - before.Y) * turn) + (0.12f * MathF.Sin(_now * 1.3f)), 3));
         float bend = after.X + before.X - (2 * At(_z).X);
         bend += ((_drift.X * 0.006f) - bend) * _calm;
+        bend += Tumble;
         var side = Vector3.Normalize(Vector3.Cross(new Vector3(bend * 4 + (0.04f * MathF.Sin(_now * 0.9f)), 1, 0), along));
         var over = Vector3.Cross(along, side);
 
         double origin = Origin, blocks = Math.Floor(origin / Block);
         // The cars: how far each lane has moved, as a share of the way between two, and whole ways.
-        double there = (_now * 9) - origin, back = (-_now * 10.5) - origin + 13;
+        double there = Cars(1, _now) - origin, back = Cars(-1, _now) - origin;
         void Lay(SKRuntimeEffect effect, SKBlendMode how, bool building = false)
         {
             var uniforms = new SKRuntimeEffectUniforms(effect);
@@ -497,7 +525,7 @@ internal sealed partial class ChristmasView : ShaderMeterView
             Set("high", _highSlow);
             Set("lowBands", look.Bands[..4]);
             Set("highBands", look.Bands[4..]);
-            Set("cell0", (float)(Cell0 % 1000));
+            Set("cell0", (float)(Cell0 % Round));
             Set("blocks", new[] { (float)(origin - (blocks * Block)), (float)(blocks % 1000) });
             Set("cars", new[] { Wrap(there, CarsApart), (float)(Math.Floor(there / CarsApart) % 1000), Wrap(back, CarsApart), (float)(Math.Floor(back / CarsApart) % 1000) });
             Set("sleigh", Three(Sleigh));
@@ -509,6 +537,9 @@ internal sealed partial class ChristmasView : ShaderMeterView
             Set("parcelAt", _parcelAt);
             Set("parcelTurn", _parcelTurn);
             Set("given", _given);
+            Set("game", _calm);
+            Set("balloonAt", _balloonAt);
+            Set("balloonLook", _balloonLook);
             var children = new SKRuntimeEffectChildren(effect);
             using var clearNow = children.Contains("clear") ? _clear!.Snapshot() : null;
             using var clear = clearNow?.ToShader(SKShaderTileMode.Clamp, SKShaderTileMode.Clamp);
@@ -664,6 +695,11 @@ internal sealed partial class ChristmasView : ShaderMeterView
         uniform float4 parcelTurn[4];
         // Houses that have had a parcel: lot, side and how bright.
         uniform float4 given[6];
+        // The game: 1 while someone plays. What is in the way in the air: where, and what it is, 0 for nothing;
+        // its colours, how far it has turned, and how much of it there is yet.
+        uniform float game;
+        uniform float4 balloonAt[4];
+        uniform float4 balloonLook[4];
 
         // Darker toward the picture's corners.
         float edges(float2 uv) {
@@ -773,6 +809,23 @@ internal sealed partial class ChristmasView : ShaderMeterView
         // The kind of house on a lot, as the program works it out for the parcels.
         float kindOf(float cell, float s) {
             return rest(cell * 7.0 + (s > 0.0 ? 3.0 : 0.0), 5.0);
+        }
+
+        // A whole number under 97 out of another, as in the program: rounded so that every graphics card gets the same.
+        float shuffled(float x) {
+            x = x - 97.0 * floor((x + 0.5) / 97.0);
+            x = (34.0 * x + 1.0) * x;
+            return x - 97.0 * floor((x + 0.5) / 97.0);
+        }
+
+        // Where a house's chimney stands on its roof, from the middle of the house: across, how far over the walls
+        // its top is, and along the street. In w 1 for one of gold.
+        float4 chimney(float cell, float s, float kind) {
+            float a = shuffled(cell * 29.0 + (s > 0.0 ? 41.0 : 0.0));
+            float b = shuffled(a + cell * 13.0 + 7.0);
+            float2 at = (float2(a, b) / 48.0 - 1.0) * float2(3.7, 4.6);
+            float off = kind < 2.5 ? abs(at.x) / 5.2 : abs(at.y) / 6.2;
+            return float4(at.x, 4.2 - 2.2 * off, at.y, shuffled(b + cell * 5.0 + 3.0) < 12.5 ? 1.0 : 0.0);
         }
 
         """;
@@ -991,7 +1044,7 @@ internal sealed partial class ChristmasView : ShaderMeterView
                 float shell = max(max(roof - 0.12, -roof - 0.16), max(abs(r.z) - half2.y, wall - 0.35 - r.y));
                 d = nearer(d, shell, 3.0);
                 d = nearer(d, max(max(roof, abs(r.z) - half2.y + 0.6), wall - 0.2 - r.y), 2.0);
-                float3 c = h - float3(odd < 0.5 ? 2.2 : -2.2, wall + 2.1, kind < 1.5 ? 2.0 : -2.0);
+                float3 c = h - float3(0.0, wall - 2.1, 0.0) - chimney(cell + cell0 + street * 3.0, s, kind).xyz;
                 float stack = max(box(c, float3(0.62, 2.1, 0.62)), -box(c - float3(0.0, 2.1, 0.0), float3(0.38, 0.7, 0.38)));
                 d = nearer(d, stack, 4.0);
                 d = nearer(d, max(box(c - float3(0.0, 1.85, 0.0), float3(0.76, 0.12, 0.76)), -box(c - float3(0.0, 2.1, 0.0), float3(0.38, 0.7, 0.38))), 4.0);
@@ -1304,8 +1357,15 @@ internal sealed partial class ChristmasView : ShaderMeterView
                     float row = floor(p.y / 0.22);
                     float2 b = float2(fract((h.x + h.z) / 0.5 + 0.5 * rest(row, 2.0)), fract(p.y / 0.22));
                     skin = mix(float3(0.42, 0.16, 0.12), float3(0.6, 0.55, 0.5), b.x < 0.08 || b.y < 0.14 ? 1.0 : 0.0);
+                    float4 stack = chimney(cell, side1, kind);
+                    // While someone plays, some on the street flown over are of gold: a light runs up them.
+                    float gold1 = abs(street) < 0.5 ? stack.w * game : 0.0;
+                    float up1 = fract(p.y * 0.4 - time * 0.7);
+                    skin = mix(skin, float3(1.0, 0.7, 0.22) * (b.x < 0.08 || b.y < 0.14 ? 0.6 : 1.0), gold1);
+                    shine += float3(1.0, 0.6, 0.14) * gold1 * (0.35 + 0.35 * beat + 0.7 * exp(-up1 * up1 * 30.0));
+                    lies *= 1.0 - 0.8 * gold1;
                     // The fire's glow in it, golden when a parcel has come down.
-                    shine += float3(1.0, 0.5, 0.15) * (p.y > wall + 3.6 ? 1.0 : 0.0) * (0.05 + 0.6 * had);
+                    shine += float3(1.0, 0.5, 0.15) * (p.y > wall + stack.y - 0.6 ? 1.0 : 0.0) * (0.05 + 0.6 * had);
                 } else if (made < 5.5) {
                     skin = float3(0.05, 0.17, 0.09);
                     lies = ease(0.2, 0.6, n.y + 0.4 * noise(p.xz * 5.0) - 0.25) * 0.85;
@@ -1556,6 +1616,89 @@ internal sealed partial class ChristmasView : ShaderMeterView
                     if (near1 > 0.0 && near1 < best + 1.0) {
                         float off = length(eye + rd * near1 - parcelAt[i].xyz);
                         col += float3(1.0, 0.62, 0.22) * 0.32 * exp(-off * off * 1.3);
+                    }
+                }
+            }
+
+            // Balloons and airships over the houses: higher than any chimney, so nothing of the city is before them.
+            for (int i = 0; i < 4; i++) {
+                if (balloonAt[i].w > 0.0) {
+                    float ship = balloonAt[i].w > 1.5 ? 1.0 : 0.0;
+                    float3 o = eye - balloonAt[i].xyz;
+                    float3 size = mix(float3(5.4, 6.4, 5.4), float3(4.4, 4.4, 11.0), ship) * balloonLook[i].z;
+                    float3 a = o / size;
+                    float3 b = rd / size;
+                    float bb = dot(b, b);
+                    float ab = dot(a, b);
+                    float under = ab * ab - bb * (dot(a, a) - 1.0);
+                    float what = 0.0;
+                    float met = best;
+                    float3 n = float3(0.0);
+                    if (under > 0.0) {
+                        float t = (-ab - sqrt(under)) / bb;
+                        if (t > 0.0 && t < met) {
+                            met = t;
+                            what = 1.0;
+                            n = normalize((a + b * t) / size);
+                        }
+                    }
+                    // The basket under a balloon, or the cabin under an airship; and the airship's fins.
+                    float2 hit = hitBox(o - mix(float3(0.0, -8.0, 0.0), float3(0.0, -4.7, 2.0), ship) * balloonLook[i].z, rd, mix(float3(0.75, 0.6, 0.75), float3(0.9, 0.7, 2.6), ship) * balloonLook[i].z);
+                    if (hit.x > 0.0 && hit.x < met) {
+                        met = hit.x;
+                        what = 2.0;
+                        n = hit.y < 0.5 ? float3(-sign(rd.x), 0.0, 0.0) : hit.y < 1.5 ? float3(0.0, -sign(rd.y), 0.0) : float3(0.0, 0.0, -sign(rd.z));
+                    }
+                    if (ship > 0.5) {
+                        float2 fin = hitBox(o - float3(0.0, 0.0, -9.0), rd, float3(0.14, 4.6, 1.7));
+                        float2 fin2 = hitBox(o - float3(0.0, 0.0, -9.0), rd, float3(4.6, 0.14, 1.7));
+                        if (fin2.x > 0.0 && (fin.x < 0.0 || fin2.x < fin.x)) {
+                            fin = fin2;
+                        }
+                        if (fin.x > 0.0 && fin.x < met) {
+                            met = fin.x;
+                            what = 3.0;
+                            n = fin.y < 0.5 ? float3(-sign(rd.x), 0.0, 0.0) : fin.y < 1.5 ? float3(0.0, -sign(rd.y), 0.0) : float3(0.0, 0.0, -sign(rd.z));
+                        }
+                    }
+                    if (what > 0.5) {
+                        best = met;
+                        solid = 1.0;
+                        float3 p = o + rd * met;
+                        float c = balloonLook[i].x;
+                        float3 one = c < 0.5 ? float3(0.80, 0.04, 0.06) : c < 1.5 ? float3(0.04, 0.42, 0.17) : c < 2.5 ? float3(0.10, 0.20, 0.72) : float3(0.55, 0.08, 0.50);
+                        float3 two = c < 0.5 ? float3(0.95, 0.93, 0.92) : c < 1.5 ? float3(0.95, 0.66, 0.20) : c < 2.5 ? float3(0.80, 0.86, 0.98) : float3(0.98, 0.76, 0.30);
+                        float3 skin = one;
+                        float3 shine = float3(0.0);
+                        if (what < 1.5) {
+                            // Cloth in long strips, a seam between them and each a little rounded.
+                            float round1 = ship > 0.5 ? angle(p.y, p.x) : angle(p.z, p.x) + balloonLook[i].y;
+                            float g = round1 * 16.0 / 6.28318;
+                            float in1 = abs(fract(g) - 0.5);
+                            skin = rest(floor(g), 2.0) < 1.0 ? one : two;
+                            skin *= 0.72 + 0.28 * ease(0.5, 0.3, in1);
+                            float where = ship > 0.5 ? p.z : p.y + 0.6;
+                            // A belt round it with a row of lights.
+                            if (abs(where) < 0.75) {
+                                skin = two * 0.9;
+                                float2 e = float2(fract(g * 2.0) - 0.5, where * 1.2);
+                                shine += bulb(floor(g * 2.0)) * exp(-dot(e, e) * 16.0) * 1.8;
+                            }
+                            // The burner's flame shines through the cloth from below; snow lies on top.
+                            shine += skin * float3(1.0, 0.55, 0.2) * (ship > 0.5 ? 0.12 : ease(1.5, -6.0, p.y) * (0.75 + 0.7 * beat));
+                            skin = mix(skin, float3(0.80, 0.87, 1.0), ease(0.62, 0.86, n.y + 0.12 * noise(p.xz * 1.3)));
+                        } else if (what < 2.5) {
+                            skin = float3(0.34, 0.2, 0.1) * (0.8 + 0.2 * sin(p.y * 22.0) * sin((p.x + p.z) * 22.0));
+                            if (ship > 0.5 && abs(n.y) < 0.5 && abs(p.y + 4.6) < 0.28 && abs(fract((p.z + p.x) * 0.9) - 0.5) < 0.34) {
+                                shine += float3(1.0, 0.72, 0.36) * 1.2;
+                            }
+                        }
+                        float3 light = mix(float3(0.30, 0.17, 0.20), float3(0.27, 0.32, 0.52), 0.5 + 0.5 * n.y);
+                        light += float3(0.75, 0.82, 1.05) * max(0.0, dot(n, moon));
+                        light += float3(1.0, 0.82, 0.62) * max(0.0, dot(n, normalize(float3(0.3, 0.7, 0.0) - rd))) * 0.65;
+                        float edge = pow(1.0 - max(0.0, -dot(n, rd)), 3.0);
+                        col = skin * light + shine + edge * float3(0.14, 0.17, 0.3);
+                        col = mix(col, haze(rd), 1.0 - exp(-met * met * 0.000018 - met * 0.0006));
                     }
                 }
             }

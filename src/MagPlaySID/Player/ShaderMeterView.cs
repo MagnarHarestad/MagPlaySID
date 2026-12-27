@@ -67,7 +67,7 @@ internal abstract class ShaderMeterView : Control, ICustomHitTest
     /// <summary>A voice's colour, 0-2, as Skia's.</summary>
     protected static SKColor Colour(int voice)
     {
-        var c = SidPlayerPalette.VoiceColour(voice);
+        var c = SidPlayerPalette.MeterColour(voice);
         return new SKColor(c.R, c.G, c.B);
     }
 
@@ -212,7 +212,7 @@ internal abstract class ShaderMeterView : Control, ICustomHitTest
 
     private static float[] Rgb(int voice)
     {
-        var c = SidPlayerPalette.VoiceColour(voice);
+        var c = SidPlayerPalette.MeterColour(voice);
         return [c.R / 255f, c.G / 255f, c.B / 255f];
     }
 

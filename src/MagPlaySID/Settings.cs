@@ -48,6 +48,9 @@ internal sealed class Settings
     /// <summary>Which meter shows the sound's spectrum - Meter in the menu, or a click on it.</summary>
     public MeterKind Meter { get; set; }
 
+    /// <summary>The colours of the voices, notes and keys, by name - Colours in the menu; null for the usual ones.</summary>
+    public string? Colours { get; set; }
+
     /// <summary>The most scored in the Christmas meter's game.</summary>
     public int ChristmasBest { get; set; }
 
