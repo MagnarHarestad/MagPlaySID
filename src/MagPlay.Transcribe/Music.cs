@@ -645,7 +645,9 @@ public static partial class Music
                 int from = g < 0 ? start : glides[g].Start, to = g + 1 < glides.Count ? glides[g + 1].Start : end - tail, there = from;
                 if (followed is not null)
                 {
-                    stretches[i].Add((BendsFollowed(table, followed, curve, g < 0 ? null : glides[g].Row, from, to, end, rowStart, holds), g < 0 ? null : glides[g].Row));
+                    // Only the last of them goes on through the hard restart: what bends the call a glide starts on is the glide's.
+                    int through = g + 1 < glides.Count ? to : end;
+                    stretches[i].Add((BendsFollowed(table, followed, curve, g < 0 ? null : glides[g].Row, from, to, through, rowStart, holds), g < 0 ? null : glides[g].Row));
                     continue;
                 }
                 for (int c = from; g >= 0 && c < to; c++)

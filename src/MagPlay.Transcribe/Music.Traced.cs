@@ -54,12 +54,15 @@ public static partial class Music
         if (heard == 0 || right < heard * FollowedRight || noted < heard * FollowedNoted)
             return null;
 
-        // The table's own tuning, and the note each place in it is.
-        double tuning = Tuning([.. uses.SelectMany(u => Enumerable.Repeat(traced.Table[u.Key], Math.Min(u.Value, 16)))], standard);
+        // The table's own tuning, and the note each place in it is. A place may hold no frequency at all: a rest, which is no
+        // note and says nothing of the tuning.
+        double tuning = Tuning([.. uses.Where(u => traced.Table[u.Key] > 0).SelectMany(u => Enumerable.Repeat(traced.Table[u.Key], Math.Min(u.Value, 16)))], standard);
         var notes = new Dictionary<int, int>();
         int off = 0;
         foreach (var (at, frequency) in traced.Table)
         {
+            if (frequency <= 0)
+                continue;
             int note = Nearest(frequency, standard, tuning);
             if (note < 0 || Math.Abs(12 * Math.Log2(frequency / (double)standard[note]) - tuning) > OffTune)
                 off += uses.GetValueOrDefault(at);
