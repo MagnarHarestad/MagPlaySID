@@ -99,6 +99,10 @@ public sealed class Score
     /// <summary>Each chip's filter program from the first call.</summary>
     public int[] FilterPrograms { get; private set; } = [-1];
 
+    /// <summary>How GoatTracker's own player goes about a row, for a tune read from it; null for the way told by
+    /// <see cref="ScorePlayer"/> for every other.</summary>
+    public GoatTrackerWays? GoatTracker { get; set; }
+
     /// <summary>Digis: what a <see cref="PlaySample"/> effect streams to the chip between calls.</summary>
     public List<Sample> Samples { get; } = [];
 
@@ -106,6 +110,18 @@ public sealed class Score
 
     public Pattern? PatternNumber(int number) => Patterns.FirstOrDefault(p => p.Number == number);
 }
+
+/// <summary>
+/// What a GoatTracker tune's player does its own way. A note's first call leaves the pitch alone until the wave table sets
+/// it; a call the wave table sets a pitch in moves it no further; a command moves the pitch in the rows that have it
+/// only, a glide too; the next row is read, its gate let go or its note's hard restart made, the gate timer's calls
+/// before it.
+/// </summary>
+/// <param name="PitchRests">The commands rest on a row's first call, as the packer has it unless told otherwise.</param>
+/// <param name="PulseRests">The pulse program rests on the call the next row is read in.</param>
+/// <param name="SimplePulse">A pulse width is kept in eight bits, its highest four its lowest as well.</param>
+/// <param name="AtStart">What the voices are set to go by until their first notes: the tune's first instrument.</param>
+public sealed record GoatTrackerWays(bool PitchRests, bool PulseRests, bool SimplePulse, Instrument AtStart);
 
 /// <summary>One voice's order list: the patterns it plays, in turn, and where it goes back to.</summary>
 public sealed class Voice
@@ -183,6 +199,9 @@ public enum HardRestartKind
     /// falls to nothing, GoatTracker's default.</summary>
     Envelope,
 
+    /// <summary>AD and SR are set and the gate stays on until the note starts, whose own first calls let it go.</summary>
+    EnvelopeAlone,
+
     /// <summary>Nothing: the next note simply follows.</summary>
     None,
 }
@@ -219,6 +238,10 @@ public sealed class Instrument
     /// <summary>The envelope the hard restart sets, AD high byte and SR low.</summary>
     public int HardRestartEnvelope { get; set; } = 0x0F00;
 
+    /// <summary>The control byte the hard restart sets, for a player that silences the waveform with it - $08, the test
+    /// bit, or 0; null leaves the waveform.</summary>
+    public int? HardRestartControl { get; set; }
+
     /// <summary>The instrument's own vibrato, after a delay, whenever the row has no pitch effect.</summary>
     public Vibrato? Vibrato { get; set; }
 }
@@ -226,7 +249,16 @@ public sealed class Instrument
 /// <param name="Delay">Calls after the note before it starts.</param>
 /// <param name="Speed">Calls of a quarter period: up a quarter, down a half, up a quarter.</param>
 /// <param name="Depth">Frequency added or taken each call.</param>
-public sealed record Vibrato(int Delay, int Speed, int Depth);
+/// <param name="Shared">With it, the depth is the step from the note playing to the next one up, halved so many times.</param>
+/// <param name="Shape">With it, the vibrato goes as heard instead: runs of calls that each move the pitch by the depth so
+/// many times, up or down, <paramref name="Speed"/> being the calls from one turn to the next.</param>
+/// <param name="LoopTo">The run its shape goes round from after the last; -1 leaves the pitch where it is then.</param>
+public sealed record Vibrato(int Delay, int Speed, int Depth, int? Shared = null, IReadOnlyList<(int Calls, int Times)>? Shape = null, int LoopTo = -1)
+{
+    /// <summary>All there is to it, the shape too: what tells one from another.</summary>
+    public override string ToString() =>
+        $"{Delay}/{Speed}/{(Shared is { } shared ? $">>{shared}" : Depth)}/{LoopTo}:{string.Join(" ", Shape ?? [])}";
+}
 
 public enum Machine
 {

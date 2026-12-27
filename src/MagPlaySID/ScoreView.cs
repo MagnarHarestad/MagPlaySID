@@ -478,6 +478,7 @@ internal sealed partial class ScoreView : Control, ICustomHitTest
             Text(context, instrument.HardRestart switch
             {
                 HardRestartKind.Envelope when instrument.GateTimer > 0 => $"hard restart {instrument.HardRestartEnvelope:X4}, {instrument.GateTimer} before",
+                HardRestartKind.EnvelopeAlone when instrument.GateTimer > 0 => $"envelope {instrument.HardRestartEnvelope:X4}, {instrument.GateTimer} before",
                 HardRestartKind.GateOff when instrument.GateTimer > 0 => $"gate off {instrument.GateTimer} before",
                 _ => "no hard restart",
             }, left, top + 2 * RowHeight, dim);
@@ -506,7 +507,12 @@ internal sealed partial class ScoreView : Control, ICustomHitTest
         Lamp(context, "SAW", 10, left, wave, _lit[1], colour);
         Lamp(context, "PULSE", 14, left, wave, _lit[2], colour);
         Lamp(context, "NOISE", 20, left, wave, _lit[3], colour);
-        Program(context, score.WaveTable, instrument?.WaveProgram ?? -1, timeline, call, rate, left, wave + RowHeight, steps, pulse: false);
+        // Below its table the vibrato the instrument has besides: a tracker adds that to whatever note the table is on. Where
+        // there is one row only, it is the table's.
+        var vibrato = steps > 1 && instrument?.Vibrato is { Depth: > 0 } or { Shared: not null } ? instrument?.Vibrato : null;
+        Program(context, score.WaveTable, instrument?.WaveProgram ?? -1, timeline, call, rate, left, wave + RowHeight, vibrato is null ? steps : steps - 1, pulse: false);
+        if (vibrato is not null)
+            Text(context, $"{Swing(vibrato)}{(vibrato.Delay > 0 ? $" after {vibrato.Delay}" : "")}", left, wave + steps * RowHeight, SidPlayerPalette.Control);
 
         // The width as a share of the period, as a pulse is thought of: 800 is half.
         Text(context, "PULSE", left, pulse, colour, bold: true);
@@ -770,7 +776,9 @@ internal sealed partial class ScoreView : Control, ICustomHitTest
 
         for (int step = page; step <= end && step < page + lines; step++)
         {
-            Text(context, $"{step - start:X2} {Describe(table[step], start)}", left, y, SidPlayerPalette.Control);
+            // The wave a program ends on stays, however long the notes heard with it were.
+            bool stays = !pulse && step < end && table[step + 1] is JumpStep { To: < 0 };
+            Text(context, $"{step - start:X2} {Describe(table[step], start, stays)}", left, y, SidPlayerPalette.Control);
             y += RowHeight;
         }
 
@@ -778,19 +786,34 @@ internal sealed partial class ScoreView : Control, ICustomHitTest
     }
 
     /// <summary>A step in columns: what it sets, what it does to it, and for how many calls. A loop goes to a
-    /// step as the program from <paramref name="start"/> numbers them.</summary>
-    private static string Describe(TableStep step, int start) => step switch
+    /// step as the program from <paramref name="start"/> numbers them; a step that <paramref name="stays"/> has no end.</summary>
+    private static string Describe(TableStep step, int start, bool stays) => step switch
     {
-        WaveStep w => $"{(w.Control is { } c ? $"{c:X2} {Waveform(c)}" : ".."),-13} {Pitch(w.Pitch),-6} {Calls(w.Calls)}",
+        WaveStep w => $"{(w.Control is { } c ? $"{c:X2} {Waveform(c)}" : ".."),-13} {Pitch(w.Pitch),-6} {(stays ? "" : Calls(w.Calls))}",
         PulseStep p => $"{(p.Width is { } width ? $"={width:X3}" : ""),-4} {(p.Add != 0 ? $"{Add(p.Add)} a call" : p.Width is null ? "hold" : ""),-15} {Calls(p.Calls)}",
         EffectStep { Effect: SetAttackDecay e } => $"AD {e.Value:X2}",
         EffectStep { Effect: SetSustainRelease e } => $"SR {e.Value:X2}",
-        EffectStep e => e.Effect.Label,
+        EffectStep e => $"{Command(e.Effect),-20} {Calls(e.Calls)}",
         JumpStep { To: < 0 } => "end",
         JumpStep j => $"loop to {j.To - start:X2}",
         RawStep r => $"{$"raw, {r.Writes.Count} writes",-20} {Calls(r.Calls)}",
         _ => "",
     };
+
+    /// <summary>A command of a wave program in words, where it moves the pitch.</summary>
+    private static string Command(MagPlay.Score.Effect effect) => effect switch
+    {
+        Portamento { Shared: { } halved } e => $"slide {(e.Speed >= 0 ? "up" : "down")} step/{1 << halved}",
+        Portamento e => $"slide {(e.Speed >= 0 ? "up" : "down")} {Math.Abs(e.Speed):X}",
+        TonePortamento e => $"glide {e.Speed:X}",
+        VibratoEffect { Own: { } own } => Swing(own),
+        VibratoEffect e => Swing(new Vibrato(0, e.Speed, e.Depth)),
+        _ => effect.Label,
+    };
+
+    /// <summary>A vibrato's speed and depth: how much it moves the pitch a call, or what share of the step to the next note.</summary>
+    private static string Swing(Vibrato vibrato) =>
+        $"vibrato {vibrato.Speed:X}, {(vibrato.Shared is { } halved ? $"step/{1 << halved}" : $"{vibrato.Depth:X}")}";
 
     /// <summary>What a control register's value sounds as, in the ten characters there are for it.</summary>
     private static string Waveform(int control)
@@ -814,7 +837,9 @@ internal sealed partial class ScoreView : Control, ICustomHitTest
 
     private static string Pitch(Pitch? pitch) => pitch switch
     {
-        null => "",
+        null => "--",
+        // Out of tune by so much, where it is.
+        { Detune: not 0 and var detune } tuned => $"{Pitch(tuned with { Detune = 0 })} {Add(detune)}",
         { Kind: PitchKind.Relative, Value: var semitones } => semitones >= 0 ? $"+{semitones}" : $"{semitones}",
         { Kind: PitchKind.Absolute, Value: var note } => NoteTables.Name(note),
         { Kind: PitchKind.Offset, Value: var offset } => offset >= 0 ? $"f+{offset:X}" : $"f-{-offset:X}",

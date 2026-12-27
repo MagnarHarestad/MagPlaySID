@@ -23,7 +23,7 @@ namespace MagPlay.Transcribe;
 /// Whatever this gets wrong the transcriber writes raw, so nothing here has to be right - only
 /// right more often, which the raw layer's share measures.
 /// </summary>
-public static class Music
+public static partial class Music
 {
     /// <summary>Calls before a note at most that a hard restart is looked for in.</summary>
     private const int LongestHardRestart = 4;
@@ -40,13 +40,26 @@ public static class Music
         var table = NoteTable(frames);
         var score = new MagPlay.Score.Score { Machine = recording.Machine, NoteTable = table, Chips = recording.Chips };
         var sounds = new List<Sound>();
-        var grid = rows ?? Grid.Of(rises);
+        var grid = rows ?? Grid.Of(recording.GoatTracker is { } known ? Starts(known, frames) : rises);
         score.Tempo = grid.A;
         score.FunkTempo = grid.Funk ? grid.B : null;
-        var voices = new List<(int GridRow, Row Row)>?[frames.Length];
-        for (int v = 0; v < frames.Length; v++)
-            voices[v] = Voice(score, frames[v], rises[v], sounds, grid);
-        Arrange(score, voices, PatternLength(voices));
+        List<(int GridRow, Row Row)>?[] voices;
+        if (recording.GoatTracker is { } played)
+        {
+            voices = OfGoatTracker(score, recording, played, frames, grid);
+        }
+        else
+        {
+            var rowStart = grid.Starts(recording.Calls.Count);
+            var followed = Follow(recording, frames, rises, table);
+            var drafts = frames.Select((voice, v) => Voice(score, voice, followed?[v], rises[v], sounds, grid, rowStart)).ToList();
+            var vibratos = Vibratos(table, drafts.SelectMany(voice => voice));
+            voices = [.. drafts.Select(voice => voice.Count == 0 ? null : grid.Lay(Events(table, voice, vibratos, rowStart), recording.Calls.Count))];
+            foreach (var (sound, vibrato) in vibratos)
+                sound.Vibrato = vibrato.ToVibrato();
+        }
+        // A tune read from its player says itself where its patterns start.
+        Arrange(score, voices, recording.GoatTracker is null ? PatternLength(voices) : 1);
 
         foreach (var sound in sounds)
             score.Instruments.Add(sound.ToInstrument(score));
@@ -61,7 +74,9 @@ public static class Music
     {
         if (recording.Calls.Count < 2)
             return null;
-        Frames(recording, out var rises);
+        var frames = Frames(recording, out var rises);
+        if (recording.GoatTracker is { } played)
+            rises = Starts(played, frames);
         // The digi's notes tell them where the voices play too few to.
         if (rises.Sum(r => r.Count) < NotesToTellRows && recording.Digi is { } digi)
             rises = [.. digi.Channels.Select(channel => channel.Where(n => n.Starts).Select(n => CallOf(recording, n.Cycle)).ToList())];
@@ -96,6 +111,17 @@ public static class Music
 
         /// <summary>A waveform with a pitch: pulse, saw or triangle, without noise or the test bit.</summary>
         public bool Tonal => (Control & 0x70) != 0 && (Control & 0x88) == 0;
+
+        /// <summary>The note the player took its pitch from, and what it is out of tune with it by; null where that is not known.</summary>
+        public int? Note { get; init; }
+
+        public int Detune { get; init; }
+
+        /// <summary>It is still the pitch of the note before.</summary>
+        public bool HeldOn { get; init; }
+
+        /// <summary>The note of <paramref name="table"/> it is on; null when it is on none.</summary>
+        public int? On(int[] table) => Note ?? (Array.BinarySearch(table, Frequency) is >= 0 and var note ? note : null);
     }
 
     /// <summary>Each voice's registers after each call, from the calls' own writes, and the calls
@@ -178,7 +204,27 @@ public static class Music
             rises[v] = [.. own.Concat(starts).Order()];
         }
 
+        for (int v = 0; v < count; v++)
+            StartSilenced(frames[v], rises[v]);
         return frames;
+    }
+
+    /// <summary>
+    /// Puts the notes of a voice whose player sets a note up a call before it lets it sound - its envelope there already and
+    /// the waveform silenced by the test bit, or none - on that call, which is where they start. It takes three notes in
+    /// four like that; the others stay where their gates rise.
+    /// </summary>
+    private static void StartSilenced(Frame[] voice, List<int> starts)
+    {
+        bool SetUp(int start) => start >= 2 && voice[start - 1] is { Gate: false } before && (before.Control & 0xF0) == 0 && (voice[start - 2].Control & 0xF0) != 0
+                                 && before.AttackDecay == voice[start].AttackDecay && before.SustainRelease == voice[start].SustainRelease;
+        if (starts.Count(SetUp) * 4 < starts.Count * 3)
+            return;
+        for (int i = 0; i < starts.Count; i++)
+        {
+            if (SetUp(starts[i]) && (i == 0 || starts[i - 1] < starts[i] - 1))
+                starts[i]--;
+        }
     }
 
     /// <summary>Seconds a note begun by the test bit is from the voice's other starts at least.</summary>
@@ -333,6 +379,16 @@ public static class Music
                     call = Shifts[shift++];
                 starts.Add(call);
             }
+            return starts;
+        }
+
+        /// <summary>The call the row each of <paramref name="calls"/> calls is in starts on.</summary>
+        public int[] Starts(int calls)
+        {
+            var starts = new int[calls];
+            var rows = Calls(calls);
+            for (int row = 0; row < rows.Count; row++)
+                Array.Fill(starts, rows[row], rows[row], (row + 1 < rows.Count ? rows[row + 1] : calls) - rows[row]);
             return starts;
         }
 
@@ -531,34 +587,88 @@ public static class Music
     /// whether its first call keeps the voice as it was, the calls its pulse program runs for
     /// (-1 when it leaves the one before it running), and the width its row sets, if any.</summary>
     /// <param name="GlideAt">The call a glide off it starts on; its wave program ends there.</param>
-    private readonly record struct NoteSpan(int Start, int End, int Tail, bool KeepsFirstCall, int PulseCalls, int? Width = null, int? GlideAt = null)
+    /// <param name="HoldsPitch">The pitch on its first call is still what was heard on the one before.</param>
+    /// <param name="LetGo">Its gate went off long before the next note, and nothing tells whether that has a hard restart.</param>
+    /// <param name="HoldsBend">And that is bent, as a slide or a vibrato had left it: no pitch of its own note's.</param>
+    private readonly record struct NoteSpan(int Start, int End, int Tail, bool KeepsFirstCall, int PulseCalls, int? Width = null, int? GlideAt = null, bool LetGo = false,
+                                                 bool HoldsPitch = false, bool HoldsBend = false)
     {
         /// <summary>Where its wave and pulse programs start.</summary>
         public int Program => Start + (KeepsFirstCall ? 1 : 0);
     }
 
-    /// <summary>One voice's notes as rows on the grid, each on the first instrument that plays it
-    /// as the tune does, or a new one that does; null for a voice without notes.</summary>
-    private static List<(int GridRow, Row Row)>? Voice(MagPlay.Score.Score score, Frame[] frames, List<int> rises, List<Sound> sounds, Grid grid)
+    /// <summary>One voice's notes, each on the first instrument that plays it as the tune does, or a new
+    /// one that does, once what is not its instrument's is taken out of it - told from how the pitch moves, or from
+    /// <paramref name="followed"/> where the player says it itself.</summary>
+    private static List<Draft> Voice(MagPlay.Score.Score score, Frame[] frames, Followed? followed, List<int> rises, List<Sound> sounds, Grid grid, int[] rowStart)
     {
         if (rises.Count == 0)
-            return null;
+            return [];
 
-
+        var table = score.NoteTable;
+        var heard = frames;
+        frames = followed?.Plain ?? frames;
+        var curve = followed is null ? [] : new Frame[frames.Length];
         var spans = new NoteSpan[rises.Count];
-        var glides = new List<(int Start, Row Row)>();
+        var letGo = new int[rises.Count];
+        var stretches = new List<(Held Held, Row? Row)>[rises.Count];
         for (int i = 0; i < rises.Count; i++)
         {
             int start = rises[i], end = i + 1 < rises.Count ? rises[i + 1] : frames.Length;
             int tail = i + 1 < rises.Count ? Tail(frames, start, end) : 0;
+            letGo[i] = tail == 0 ? LetGo(frames, start, end) : -1;
+            if (letGo[i] >= 0 && i + 1 < rises.Count)
+                tail = Quietened(frames, letGo[i], end);
             bool keeps = start > 0 && end - tail - start >= 2
-                         && frames[start].Frequency == frames[start - 1].Frequency && frames[start].Pulse == frames[start - 1].Pulse;
-            int first = glides.Count;
-            Glides(score.NoteTable, frames, start, end - tail, end, grid, glides);
-            VibratoTies(score.NoteTable, frames, start, end - tail, grid, glides, first);
-            spans[i] = new NoteSpan(start, end, tail, keeps, 0, null, glides.Count > first ? glides[first].Start : null);
-            RowSlides(frames, glides.Count == first ? start : glides[^1].Start, end - tail, grid, glides);
+                         && heard[start].Frequency == heard[start - 1].Frequency && frames[start].Pulse == frames[start - 1].Pulse;
+            var glides = new List<(int Start, Row Row)>();
+            Glides(table, frames, start, end - tail, end, grid, glides, known: followed is not null);
+            if (followed is null)
+                VibratoTies(table, frames, start, end - tail, grid, glides, 0);
+            else
+                GlidesFollowed(followed, start, end - tail, grid, glides);
+            // An instrument's wave program ends where the note goes on to another: not before its last waveform.
+            int waves = end - tail - 1;
+            while (waves > start && ((frames[waves].Control ^ frames[waves - 1].Control) & 0xFE) == 0)
+                waves--;
+            if (followed is not null)
+                glides.RemoveAll(g => g.Start < waves);
+            glides.Sort((a, b) => a.Start.CompareTo(b.Start));
+            bool holds = start > 0 && !keeps && end - tail - start >= 2 && heard[start].Frequency == heard[start - 1].Frequency;
+            spans[i] = new NoteSpan(start, end, tail, keeps, 0, null, glides.Count > 0 ? glides[0].Start : null, letGo[i] >= 0, holds,
+                                    holds && heard[start].Frequency != frames[start].Frequency);
+
+            // The note, and each it goes on to, up to the next.
+            stretches[i] = [];
+            for (int g = -1; g < glides.Count; g++)
+            {
+                int from = g < 0 ? start : glides[g].Start, to = g + 1 < glides.Count ? glides[g + 1].Start : end - tail, there = from;
+                if (followed is not null)
+                {
+                    stretches[i].Add((BendsFollowed(table, followed, curve, g < 0 ? null : glides[g].Row, from, to, end, rowStart, holds), g < 0 ? null : glides[g].Row));
+                    continue;
+                }
+                for (int c = from; g >= 0 && c < to; c++)
+                {
+                    if (frames[c].Frequency == table[glides[g].Row.Note.Note])
+                    {
+                        there = c;
+                        break;
+                    }
+                }
+                // A bend goes on through the hard restart, if the pitch then moves no more in a call than it did.
+                if (g + 1 == glides.Count && tail > 0)
+                {
+                    int most = 0;
+                    for (int c = Math.Max(there + 1, to - LongestSwing); c < to; c++)
+                        most = Math.Max(most, Math.Abs(frames[c].Frequency - frames[c - 1].Frequency));
+                    while (to < end && Math.Abs(frames[to].Frequency - frames[to - 1].Frequency) <= most && ((frames[to].Control ^ frames[to - 1].Control) & 0xFE) == 0)
+                        to++;
+                }
+                stretches[i].Add((Bends(table, frames, from, there, to, rowStart), g < 0 ? null : glides[g].Row));
+            }
         }
+        frames = TakenOut(heard, followed, spans, stretches, letGo, grid, rowStart);
 
         // A note restarts the pulse unless its program's first calls carry on the sweep before
         // it; one that restarts it runs its program until the next that does.
@@ -590,35 +700,102 @@ public static class Music
         }
 
         // Longest first, so an instrument is made from the most of its program there is.
-        var rows = new Row[spans.Length];
+        var drafts = new Draft[spans.Length];
         foreach (int i in Enumerable.Range(0, spans.Length).OrderByDescending(i => spans[i].End - spans[i].Tail - spans[i].Start + Math.Max(0, spans[i].PulseCalls)))
         {
-            var heard = Sound.Hear(score.NoteTable, frames, spans[i]);
-            int note = heard.Note;
-            int number = sounds.FindIndex(s => s.Plays(heard, score.NoteTable) is { } named && (note = named) >= 0);
+            var own = Sound.Hear(score.NoteTable, frames, spans[i]);
+            int note = own.Note;
+            int number = sounds.FindIndex(s => s.Plays(own, score.NoteTable) is { } named && (note = named) >= 0);
             if (number < 0)
             {
-                sounds.Add(heard);
+                sounds.Add(own);
                 number = sounds.Count - 1;
-                note = heard.Note;
+                note = own.Note;
             }
             else
             {
-                sounds[number].Join(heard, score.NoteTable, note);
+                sounds[number].Join(own, score.NoteTable, note);
             }
             // A note sounding with another envelope than its instrument's sets it on its row.
             var sound = sounds[number];
             var effects = new List<Effect>();
-            if (heard.AttackDecay != sound.AttackDecay)
-                effects.Add(new SetAttackDecay(heard.AttackDecay));
-            if (heard.SustainRelease != sound.SustainRelease)
-                effects.Add(new SetSustainRelease(heard.SustainRelease));
+            if (own.AttackDecay != sound.AttackDecay)
+                effects.Add(new SetAttackDecay(own.AttackDecay));
+            if (own.SustainRelease != sound.SustainRelease)
+                effects.Add(new SetSustainRelease(own.SustainRelease));
             if (spans[i].Width is { } set)
                 effects.Add(new SetPulse(set));
-            rows[i] = Row.Of(note, number + 1, [.. effects]);
+            // Its vibrato may go by the row's note, not the one its program has it on.
+            stretches[i][0] = (stretches[i][0].Held with { Note = note }, null);
+            drafts[i] = new Draft { Span = spans[i], LetGo = letGo[i], Stretches = stretches[i], Row = Row.Of(note, number + 1, [.. effects]), Sound = sound };
+        }
+        return [.. drafts];
+    }
+
+    /// <summary>The voice's calls without what is not its instruments' doing: the bends of its notes' first stretches - the
+    /// wave program ends where the second starts - and the gate off in the middle of a note. A fall every note of an instrument
+    /// has, as a drum's, and a gate that always goes off as long after the start, are the instrument's, and struck off the lists.</summary>
+    private static Frame[] TakenOut(Frame[] frames, Followed? followed, NoteSpan[] spans, List<(Held Held, Row? Row)>[] stretches, int[] letGo, Grid grid, int[] rowStart)
+    {
+        var habits = new Habits(frames, spans);
+        const int Off = int.MinValue;
+        int Speed(Bend bend) => bend is Slide slide ? slide.Speed : ((Swing)bend).Times[0] * ((Swing)bend).Depth;
+        bool OnOwnRow(int i, Bend bend) => rowStart[bend.From] == rowStart[spans[i].Start];
+        for (int i = 0; i < spans.Length; i++)
+        {
+            if (letGo[i] >= 0)
+                habits.Add(i, letGo[i] - spans[i].Start, Off);
+            if (stretches[i][0].Held.Bends is [Slide or Swing { Turns: 0 }, ..] bends && OnOwnRow(i, bends[0]))
+                habits.Add(i, bends[0].From - spans[i].Start, Speed(bends[0]));
         }
 
-        return grid.Lay([.. spans.Select((span, i) => (span.Start, rows[i])).Concat(glides).OrderBy(n => n.Item1)], frames.Length);
+        var plain = (Frame[])(followed?.Plain ?? frames).Clone();
+        for (int i = 0; i < spans.Length; i++)
+        {
+            int start = spans[i].Start;
+            if (letGo[i] >= 0 && (letGo[i] - start < Math.Min(grid.A, grid.B) || habits.Has(i, letGo[i] - start, Off, whatever: true)))
+                letGo[i] = -1;
+            var held = stretches[i][0].Held;
+            if (held.Bends is [Slide or Swing { Turns: 0 }, ..] bends && OnOwnRow(i, bends[0]))
+            {
+                int after = bends[0].From - start, speed = Speed(bends[0]);
+                // One of a kind that falls at once is a drum too.
+                if (habits.Has(i, after, speed) || (speed < 0 && after <= DrumWaits && habits.Alike(i, after) == 1))
+                {
+                    bends.Clear();
+                    if (followed is not null)
+                        Array.Copy(frames, held.From, plain, held.From, held.To - held.From);
+                }
+            }
+            Straighten(plain, held, spans[i].End, letGo[i], bent: followed is null);
+        }
+        return plain;
+    }
+
+    /// <summary>Calls a drum holds its pitch for at the most, before it falls.</summary>
+    private const int DrumWaits = 2;
+
+    /// <summary>The call the gate goes off on for the rest of a note, long before its end; -1 when it does not.</summary>
+    private static int LetGo(Frame[] frames, int start, int end)
+    {
+        int call = end;
+        while (call > start && !frames[call - 1].Gate)
+            call--;
+        return end - call >= LongestHardRestart && call > start ? call : -1;
+    }
+
+    /// <summary>The calls at the end of a note let go before that have the envelope set anew, or the waveform silenced: the
+    /// hard restart of the next.</summary>
+    private static int Quietened(Frame[] frames, int from, int end)
+    {
+        for (int tail = 1; tail < LongestHardRestart && end - tail > from; tail++)
+        {
+            var (now, before) = (frames[end - tail], frames[end - tail - 1]);
+            if (now.AttackDecay != before.AttackDecay || now.SustainRelease != before.SustainRelease
+                || (now.Control != before.Control && (now.Control & 0xF8) is 0 or 0x08))
+                return tail;
+        }
+        return 0;
     }
 
     /// <summary>Calls a pitch has to stay on a note of the table to have got there.</summary>
@@ -641,9 +818,10 @@ public static class Music
     /// steps fall anywhere and an arpeggio soon moves on - or anywhere in a row from a note held two
     /// rows to one held as long. The row of a glide starts on the last call
     /// of the note before, the first move the call after it - or on the first move, when that is a row's first
-    /// call. The next note starts at <paramref name="end"/>.
+    /// call. The next note starts at <paramref name="end"/>. Where the pitches are <paramref name="known"/> to be notes', there
+    /// are only ties among them.
     /// </summary>
-    private static void Glides(int[] table, Frame[] frames, int from, int to, int end, Grid grid, List<(int Start, Row Row)> glides)
+    private static void Glides(int[] table, Frame[] frames, int from, int to, int end, Grid grid, List<(int Start, Row Row)> glides, bool known)
     {
         int rowCalls = Math.Min(grid.A, grid.B);
         int tie = Math.Max(3, rowCalls), stayed = Math.Max(SettledCalls, rowCalls / 2);
@@ -661,7 +839,7 @@ public static class Music
             while (c + run < to && frames[c + run].Frequency == frame.Frequency)
                 run++;
 
-            if (run >= SettledCalls && frame.Tonal && frame.Gate && Array.BinarySearch(table, frame.Frequency) is >= 0 and var heard)
+            if (run >= SettledCalls && frame.Tonal && frame.Gate && frame.On(table) is { } heard)
             {
                 if (note < 0 && run < stayed)
                 {
@@ -675,11 +853,13 @@ public static class Music
                 if (note >= 0 && heard != note)
                 {
                     int between = c - last - 1;
-                    bool slide = between > 0 && Slides(frames, last, c) && (!led || Evenly(frames, last, c));
+                    bool slide = !known && between > 0 && Slides(frames, last, c) && (!led || Evenly(frames, last, c));
                     bool tied = !slide && (between == 0 || Jumps(frames, last, c)) && Ties(c, run, c - noteFrom);
                     if (!slide && !tied)
                         return;
-                    int speed = slide ? Math.Max(1, (int)Math.Round(Math.Abs(frame.Frequency - frames[last].Frequency) / (double)(between + 1))) : 0;
+                    // Its even step, the last cut short where the note is; else what it moves by in the mean.
+                    int speed = !slide ? 0 : Evenly(frames, last, c) ? Math.Abs(frames[last + 1].Frequency - frames[last].Frequency)
+                        : Math.Max(1, (int)Math.Round(Math.Abs(frame.Frequency - frames[last].Frequency) / (double)(between + 1)));
                     bool atOnce = slide && grid.Into(last) != 0 && grid.Into(last + 1) == 0;
                     glides.Add((atOnce ? last + 1 : slide ? last : c, Row.Of(heard, 0, new TonePortamento(speed, atOnce))));
                 }
@@ -797,47 +977,7 @@ public static class Music
     /// <summary>How many times a vibrato's step the leap to a tied note is, at least.</summary>
     private const int VibratoOfLeap = 4;
 
-    /// <summary>
-    /// The rows of a note held on, after its own, that slide its pitch - GoatTracker's 1xx and 2xx:
-    /// the row's first call leaves the pitch where it was, or moves it too, and each call after it moves the
-    /// pitch by the same amount, up or down, to the row's end - the gate on or let go: a note released while it
-    /// slides slides on. The row a slide ends in is one as well, when it went on for some calls of it. Each comes
-    /// as a held row with the slide on it, from <paramref name="from"/> up to <paramref name="to"/>. The note's own program
-    /// goes on playing its pitches, so the row says what is heard without playing it twice.
-    /// </summary>
-    private static void RowSlides(Frame[] frames, int from, int to, Grid grid, List<(int Start, Row Row)> rows)
-    {
-        // The note's own row is its instrument's: a drum's pitch falling is not a slide.
-        int c = from + 1;
-        while (c < to && grid.Into(c) != 0)
-            c++;
-        int before = 0;
-        while (c < to)
-        {
-            int end = c + 1;
-            while (end < to && grid.Into(end) != 0)
-                end++;
-            int slid = 0;
-            if (end - c >= SlideCalls && c > 0)
-            {
-                int first = frames[c].Frequency - frames[c - 1].Frequency, speed = frames[c + 1].Frequency - frames[c].Frequency;
-                bool atOnce = first != 0;
-                int moves = 0;
-                for (int k = c + (atOnce ? 0 : 1); k < end && frames[k].Frequency - frames[k - 1].Frequency == speed && frames[k].Tonal; k++)
-                    moves++;
-                bool whole = moves == end - c - (atOnce ? 0 : 1);
-                if (speed != 0 && (whole || (speed == before && moves >= SlideCalls)))
-                {
-                    rows.Add((c, Row.Hold with { Effects = [new Portamento(speed, atOnce)] }));
-                    slid = speed;
-                }
-            }
-            before = slid;
-            c = end;
-        }
-    }
-
-    /// <summary>The calls a row takes to be seen to slide: its first, held, and two that move alike.</summary>
+    /// <summary>The calls it takes to see a slide: the first, held, and two that move alike.</summary>
     private const int SlideCalls = 3;
 
     /// <summary>The pitch moves by the same amount on every call after <paramref name="from"/> up to
@@ -888,13 +1028,31 @@ public static class Music
         int tail = 0;
         while (tail < LongestHardRestart && end - 1 - tail > start && !frames[end - 1 - tail].Gate)
             tail++;
-        return tail < LongestHardRestart && end - 1 - tail > start ? tail : 0;
+        if (tail > 0 && tail < LongestHardRestart && end - 1 - tail > start)
+            return tail;
+
+        // Longer, or with the gate on, where the envelope is set to one that stays until the next note sets its own.
+        var last = frames[end - 1];
+        if (end >= frames.Length || (frames[end].AttackDecay == last.AttackDecay && frames[end].SustainRelease == last.SustainRelease))
+            return 0;
+        for (tail = 1; tail <= LongestQuiet && end - 1 - tail > start; tail++)
+        {
+            var before = frames[end - 1 - tail];
+            if (before.AttackDecay != last.AttackDecay || before.SustainRelease != last.SustainRelease)
+                return before.Gate && frames[end - tail].Gate == last.Gate ? tail : 0;
+            if (((before.Control ^ last.Control) & 0xFE) != 0)
+                return 0;
+        }
+        return 0;
     }
+
+    /// <summary>The calls before a note that its envelope may be set to fall in at the most.</summary>
+    private const int LongestQuiet = 8;
 
     /// <summary>A call of a wave program: the control byte, the envelope where it changes - null
     /// where it is as on the call before - every way of saying the pitch that fits each note the
-    /// program plays, and the frequency the note it was heard in played there.</summary>
-    private sealed record WaveCall(int Control, int? AttackDecay, int? SustainRelease, HashSet<Pitch> Pitches, int Frequency);
+    /// program plays, and the call it was heard in.</summary>
+    private sealed record WaveCall(int Control, int? AttackDecay, int? SustainRelease, HashSet<Pitch> Pitches, Frame Heard);
 
     /// <summary>A call of a pulse program: the width set outright, or moved by an amount.</summary>
     private readonly record struct PulseCall(bool Set, int Value);
@@ -926,11 +1084,32 @@ public static class Music
         /// for a note that leaves the pulse program before it running.</summary>
         public required List<HashSet<PulseCall>>? Pulse { get; init; }
 
-        public required int Tail { get; init; }
+        public required int Tail { get; set; }
 
         /// <summary>The envelope the hard restart sets, AD high and SR low; -1 for none - only the
         /// gate goes off.</summary>
         public required int TailEnvelope { get; init; }
+
+        /// <summary>The hard restart leaves the gate on.</summary>
+        public required bool TailGate { get; init; }
+
+        /// <summary>The control byte the hard restart sets, when that silences the waveform: the test bit, or none.</summary>
+        public required int? TailControl { get; set; }
+
+        /// <summary>Its gate was off long before the next note: whether a hard restart lets it go is not heard.</summary>
+        public required bool TailUnknown { get; set; }
+
+        /// <summary>The vibrato that most of its notes have.</summary>
+        public Vibrato? Vibrato { get; set; }
+
+        /// <summary>The pitches of the first note's hard restart, where its wave program goes on under it.</summary>
+        public required List<HashSet<Pitch>> TailPitches { get; init; }
+
+        /// <summary>One of its notes at least starts on the pitch before it, bent: its first step has to leave that as it was.</summary>
+        public required bool StartsBent { get; set; }
+
+        /// <summary>The calls the longest note that has joined it lasts, and the longest pulse program.</summary>
+        private int _longest, _longestPulse;
 
         public static Sound Hear(int[] table, Frame[] frames, NoteSpan span)
         {
@@ -942,9 +1121,14 @@ public static class Music
             for (int c = span.Program; c < plays; c++)
             {
                 var f = frames[c];
+                var pitches = Pitches(table, note, f);
+                if (c == span.Program && span.HoldsPitch)
+                {
+                    f = f with { HeldOn = true };
+                    pitches.Add(PitchAsBefore);
+                }
                 wave.Add(new WaveCall(f.Control, f.AttackDecay != was.AttackDecay ? f.AttackDecay : null,
-                                      f.SustainRelease != was.SustainRelease ? f.SustainRelease : null, Pitches(table, note, f.Frequency),
-                                      f.Frequency));
+                                      f.SustainRelease != was.SustainRelease ? f.SustainRelease : null, pitches, f));
                 was = f;
             }
 
@@ -970,6 +1154,12 @@ public static class Music
                 Wave = wave, Pulse = pulse, Tail = span.Tail,
                 TailEnvelope = quiet.AttackDecay == sounded.AttackDecay && quiet.SustainRelease == sounded.SustainRelease
                     ? -1 : (quiet.AttackDecay << 8) | quiet.SustainRelease,
+                TailControl = span.Tail > 0 && quiet.Control != sounded.Control && (quiet.Control & 0xF8) is 0 or 0x08 ? quiet.Control & 0xFE : null,
+                TailGate = span.Tail > 0 && quiet.Gate,
+                TailUnknown = span.LetGo && span.Tail == 0,
+                StartsBent = span.HoldsBend,
+                TailPitches = [.. frames.Take(span.End).Skip(sounding).TakeWhile(f => ((f.Control ^ sounded.Control) & 0xFE) == 0)
+                                        .Select(f => Pitches(table, note, f))],
             };
         }
 
@@ -986,7 +1176,7 @@ public static class Music
                 int run = 1;
                 while (c + run < end && frames[c + run].Frequency == frames[c].Frequency && frames[c + run].Tonal == frames[c].Tonal)
                     run++;
-                if (frames[c].Tonal && run > longest && Array.BinarySearch(table, frames[c].Frequency) is >= 0 and var n)
+                if (frames[c].Tonal && run > longest && frames[c].On(table) is { } n)
                     (held, longest) = (n, run);
                 c += run;
             }
@@ -995,7 +1185,7 @@ public static class Music
 
             for (int c = start; c < end; c++)
             {
-                if (Array.BinarySearch(table, frames[c].Frequency) is >= 0 and var n)
+                if (frames[c].On(table) is { } n)
                     return n;
             }
 
@@ -1004,30 +1194,35 @@ public static class Music
         }
 
         /// <summary>The most ways there are of saying a pitch.</summary>
-        private const int MostWays = 4;
+        private const int MostWays = 5;
 
-        private static HashSet<Pitch> Pitches(int[] table, int note, int frequency)
+        /// <summary>A step that leaves the pitch as it was: a note whose waveform comes a call before its pitch.</summary>
+        private static readonly Pitch PitchAsBefore = new((PitchKind)(-1), 0);
+
+        private static HashSet<Pitch> Pitches(int[] table, int note, Frame heard)
         {
             Span<Pitch> ways = stackalloc Pitch[MostWays];
             var pitches = new HashSet<Pitch>(MostWays);
-            foreach (var way in ways[..Ways(table, note, frequency, ways)])
+            foreach (var way in ways[..Ways(table, note, heard, ways)])
                 pitches.Add(way);
             return pitches;
         }
 
-        /// <summary>The ways of saying <paramref name="frequency"/> from <paramref name="note"/>, put in
+        /// <summary>The ways of saying the pitch <paramref name="heard"/> from <paramref name="note"/>, put in
         /// <paramref name="into"/>, and how many: worked out for every note there is against every sound heard before
         /// it, so with no set made of them.</summary>
-        private static int Ways(int[] table, int note, int frequency, Span<Pitch> into)
+        private static int Ways(int[] table, int note, Frame heard, Span<Pitch> into)
         {
             int count = 0;
-            if (Array.BinarySearch(table, frequency) is >= 0 and var n)
+            if (heard.On(table) is { } n)
             {
-                into[count++] = Pitch.Relative(n - note);
-                into[count++] = Pitch.Absolute(n);
+                into[count++] = Pitch.Relative(n - note) with { Detune = heard.Detune };
+                into[count++] = Pitch.Absolute(n) with { Detune = heard.Detune };
             }
-            into[count++] = Pitch.Offset(frequency - table[note]);
-            into[count++] = Pitch.Frequency(frequency);
+            into[count++] = Pitch.Offset(heard.Frequency - table[note]);
+            into[count++] = Pitch.Frequency(heard.Frequency);
+            if (heard.HeldOn)
+                into[count++] = PitchAsBefore;
             return count;
         }
 
@@ -1040,7 +1235,8 @@ public static class Music
         /// </summary>
         public int? Plays(Sound other, int[] table)
         {
-            if (other.First != First || other.Tail != Tail || other.TailEnvelope != TailEnvelope)
+            if (other.First != First || other.TailEnvelope != TailEnvelope || other.TailGate != TailGate
+                || (!other.TailUnknown && !TailUnknown && (other.Tail != Tail || other.TailControl != TailControl)))
                 return null;
             if ((other.Pulse is null) != (Pulse is null))
                 return null;
@@ -1071,7 +1267,7 @@ public static class Music
             int left = -1;
             for (int c = 0; c < other.Wave.Count; c++)
             {
-                var theirs = ways[..Ways(table, note, other.Wave[c].Frequency, ways)];
+                var theirs = ways[..Ways(table, note, other.Wave[c].Heard, ways)];
                 if (c < Wave.Count - 1)
                 {
                     bool any = false;
@@ -1109,7 +1305,7 @@ public static class Music
             yield return other.Note;
             for (int c = 0; c < Math.Min(LinedUpCalls, Math.Min(Wave.Count, other.Wave.Count)); c++)
             {
-                if (Array.BinarySearch(table, other.Wave[c].Frequency) is not (>= 0 and var heard))
+                if (other.Wave[c].Heard.On(table) is not { } heard)
                     continue;
                 foreach (var pitch in Wave[c].Pitches)
                 {
@@ -1145,10 +1341,15 @@ public static class Music
         /// ways of saying each call that fit it too are kept.</summary>
         public void Join(Sound other, int[] table, int note)
         {
+            _longest = Math.Max(_longest, other.Wave.Count);
+            StartsBent |= other.StartsBent;
+            if (TailUnknown && !other.TailUnknown)
+                (Tail, TailControl, TailUnknown) = (other.Tail, other.TailControl, false);
             for (int c = 0; c < other.Wave.Count; c++)
-                Wave[Math.Min(c, Wave.Count - 1)].Pitches.IntersectWith(Pitches(table, note, other.Wave[c].Frequency));
+                Wave[Math.Min(c, Wave.Count - 1)].Pitches.IntersectWith(Pitches(table, note, other.Wave[c].Heard));
             if (Pulse is { } pulse)
             {
+                _longestPulse = Math.Max(_longestPulse, other.Pulse!.Count);
                 for (int c = 0; c < other.Pulse!.Count; c++)
                     pulse[Math.Min(c, pulse.Count - 1)].IntersectWith(other.Pulse[c]);
             }
@@ -1158,7 +1359,7 @@ public static class Music
 
         /// <summary>The way of saying a pitch an instrument is written in, of those that fit.</summary>
         private static Pitch Chosen(HashSet<Pitch> pitches) =>
-            pitches.OrderBy(p => p.Kind switch { PitchKind.Relative => 0, PitchKind.Absolute => 1, PitchKind.Offset => 2, _ => 3 })
+            pitches.OrderBy(p => p == PitchAsBefore ? 1 : p.Kind switch { PitchKind.Relative => p.Value == 0 ? 0 : 2, PitchKind.Absolute => 3, PitchKind.Offset => 4, _ => 5 })
                    .ThenBy(p => Math.Abs(p.Value)).First();
 
         /// <summary>The instrument: its envelope, quietening and programs, its programs added to
@@ -1172,43 +1373,64 @@ public static class Music
                 SustainRelease = SustainRelease,
                 FirstControl = First,
                 GateTimer = Tail,
-                HardRestart = Tail == 0 ? HardRestartKind.None : TailEnvelope < 0 ? HardRestartKind.GateOff : HardRestartKind.Envelope,
+                HardRestart = Tail == 0 ? HardRestartKind.None : TailEnvelope < 0 ? HardRestartKind.GateOff : TailGate ? HardRestartKind.EnvelopeAlone : HardRestartKind.Envelope,
                 HardRestartEnvelope = Math.Max(0, TailEnvelope),
+                HardRestartControl = TailControl,
                 WaveProgram = score.WaveTable.Count,
+                Vibrato = Vibrato,
             };
 
             var steps = Wave.Select(w => (w.Control, Pitch: Chosen(w.Pitches), w.AttackDecay, w.SustainRelease)).ToList();
+            if (StartsBent && Wave[0].Pitches.Contains(PitchAsBefore))
+                steps[0] = steps[0] with { Pitch = PitchAsBefore };
+            // An arpeggio, and whatever else goes round, is written once - unless a longer note than this was made from
+            // holds on to its last step.
+            var round = _longest > steps.Count ? null
+                : Round(steps, (a, b) => a == b && a.AttackDecay is null && a.SustainRelease is null, (a, b) => a == b)
+                  ?? RoundOfPitches([.. steps.Select(s => s.Pitch), .. TailPitches.Select(Chosen)], steps.FindLastIndex(s => s.Control != steps[^1].Control || s.AttackDecay is not null || s.SustainRelease is not null) + 1);
+            if (round is { Length: 1 } || round?.From + round?.Length > steps.Count)
+                round = null;
+            if (round is { } goes)
+                steps.RemoveRange(goes.From + goes.Length, steps.Count - goes.From - goes.Length);
+            int loop = -1;
             for (int c = 0; c < steps.Count;)
             {
+                if (c == round?.From)
+                    loop = score.WaveTable.Count;
                 var (control, pitch, attackDecay, sustainRelease) = steps[c];
                 if (attackDecay is { } ad)
                     score.WaveTable.Add(new EffectStep(new SetAttackDecay(ad)));
                 if (sustainRelease is { } sr)
                     score.WaveTable.Add(new EffectStep(new SetSustainRelease(sr)));
                 int run = 1;
-                while (c + run < steps.Count && steps[c + run] == (control, pitch, null, null))
+                while (c + run < steps.Count && c + run != round?.From && steps[c + run] == (control, pitch, null, null))
                     run++;
-                score.WaveTable.Add(new WaveStep(control, pitch, run));
+                score.WaveTable.Add(new WaveStep(control, pitch == PitchAsBefore ? null : pitch, run));
                 c += run;
             }
-            score.WaveTable.Add(new JumpStep(-1));
+            score.WaveTable.Add(new JumpStep(loop));
 
             if (Pulse is { } pulse)
             {
                 instrument.PulseProgram = score.PulseTable.Count;
-                Pulses(score, pulse);
+                Pulses(score, pulse, _longestPulse <= pulse.Count);
             }
             return instrument;
         }
 
+        /// <summary>Where the pitches go round, counted from <paramref name="settled"/>, the call from which on nothing else changes.</summary>
+        private static (int From, int Length)? RoundOfPitches(List<Pitch> pitches, int settled) =>
+            Round(pitches, (a, b) => a == b, (a, b) => a == b) is { } round ? (Math.Max(round.From, settled), round.Length) : null;
+
         /// <summary>A pulse program: a width set and each run of calls it moves by the same amount
         /// after - the last run on and on - or a run of moves from wherever the width is.</summary>
-        private static void Pulses(MagPlay.Score.Score score, List<HashSet<PulseCall>> pulse)
+        private static void Pulses(MagPlay.Score.Score score, List<HashSet<PulseCall>> pulse, bool goesRound)
         {
             // A width set where the program starts, if it can be; after that, moves where they can be.
             var calls = pulse.Select((ways, c) => ways.Where(w => w.Set == (c == 0)).DefaultIfEmpty(ways.First()).First()).ToList();
 
             const int OnAndOn = int.MaxValue / 2;
+            var steps = new List<PulseStep>();
             for (int c = 0; c < calls.Count;)
             {
                 int? width = calls[c].Set ? calls[c].Value : null;
@@ -1218,10 +1440,24 @@ public static class Music
                 while (end < calls.Count && !calls[end].Set && calls[end].Value == add)
                     end++;
                 end = Math.Max(end, c + 1);
-                score.PulseTable.Add(new PulseStep(width, add, end >= calls.Count && add != 0 ? OnAndOn : end - c));
+                steps.Add(new PulseStep(width, add, end - c));
                 c = end;
             }
-            score.PulseTable.Add(new JumpStep(-1));
+
+            // A sweep that goes up and down again and again is written once; the last goes on and on. One come to rest
+            // stays there, for the notes after that leave it alone.
+            int loop = -1;
+            if (goesRound && steps[^1].Add != 0 && Round(steps, (a, b) => a == b, (a, b) => a.Width == b.Width && a.Add == b.Add && a.Calls <= b.Calls) is { } round)
+            {
+                loop = score.PulseTable.Count + round.From;
+                steps.RemoveRange(round.From + round.Length, steps.Count - round.From - round.Length);
+            }
+            else if (steps.Count > 0 && steps[^1].Add != 0)
+            {
+                steps[^1] = steps[^1] with { Calls = OnAndOn };
+            }
+            score.PulseTable.AddRange(steps);
+            score.PulseTable.Add(new JumpStep(loop));
         }
     }
 }

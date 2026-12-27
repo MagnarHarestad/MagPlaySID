@@ -47,6 +47,9 @@ public sealed class ScorePlayer
     private (int First, int Second)? _funk;
     private readonly ChipState[] _chips;
 
+    /// <summary>Each voice's row to come, for a player that reads it while the one before plays.</summary>
+    private readonly Row?[] _nextRows;
+
     /// <summary>What a chip has besides its voices: filter, volume, and the filter program.</summary>
     private sealed class ChipState
     {
@@ -61,6 +64,7 @@ public sealed class ScorePlayer
         _score = score;
         _voices = [.. Enumerable.Range(0, 3 * score.Chips).Select(v => new VoiceState(v))];
         _chips = [.. Enumerable.Range(0, score.Chips).Select(_ => new ChipState())];
+        _nextRows = new Row?[_voices.Length];
         _written = new int[0x20 * score.Chips];
         _before = new int[_written.Length];
         _cyclesPerCall = Math.Max(1, score.CyclesPerCall);
@@ -76,7 +80,10 @@ public sealed class ScorePlayer
         _cycle = score.CallCycles is { Count: > 0 } cycles ? cycles[0] : score.FirstCall;
 
         foreach (var voice in _voices)
+        {
             voice.Ended = score.Voices[voice.Index].Order.Count == 0;
+            voice.Instrument = score.GoatTracker?.AtStart;
+        }
 
         if (score.ModeVolume is not null)
             Write(0x18, _chips[0].ModeVolume);
@@ -216,6 +223,10 @@ public sealed class ScorePlayer
         public Instrument? Instrument;
         public int Note;
         public int Frequency;
+
+        /// <summary>How far slides, glides and vibrato have moved the pitch from <see cref="Frequency"/>, where the wave
+        /// program and the note have it: both together sound. GoatTracker has but the one, and leaves this at 0.</summary>
+        public int Bend;
         public int Pulse;
         public int Control;
         public bool Gate;
@@ -242,10 +253,36 @@ public sealed class ScorePlayer
         public bool Retrigger;
 
         public int CallsSinceNote;
-        public int? GlideTarget;
+
+        /// <summary>The pitch is on its way to the note's: the bend goes back to 0.</summary>
+        public bool Gliding;
         public int GlideSpeed;
         public bool GlideWaits;
         public int VibratoCall;
+
+        /// <summary>As GoatTracker plays: the note its wave program set last.</summary>
+        public int LastNote;
+
+        /// <summary>How far out of tune its wave program has its notes: one glided or tied to is too.</summary>
+        public int OutOfTune;
+
+        /// <summary>As GoatTracker plays: the calls its instrument's vibrato still waits, where a vibrato is in its
+        /// swing, and whether the wave table has seen to the pitch in this call.</summary>
+        public int VibratoWait;
+        public byte Swing;
+
+        /// <summary>The vibrato with a shape that the voice has, the run of it that sounds and the calls left of that.</summary>
+        public Vibrato? Vibrato;
+        public int SwingRun, SwingLeft;
+
+        /// <summary>That is one its row brought, not its instrument's.</summary>
+        public bool RowsVibrato;
+
+        /// <summary>The one its row brings later, and the calls until then, while the one before it goes on.</summary>
+        public Vibrato? NextVibrato;
+        public int NextVibratoWait;
+
+        public bool PitchSet;
 
         public int NoteAtCall = -1;
         public int CutAtCall = -1;
@@ -272,6 +309,14 @@ public sealed class ScorePlayer
         if (call == voice.NoteAtCall)
             StartNote(voice);
 
+        if (_score.GoatTracker is { } ways)
+        {
+            GoOnAsGoatTracker(voice, call, ways);
+            voice.CallsSinceNote++;
+            voice.RowCall++;
+            return;
+        }
+
         if (!OnFirstCall(voice) && voice.PendingFrequency is { } pending)
         {
             voice.Frequency = pending;
@@ -279,8 +324,8 @@ public sealed class ScorePlayer
         }
 
         Glide(voice);
-        if (call > 0 || voice.NoteAtCall > 0 || voice.Row.Effects.Any(e => e is Portamento { AtOnce: true }))
-            PitchEffects(voice, call);
+        PitchEffects(voice, call);
+        Vibrate(voice);
 
         if (!OnFirstCall(voice))
         {
@@ -298,6 +343,97 @@ public sealed class ScorePlayer
         voice.RowCall++;
     }
 
+    /// <summary>The rest of a call the way GoatTracker's player has it: the wave table first, the row's command only
+    /// where that leaves the pitch alone, then the pulse and the row to come.</summary>
+    private void GoOnAsGoatTracker(VoiceState voice, int call, GoatTrackerWays ways)
+    {
+        if (!OnFirstCall(voice))
+        {
+            voice.PitchSet = false;
+            StepWave(voice);
+            if (!voice.PitchSet && (call > 0 || !ways.PitchRests))
+                Command(voice, voice.Row.Effects.FirstOrDefault(e => e is Portamento or TonePortamento or VibratoEffect));
+        }
+
+        bool reads = voice.RowCalls - call == voice.Instrument?.GateTimer;
+        // The pulse rests on a pattern's first call too.
+        bool rests = ways.PulseRests && (reads || (call == 0 && voice.NextRow == 1));
+        if (!OnFirstCall(voice) && !rests)
+            StepPulse(voice);
+        if (reads)
+            ReadNextRow(voice);
+        WriteVoice(voice);
+    }
+
+    /// <summary>One call of a command that moves the pitch, or without one of the instrument's own vibrato.</summary>
+    private void Command(VoiceState voice, Effect? command)
+    {
+        switch (command)
+        {
+            case Portamento e:
+                voice.Frequency = (voice.Frequency + (e.Shared is { } halved ? Math.Sign(e.Speed) * (StepUp(voice) >> halved) : e.Speed)) & 0xFFFF;
+                break;
+
+            case TonePortamento e:
+                int apart = NoteFrequency(voice, voice.Note) - voice.Frequency;
+                if (apart > 0 ? apart > e.Speed && e.Speed > 0 : -apart >= e.Speed && e.Speed > 0)
+                    voice.Frequency += apart > 0 ? e.Speed : -e.Speed;
+                else
+                    // There: the note is set anew, and a vibrato after it swings from its beginning.
+                    (voice.Frequency, voice.Swing, voice.LastNote) = (voice.Frequency + apart, 0, voice.Note);
+                break;
+
+            case VibratoEffect e:
+                Swing(voice, e.Speed, e.Own?.Shared is { } share ? StepUp(voice) >> share : e.Depth);
+                break;
+
+            case null when voice.Instrument?.Vibrato is { } vibrato:
+                if (voice.VibratoWait > 0)
+                    voice.VibratoWait--;
+                else
+                    Swing(voice, vibrato.Speed, vibrato.Shared is { } shared ? StepUp(voice) >> shared : vibrato.Depth);
+                break;
+        }
+    }
+
+    /// <summary>From the note a voice's wave program set last to the next one up.</summary>
+    private int StepUp(VoiceState voice) => Math.Max(0, NoteFrequency(voice, voice.LastNote + 1) - NoteFrequency(voice, voice.LastNote));
+
+    /// <summary>One call of GoatTracker's vibrato: a count that goes up by two, turns round past
+    /// <paramref name="speed"/>, and says by its lowest bit which way the pitch goes.</summary>
+    private static void Swing(VoiceState voice, int speed, int depth)
+    {
+        if (voice.Swing < 0x80 && voice.Swing > speed)
+            voice.Swing ^= 0xFF;
+        voice.Swing += 2;
+        voice.Frequency = (voice.Frequency + ((voice.Swing & 1) == 0 ? depth : -depth)) & 0xFFFF;
+    }
+
+    /// <summary>The row after the one playing is read: its gate goes off or on already, and so does that of its note's
+    /// hard restart, which is its own instrument's - but for a note glided to, which nothing is let go for.</summary>
+    private void ReadNextRow(VoiceState voice)
+    {
+        if (_nextRows[voice.Index] is not { } row)
+            return;
+        switch (row.Note.Kind)
+        {
+            case RowNoteKind.GateOff:
+                voice.Gate = false;
+                break;
+            case RowNoteKind.GateOn:
+                voice.Gate = true;
+                break;
+            case RowNoteKind.Note when !row.Effects.Any(e => e is TonePortamento):
+                var instrument = row.Instrument > 0 ? _score.InstrumentNumber(row.Instrument) : voice.Instrument;
+                if (instrument is null or { HardRestart: HardRestartKind.None })
+                    break;
+                voice.Gate = false;
+                if (instrument.HardRestart == HardRestartKind.Envelope)
+                    (voice.AttackDecay, voice.SustainRelease) = (instrument.HardRestartEnvelope >> 8 & 0xFF, instrument.HardRestartEnvelope & 0xFF);
+                break;
+        }
+    }
+
     /// <summary>The voice's next row: its length, and its note and effects - now, or later in the
     /// row with a note delay. False when the voice has nothing more to play.</summary>
     private bool StartRow(VoiceState voice)
@@ -309,6 +445,8 @@ public sealed class ScorePlayer
         }
 
         voice.Row = row;
+        if (_score.GoatTracker is not null)
+            _nextRows[voice.Index] = NextRow(voice, advance: false);
         voice.RowCall = 0;
         voice.RowCalls = RowLength(voice, row);
         voice.CutAtCall = row.Effects.OfType<NoteCut>().Select(c => c.Calls).DefaultIfEmpty(-1).First();
@@ -432,16 +570,24 @@ public sealed class ScorePlayer
         var glide = row.Effects.OfType<TonePortamento>().FirstOrDefault();
         switch (row.Note.Kind)
         {
+            case RowNoteKind.Note when glide is not null && _score.GoatTracker is not null:
+                voice.Note = Math.Clamp(row.Note.Note + voice.Transpose, 0, _score.NoteTable.Length - 1);
+                voice.VibratoWait = voice.Instrument?.Vibrato?.Delay ?? 0;
+                break;
+
+            case RowNoteKind.Note when _score.GoatTracker is not null && voice.Instrument is { } played:
+                TriggerAsGoatTracker(voice, played, Math.Clamp(row.Note.Note + voice.Transpose, 0, _score.NoteTable.Length - 1));
+                break;
+
             case RowNoteKind.Note when glide is not null:
                 voice.Note = Math.Clamp(row.Note.Note + voice.Transpose, 0, _score.NoteTable.Length - 1);
-                voice.GlideTarget = NoteFrequency(voice, voice.Note);
-                voice.GlideSpeed = Math.Max(1, glide.Speed);
+                int target = (NoteFrequency(voice, voice.Note) + voice.OutOfTune) & 0xFFFF;
+                voice.Bend = glide.Speed == 0 ? 0 : Sounding(voice) - target;
+                voice.Frequency = target;
+                voice.Gliding = glide.Speed != 0;
+                voice.GlideSpeed = glide.Speed;
                 voice.GlideWaits = !glide.AtOnce;
-                if (glide.Speed == 0)
-                {
-                    voice.Frequency = voice.GlideTarget.Value;
-                    voice.GlideTarget = null;
-                }
+                Begin(voice, voice.Instrument?.Vibrato);
                 break;
 
             case RowNoteKind.Note:
@@ -465,7 +611,11 @@ public sealed class ScorePlayer
     private void Trigger(VoiceState voice, int note)
     {
         voice.Retrigger = voice.Gate;
-        voice.GlideTarget = null;
+        voice.Gliding = false;
+        voice.Frequency = Sounding(voice);
+        voice.Bend = 0;
+        voice.OutOfTune = 0;
+        Begin(voice, voice.Instrument?.Vibrato);
         voice.FirstCall = false;
         voice.PendingFrequency = null;
         voice.Note = note;
@@ -490,8 +640,41 @@ public sealed class ScorePlayer
         voice.FirstCall = instrument.FirstControl is not null;
         if (voice.FirstCall)
             voice.PendingFrequency = frequency;
-        else
+        else if (!StartsAsBefore(instrument))
             voice.Frequency = frequency;
+    }
+
+    /// <summary>The wave program's first step leaves the pitch alone: the note before's sounds on until the next.</summary>
+    private bool StartsAsBefore(Instrument instrument)
+    {
+        int step = instrument.WaveProgram;
+        while (step >= 0 && step < _score.WaveTable.Count && _score.WaveTable[step] is EffectStep)
+            step++;
+        return step >= 0 && step < _score.WaveTable.Count && _score.WaveTable[step] is WaveStep { Pitch: null };
+    }
+
+    /// <summary>A note from its beginning as GoatTracker has it: its first call sets the envelope and the first control byte
+    /// alone. That byte may also leave the voice's as it is, 0, or set only its gate, $FE and $FF.</summary>
+    private static void TriggerAsGoatTracker(VoiceState voice, Instrument instrument, int note)
+    {
+        voice.Note = note;
+        voice.FirstCall = true;
+        voice.CallsSinceNote = 0;
+        int first = instrument.FirstControl ?? 0;
+        if (first >= 0xFE)
+        {
+            voice.Gate = (first & 1) != 0;
+        }
+        else if (first > 0)
+        {
+            voice.Control = first;
+            voice.Gate = true;
+        }
+        (voice.AttackDecay, voice.SustainRelease) = (instrument.AttackDecay, instrument.SustainRelease);
+        voice.Wave = new Program(instrument.WaveProgram, 0, 0);
+        if (instrument.PulseProgram >= 0)
+            voice.Pulses = new Program(instrument.PulseProgram, 0, 0);
+        voice.VibratoWait = instrument.Vibrato?.Delay ?? 0;
     }
 
     private static bool OnFirstCall(VoiceState voice) => voice.OnFirstCall;
@@ -508,6 +691,7 @@ public sealed class ScorePlayer
             case SetSustainRelease e: voice.SustainRelease = e.Value & 0xFF; break;
             case SetControl e: voice.Control = e.Value & 0xFF; break;
             case SetWaveProgram e: voice.Wave = new Program(e.Step, 0, 0); break;
+            case Portamento when _score.GoatTracker is not null: voice.Swing = 0; break;
             case SetPulseProgram e: voice.Pulses = new Program(e.Step, 0, 0); break;
             case SetFilterProgram e: _chips[voice.Chip].Filter = new Program(e.Step, 0, 0); break;
             case FilterControl e: _chips[voice.Chip].FilterControl = e.Value & 0xFF; break;
@@ -524,8 +708,19 @@ public sealed class ScorePlayer
                 break;
             case CallRate e: _cyclesPerCall = Math.Max(1, e.Cycles); break;
             case Detune e: voice.Detune = e.Amount; break;
-            case SetFrequency e: voice.Frequency = e.Value & 0xFFFF; break;
-            case SetPulse e: voice.Pulse = e.Value & 0xFFF; break;
+            case SetFrequency e: (voice.Frequency, voice.Bend) = (e.Value & 0xFFFF, 0); break;
+            case VibratoEffect e when _score.GoatTracker is null && (e.Own is not null || e.Depth == 0):
+                if (voice.Vibrato is not null && e.Own is { Delay: > 0 } later)
+                    (voice.NextVibrato, voice.NextVibratoWait) = (later with { Delay = 0 }, later.Delay);
+                else
+                    Begin(voice, e.Own, fromRow: true);
+                break;
+            case SetPulse e:
+                voice.Pulse = e.Value & 0xFFF;
+                // The sweep of the note before ends with it, where the instrument has none of its own.
+                if (voice.Instrument is not { PulseProgram: >= 0 })
+                    voice.Pulses = new Program(-1, 0, 0);
+                break;
             case PlaySample e: StartStream(e); break;
         }
     }
@@ -534,7 +729,7 @@ public sealed class ScorePlayer
     /// many rows as it takes - a new note started cuts it short.</summary>
     private static void Glide(VoiceState voice)
     {
-        if (voice.GlideTarget is not { } target)
+        if (!voice.Gliding)
             return;
         if (voice.GlideWaits)
         {
@@ -542,28 +737,76 @@ public sealed class ScorePlayer
             return;
         }
 
-        voice.Frequency = voice.Frequency < target
-            ? Math.Min(target, voice.Frequency + voice.GlideSpeed)
-            : Math.Max(target, voice.Frequency - voice.GlideSpeed);
-        if (voice.Frequency == target)
-            voice.GlideTarget = null;
+        voice.Bend = voice.Bend < 0
+            ? Math.Min(0, voice.Bend + voice.GlideSpeed)
+            : Math.Max(0, voice.Bend - voice.GlideSpeed);
+        voice.Gliding = voice.Bend != 0;
+    }
+
+    /// <summary>The pitch as it sounds: where the note and the wave program have it, bent.</summary>
+    private static int Sounding(VoiceState voice) => (voice.Frequency + voice.Bend) & 0xFFFF;
+
+    /// <summary>The voice has <paramref name="vibrato"/> from here on, if it is one with a shape; else none of that kind.</summary>
+    private static void Begin(VoiceState voice, Vibrato? vibrato, bool fromRow = false)
+    {
+        voice.RowsVibrato = fromRow;
+        voice.NextVibrato = null;
+        voice.Vibrato = vibrato is { Shape.Count: > 0 } ? vibrato : null;
+        voice.VibratoWait = vibrato?.Delay ?? 0;
+        (voice.SwingRun, voice.SwingLeft) = (-1, 0);
+    }
+
+    /// <summary>One call of a vibrato with a shape.</summary>
+    private void Vibrate(VoiceState voice)
+    {
+        if (voice.NextVibrato is { } next && voice.NextVibratoWait-- == 0)
+            Begin(voice, next, fromRow: true);
+        if (voice.Vibrato is not { Shape: { } shape } vibrato)
+            return;
+        if (voice.VibratoWait > 0)
+        {
+            voice.VibratoWait--;
+            return;
+        }
+        if (voice.SwingLeft == 0)
+        {
+            voice.SwingRun = voice.SwingRun + 1 < shape.Count ? voice.SwingRun + 1 : vibrato.LoopTo;
+            if (voice.SwingRun < 0)
+            {
+                voice.Vibrato = null;
+                return;
+            }
+            voice.SwingLeft = shape[voice.SwingRun].Calls;
+        }
+        voice.SwingLeft--;
+        int depth = vibrato.Shared is { } shared ? (NoteFrequency(voice, voice.Note + 1) - NoteFrequency(voice, voice.Note)) >> shared : vibrato.Depth;
+        voice.Bend += shape[voice.SwingRun].Times * depth;
     }
 
     /// <summary>Portamento, vibrato and arpeggio, a call at a time; without any and without a glide,
-    /// the instrument's own vibrato once its delay is past.</summary>
+    /// the instrument's own vibrato once its delay is past. A slide is the end of a vibrato that has a shape, but for one
+    /// the row has wait until after it.</summary>
     private void PitchEffects(VoiceState voice, int call)
     {
-        bool pitched = voice.GlideTarget is not null;
+        bool pitched = voice.Gliding;
         foreach (var effect in voice.Row.Effects)
         {
+            if (effect is Portamento slide)
+            {
+                pitched = true;
+                if (call >= slide.From && (slide.Calls is not { } calls || call < slide.From + calls))
+                {
+                    voice.Bend += slide.Speed;
+                    if (!voice.RowsVibrato || voice.VibratoWait == 0)
+                        voice.Vibrato = null;
+                }
+                continue;
+            }
+            if (call == 0 && voice.NoteAtCall == 0)
+                continue;
             switch (effect)
             {
-                case Portamento e:
-                    voice.Frequency = (voice.Frequency + e.Speed) & 0xFFFF;
-                    pitched = true;
-                    break;
-
-                case VibratoEffect e:
+                case VibratoEffect { Own: null } e:
                     Wobble(voice, e.Speed, e.Depth);
                     pitched = true;
                     break;
@@ -576,7 +819,7 @@ public sealed class ScorePlayer
             }
         }
 
-        if (!pitched && voice.Instrument?.Vibrato is { } vibrato && voice.CallsSinceNote >= vibrato.Delay)
+        if (!pitched && (call > 0 || voice.NoteAtCall > 0) && voice.Instrument?.Vibrato is { Shape: null } vibrato && voice.CallsSinceNote >= vibrato.Delay)
             Wobble(voice, vibrato.Speed, vibrato.Depth);
     }
 
@@ -586,7 +829,7 @@ public sealed class ScorePlayer
     {
         speed = Math.Max(1, speed);
         int quarter = voice.VibratoCall / speed % 4;
-        voice.Frequency = (voice.Frequency + (quarter is 0 or 3 ? depth : -depth)) & 0xFFFF;
+        voice.Bend += quarter is 0 or 3 ? depth : -depth;
         voice.VibratoCall++;
     }
 
@@ -624,7 +867,7 @@ public sealed class ScorePlayer
                     found = true;
                     break;
                 }
-                if (row.Note.Kind != RowNoteKind.Hold || until > instrument.GateTimer)
+                if (row.Note.Kind is not (RowNoteKind.Hold or RowNoteKind.GateOff) || until > instrument.GateTimer)
                     return;
                 until += LengthAhead(voice, row, ref funkSecond);
             }
@@ -635,8 +878,9 @@ public sealed class ScorePlayer
         if (until != instrument.GateTimer)
             return;
 
-        voice.Gate = false;
-        if (instrument.HardRestart == HardRestartKind.Envelope)
+        voice.Gate &= instrument.HardRestart == HardRestartKind.EnvelopeAlone;
+        voice.Control = instrument.HardRestartControl ?? voice.Control;
+        if (instrument.HardRestart is HardRestartKind.Envelope or HardRestartKind.EnvelopeAlone)
         {
             voice.AttackDecay = (instrument.HardRestartEnvelope >> 8) & 0xFF;
             voice.SustainRelease = instrument.HardRestartEnvelope & 0xFF;
@@ -657,19 +901,30 @@ public sealed class ScorePlayer
                     voice.Control = control & 0xFF;
                 if (wave.Pitch is { } pitch)
                 {
+                    (voice.PitchSet, voice.Swing) = (true, 0);
+                    voice.LastNote = pitch.Kind == PitchKind.Relative ? (voice.Note + pitch.Value) & 0x7F : pitch.Value;
                     voice.Frequency = pitch.Kind switch
                     {
-                        PitchKind.Relative => NoteFrequency(voice, voice.Note + pitch.Value),
-                        PitchKind.Absolute => NoteFrequency(voice, pitch.Value),
+                        PitchKind.Relative when _score.GoatTracker is not null => NoteFrequency(voice, voice.LastNote),
+                        PitchKind.Relative => (NoteFrequency(voice, voice.Note + pitch.Value) + pitch.Detune) & 0xFFFF,
+                        PitchKind.Absolute => (NoteFrequency(voice, pitch.Value) + pitch.Detune) & 0xFFFF,
                         PitchKind.Offset => (NoteFrequency(voice, voice.Note) + pitch.Value) & 0xFFFF,
                         _ => pitch.Value & 0xFFFF,
                     };
+                    voice.OutOfTune = pitch.Detune;
                 }
                 return (Math.Max(1, wave.Calls), 0);
 
             case EffectStep effect:
                 Apply(voice, effect.Effect);
-                return (0, 0);
+                if (_score.GoatTracker is not null)
+                {
+                    // A command of the wave table's takes the place of the row's in its call.
+                    if (effect.Effect is Portamento or TonePortamento or VibratoEffect)
+                        Command(voice, effect.Effect);
+                    voice.PitchSet = true;
+                }
+                return (effect.Calls, 0);
 
             case RawStep raw:
                 WriteRaw(voice.Chip, voice, raw.Writes);
@@ -683,7 +938,18 @@ public sealed class ScorePlayer
     private void StepPulse(VoiceState voice) =>
         voice.Pulses = Step(voice.Pulses, _score.PulseTable, voice.RunPulse ??= PulseRunner(voice), voice.HoldPulse ??= PulseHolder(voice));
 
-    private static Action<int> PulseHolder(VoiceState voice) => add => voice.Pulse = (voice.Pulse + add) & 0xFFF;
+    private Action<int> PulseHolder(VoiceState voice) => add => voice.Pulse = Swept(voice.Pulse, add);
+
+    /// <summary>A pulse width moved by <paramref name="add"/>. One kept in eight bits is moved by them, the carry coming round
+    /// from the highest to the lowest.</summary>
+    private int Swept(int width, int add)
+    {
+        if (_score.GoatTracker is not { SimplePulse: true })
+            return (width + add) & 0xFFF;
+        int sum = (width >> 4 & 0xFF) + (add >= 0 ? add >> 4 : 0xFF - (-add >> 4));
+        sum = (sum & 0xFF) + (sum >> 8);
+        return (sum << 4) | (sum >> 4);
+    }
 
     private Func<TableStep, (int Calls, int Add)> PulseRunner(VoiceState voice) => step =>
     {
@@ -693,7 +959,7 @@ public sealed class ScorePlayer
                 if (pulse.Width is { } width)
                     voice.Pulse = width & 0xFFF;
                 else
-                    voice.Pulse = (voice.Pulse + pulse.Add) & 0xFFF;
+                    voice.Pulse = Swept(voice.Pulse, pulse.Add);
                 return (Math.Max(1, pulse.Calls), pulse.Add);
 
             case EffectStep effect:
@@ -787,14 +1053,15 @@ public sealed class ScorePlayer
     private void WriteVoice(VoiceState voice)
     {
         int b = voice.Base;
-        Write(b + 0, voice.Frequency & 0xFF);
-        Write(b + 1, (voice.Frequency >> 8) & 0xFF);
+        int frequency = Sounding(voice);
+        Write(b + 0, frequency & 0xFF);
+        Write(b + 1, frequency >> 8);
         Write(b + 2, voice.Pulse & 0xFF);
         Write(b + 3, (voice.Pulse >> 8) & 0x0F);
         Write(b + 5, voice.AttackDecay);
         Write(b + 6, voice.SustainRelease);
 
-        int control = OnFirstCall(voice) && voice.Instrument?.FirstControl is { } first
+        int control = OnFirstCall(voice) && _score.GoatTracker is null && voice.Instrument?.FirstControl is { } first
             ? first & 0xFF
             : voice.Control & (voice.Gate ? 0xFF : 0xFE);
 
@@ -831,8 +1098,8 @@ public sealed class ScorePlayer
             var owner = register < 0x15 ? _voices[(target >> 5) * 3 + register / 7] : null;
             switch (register)
             {
-                case < 0x15 when offset == 0: owner!.Frequency = (owner.Frequency & 0xFF00) | (value & 0xFF); break;
-                case < 0x15 when offset == 1: owner!.Frequency = (owner.Frequency & 0x00FF) | ((value & 0xFF) << 8); break;
+                case < 0x15 when offset == 0: owner!.Frequency = ((Sounding(owner) & 0xFF00) | (value & 0xFF)) - owner.Bend; break;
+                case < 0x15 when offset == 1: owner!.Frequency = ((Sounding(owner) & 0x00FF) | ((value & 0xFF) << 8)) - owner.Bend; break;
                 case < 0x15 when offset == 2: owner!.Pulse = (owner.Pulse & 0xF00) | (value & 0xFF); break;
                 case < 0x15 when offset == 3: owner!.Pulse = (owner.Pulse & 0x0FF) | ((value & 0x0F) << 8); break;
                 case < 0x15 when offset == 4:

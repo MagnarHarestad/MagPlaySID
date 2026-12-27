@@ -47,7 +47,7 @@ internal static class MidiExport
 
             // The voice's notes, from row to row; of two on one row, the later, as it is heard.
             var notes = new List<(long Start, long End, int Key)>();
-            int? key = null;
+            int? key = null, last = null;
             long struck = 0;
 
             void Close(long at)
@@ -65,11 +65,14 @@ internal static class MidiExport
                 if (row.Note.Kind == RowNoteKind.Note)
                 {
                     Close(at);
-                    key = Math.Clamp(row.Note.Note + played.Transpose + Octave, 0, 127);
+                    key = last = Math.Clamp(row.Note.Note + played.Transpose + Octave, 0, 127);
                     struck = at;
                 }
                 else if (row.Note.Kind == RowNoteKind.GateOff)
                     Close(at);
+                // The gate on again strikes the note there was.
+                else if (row.Note.Kind == RowNoteKind.GateOn && key is null)
+                    (key, struck) = (last, at);
             }
             Close(end);
             foreach (var (start, stop, k) in notes)

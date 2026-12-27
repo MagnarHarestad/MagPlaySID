@@ -23,7 +23,8 @@ public enum PitchKind
     Offset,
 }
 
-public readonly record struct Pitch(PitchKind Kind, int Value)
+/// <param name="Detune">How far out of tune with the note it is, in the chip's units.</param>
+public readonly record struct Pitch(PitchKind Kind, int Value, int Detune = 0)
 {
     public static Pitch Relative(int semitones) => new(PitchKind.Relative, semitones);
 
@@ -35,7 +36,8 @@ public readonly record struct Pitch(PitchKind Kind, int Value)
 }
 
 /// <summary>A wave program step: a control byte, a pitch, or both, held for <paramref name="Calls"/>.
-/// The control byte's gate bit can take the gate off but not put it on - the gate is the note's.</summary>
+/// The control byte's gate bit can take the gate off but not put it on - the gate is the note's. Without a pitch the step
+/// leaves it as it was: on a note's first step, that is the pitch of the note before.</summary>
 public sealed record WaveStep(int? Control = null, Pitch? Pitch = null, int Calls = 1) : TableStep;
 
 /// <summary>A pulse program step: the width set, then <paramref name="Add"/> added each call, for
@@ -46,8 +48,9 @@ public sealed record PulseStep(int? Width = null, int Add = 0, int Calls = 1) : 
 /// <paramref name="Add"/> added to the cutoff each call, for <paramref name="Calls"/> calls.</summary>
 public sealed record FilterStep(int? Cutoff = null, int? Control = null, int? Mode = null, int Add = 0, int Calls = 1) : TableStep;
 
-/// <summary>A step that runs an effect - GoatTracker's wavetable commands.</summary>
-public sealed record EffectStep(Effect Effect) : TableStep;
+/// <summary>A step that runs an effect - GoatTracker's wavetable commands - and lasts <paramref name="Calls"/>: at 0 the
+/// step after it runs in the same call.</summary>
+public sealed record EffectStep(Effect Effect, int Calls = 0) : TableStep;
 
 /// <summary>
 /// Register writes, in order, for one call: what makes the score able to say anything. In a

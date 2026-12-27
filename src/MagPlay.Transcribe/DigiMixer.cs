@@ -182,7 +182,7 @@ public sealed class DigiMixer
     }
 
     /// <summary>An instruction's length.</summary>
-    private static int Length(int opcode) => (opcode & 0x1F) switch
+    internal static int Length(int opcode) => (opcode & 0x1F) switch
     {
         0x00 => opcode switch { 0x20 => 3, 0x00 or 0x40 or 0x60 => 1, _ => 2 },
         0x08 or 0x18 or 0x0A or 0x1A or 0x12 => 1,

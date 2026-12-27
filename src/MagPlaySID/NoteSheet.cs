@@ -97,7 +97,7 @@ internal sealed class NoteSheet
         {
             var voiceRows = new List<SheetRow>();
             var voiceNotes = new List<SheetNote>();
-            int? pitch = null;
+            int? pitch = null, last = null;
             int start = 0;
 
             void Close(int at)
@@ -127,11 +127,14 @@ internal sealed class NoteSheet
                 if (row.Note.Kind == RowNoteKind.Note)
                 {
                     Close(at);
-                    pitch = row.Note.Note + played.Transpose;
+                    pitch = last = row.Note.Note + played.Transpose;
                     start = at;
                 }
                 else if (row.Note.Kind == RowNoteKind.GateOff)
                     Close(at);
+                // The gate on again strikes the note there was.
+                else if (row.Note.Kind == RowNoteKind.GateOn && pitch is null)
+                    (pitch, start) = (last, at);
             }
             Close(end);
             rows[voice] = voiceRows;

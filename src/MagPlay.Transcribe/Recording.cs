@@ -69,6 +69,12 @@ public sealed class Recording
     /// <summary>What the channels of a digi mixed in software play; null for a tune with none, or a mixer not known.</summary>
     public MixedDigi? Digi { get; init; }
 
+    /// <summary>What the player had in its variables, for a tune made with GoatTracker; null for every other.</summary>
+    internal GoatTracker.Played? GoatTracker { get; init; }
+
+    /// <summary>What the player makes its pitches of, by its own arithmetic; null where it could not be followed.</summary>
+    internal PitchTrace.Traced? Traced { get; init; }
+
     /// <summary>The cycle the recording ends on.</summary>
     public required long End { get; init; }
 
@@ -82,8 +88,10 @@ public sealed class Recording
     {
         var tune = SidTune.Load(file, song);
         var mixer = new DigiMixer(tune.Computer);
+        var tracker = new GoatTracker(tune.Computer);
+        var trace = new PitchTrace(tune.Computer, tracker);
         tune.RunUnlessHalted((long)(seconds * Machines.ClockHz(tune.Computer.Machine)));
-        return Of(tune.Computer, frames: file.IsBasic, mixer: mixer);
+        return Of(tune.Computer, frames: file.IsBasic, mixer: mixer, tracker: tracker, trace: trace);
     }
 
     /// <summary>
@@ -108,6 +116,9 @@ public sealed class Recording
         var tune = SidTune.Load(file, song);
         tune.Places = places;
         var mixer = new DigiMixer(tune.Computer);
+        var tracker = new GoatTracker(tune.Computer);
+        // Only a player that is called is followed, of a tune on one chip.
+        var trace = player == WriteContext.Call && first.Chips == 1 ? new PitchTrace(tune.Computer, tracker) : null;
         // Init's writes too, before the first call: the volume, envelopes and waveforms the player's
         // notes are played with.
         tune.Computer.Keep = (write, context) =>
@@ -150,7 +161,7 @@ public sealed class Recording
         // A tune with no length that halts the CPU while it is recorded has ended there.
         if (length is null && C64SongLength.Halted(tune) is { } halted)
             (length, keep) = (halted, halted.Total.TotalSeconds + 1);
-        return (Of(tune.Computer, player, end: (long)(keep * clock), frames: file.IsBasic, streamed: streamed, mixer: mixer), length);
+        return (Of(tune.Computer, player, end: (long)(keep * clock), frames: file.IsBasic, streamed: streamed, mixer: mixer, tracker: tracker, trace: trace), length);
     }
 
     /// <summary>The seconds a tune that streams its sound has played when its notes are first looked through for
@@ -165,9 +176,10 @@ public sealed class Recording
     /// <paramref name="frames"/>, a player outside the calls is framed in sixtieths of a second: a
     /// BASIC tune's, whose POKEs come as BASIC gets to them. <paramref name="streamed"/> is what was heard
     /// of the registers streamed, for a computer that kept only that of them - the player given then too.
-    /// <paramref name="mixer"/> has listened to the digi's channels.</summary>
+    /// <paramref name="mixer"/> has listened to the digi's channels, <paramref name="tracker"/> to a GoatTracker player, and
+    /// <paramref name="trace"/> has followed what any player makes its pitches of.</summary>
     public static Recording Of(MagPlay.C64.C64 computer, WriteContext? player = null, long? end = null, bool frames = false,
-                               Streamed? streamed = null, DigiMixer? mixer = null)
+                               Streamed? streamed = null, DigiMixer? mixer = null, GoatTracker? tracker = null, PitchTrace? trace = null)
     {
         // Every chip's writes in the order made: the first chip's, and each other's numbered from
         // $20 a chip.
@@ -259,6 +271,8 @@ public sealed class Recording
             CallWrites = callWrites,
             Between = between,
             Digi = mixed,
+            GoatTracker = player == WriteContext.Call && chips == 1 && streamed is null ? tracker?.Heard(calls.Count) : null,
+            Traced = player == WriteContext.Call && chips == 1 && streamed is null ? trace?.Heard(calls.Count) : null,
             End = until,
             Samples = digi ? [.. computer.DataRuns.Where(run => run.Cycle < until && IsSample(run, clock))] : [],
         };

@@ -14,9 +14,11 @@ public abstract record Effect
     public abstract string Label { get; }
 }
 
-/// <summary>1xx/2xx: the frequency moves by <paramref name="Speed"/> a call - up when positive - from the
-/// row's second call on, or with <paramref name="AtOnce"/> from its first.</summary>
-public sealed record Portamento(int Speed, bool AtOnce = false) : Effect
+/// <summary>1xx/2xx: the frequency moves by <paramref name="Speed"/> a call - up when positive - from the row's call
+/// <paramref name="From"/> on, its second unless told otherwise, to its end or for <paramref name="Calls"/>. With
+/// <paramref name="Shared"/> the speed is a share of the step to the next note up, halved that many times, and
+/// <paramref name="Speed"/> tells the way and what it is for a note in the middle.</summary>
+public sealed record Portamento(int Speed, int From = 1, int? Calls = null, int? Shared = null) : Effect
 {
     public override string Label => Speed >= 0 ? $"1{Hex(Speed)}" : $"2{Hex(-Speed)}";
 
@@ -31,8 +33,10 @@ public sealed record TonePortamento(int Speed, bool AtOnce = false) : Effect
     public override string Label => $"3{Portamento.Hex(Speed)}";
 }
 
-/// <summary>4xy: vibrato, <paramref name="Speed"/> calls a quarter period, <paramref name="Depth"/> a call.</summary>
-public sealed record VibratoEffect(int Speed, int Depth) : Effect
+/// <summary>4xy: vibrato, <paramref name="Speed"/> calls a quarter period, <paramref name="Depth"/> a call. With
+/// <paramref name="Own"/> it is that one, in the place of the instrument's until the voice's next note, and with neither
+/// it is none until then.</summary>
+public sealed record VibratoEffect(int Speed, int Depth, Vibrato? Own = null) : Effect
 {
     public override string Label => $"4{Speed:X}{Portamento.Hex(Depth)}";
 }
@@ -58,13 +62,13 @@ public sealed record SetControl(int Value) : Effect
 /// <summary>8xx: the wave program carries on from this step.</summary>
 public sealed record SetWaveProgram(int Step) : Effect
 {
-    public override string Label => $"8{Step:X2}";
+    public override string Label => $"8{Math.Max(0, Step):X2}";
 }
 
 /// <summary>9xx: the pulse program carries on from this step.</summary>
 public sealed record SetPulseProgram(int Step) : Effect
 {
-    public override string Label => $"9{Step:X2}";
+    public override string Label => $"9{Math.Max(0, Step):X2}";
 }
 
 /// <summary>Axx: the filter program carries on from this step.</summary>
@@ -102,6 +106,13 @@ public sealed record FunkTempo(int First, int Second) : Effect
 public sealed record Tempo(int Calls, bool ThisVoiceOnly = false) : Effect
 {
     public override string Label => $"F{(ThisVoiceOnly ? Calls | 0x80 : Calls):X2}";
+}
+
+/// <summary>A command of the tune's own player whose work the score does in another way - the filter's, the volume's, the
+/// tempo's: shown as the tracker has it, and nothing more.</summary>
+public sealed record OtherCommand(int Command, int Parameter) : Effect
+{
+    public override string Label => $"{Command:X}{Parameter:X2}";
 }
 
 /// <summary>The filter's type - low, band, high pass and voice 3 off - the high nibble of $D418.</summary>

@@ -150,9 +150,9 @@ public sealed class C64 : IMemoryBus
 
     /// <summary>The BASIC and KERNAL ROMs as this machine has them, for <see cref="BasicRoms"/> to
     /// put BASIC in for a BASIC tune.</summary>
-    internal byte[] BasicRom => _basic;
+    public byte[] BasicRom => _basic;
 
-    internal byte[] KernalRom => _kernal;
+    public byte[] KernalRom => _kernal;
 
     public Mos6502 Cpu { get; }
 

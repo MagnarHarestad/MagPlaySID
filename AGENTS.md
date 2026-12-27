@@ -160,6 +160,17 @@ push or a tag, and none builds Windows or Linux.
 - **The SID chip** (`MagSid.Sid/SidChip.Run`) works out up to 32 cycles at once where no envelope steps and no oscillator
   starts another over, and goes cycle by cycle (`Clock`) elsewhere. The two must give the very same samples: a change to a
   wave, the filter or an envelope goes in both, and is checked by hashing the sound of many tunes before and after.
+- **What bends a note is kept apart from its instrument** (`MagPlay.Transcribe`): slides, glides, vibrato and detune belong to the
+  rows, or to the instrument's own vibrato, and the wave program is only what the tune's wave table has. There are three ways of telling:
+  - **GoatTracker** (`GoatTracker.cs`, `Music.GoatTracker.cs`): the player is found by its code, and its variables are read before each
+    call: rows, notes, instruments and commands as the tracker has them, and the instruments' own tables from its memory.
+  - **Any other player that is called** (`PitchTrace.cs`, `Music.Traced.cs`): each call is run once more beside the C64, by a CPU of its
+    own over a copy of the memory, and every number is followed from the tables it was read from into the frequency registers. That
+    gives the note behind each pitch, and what the player added to it. It must never touch the C64 it follows.
+  - **The rest**, and what cannot be followed: from how the pitch moves alone (`Music.Bends.cs`).
+
+  What the score cannot say is put right by the raw layer, so the score always sounds exact: judge a change by how much of what is *heard*
+  the music itself gets right, by how many instruments and wave steps there are, and by reading the rows of some tunes.
 - **Reading a tune's notes** (`MagPlay.Transcribe`, `MagPlay.Score`) goes over tens of thousands of calls: no list, set or
   lambda is made per call there, as the memory cleared up afterwards stops every thread, the sound's too.
 - **Shader meters** (`Player/ShaderMeterView.cs` and its subclasses, such as `AuroraView`): one SkSL
@@ -232,7 +243,7 @@ push or a tag, and none builds Windows or Linux.
 
 ## 6. State (2026-12-27)
 
-Released 2.17 (`v2.17`): the search by what a tune is, one window, media keys, the notes of digis mixed in software, a piano with depth and light, sets of colours, balloons and golden chimneys in the Christmas game, the Dancer's bow. 2.16: a game for joystick and gamepad in the Christmas meter, the buttons on the title's line and a whole piano in low windows, no duplicates in playlists. 2.15: an instrument panel where nothing flashes. 2.14: the piano right again on scaled screens, a layout for low windows; the first built on Magnar's PC. 2.13: seven meters, the scopes, the piano, the SID chip, the start and the opening of tunes made quicker. 2.12: the Christmas meter is lighter and keeps up with slower graphics cards. 2.11: heavy digi tunes open and jump at once, song lengths take in filter sweeps, a clearer instrument panel. 2.10: several tunes selected and carried, the sound first when the computer is busy, glides in the notes, the Dancer's clothes. 2.9: repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
+Released 2.18 (`v2.18`): slides, glides and vibrato in the notes instead of in the instruments, GoatTracker tunes read from their own player, the player of other tunes followed. 2.17: the search by what a tune is, one window, media keys, the notes of digis mixed in software, a piano with depth and light, sets of colours, balloons and golden chimneys in the Christmas game, the Dancer's bow. 2.16: a game for joystick and gamepad in the Christmas meter, the buttons on the title's line and a whole piano in low windows, no duplicates in playlists. 2.15: an instrument panel where nothing flashes. 2.14: the piano right again on scaled screens, a layout for low windows; the first built on Magnar's PC. 2.13: seven meters, the scopes, the piano, the SID chip, the start and the opening of tunes made quicker. 2.12: the Christmas meter is lighter and keeps up with slower graphics cards. 2.11: heavy digi tunes open and jump at once, song lengths take in filter sweeps, a clearer instrument panel. 2.10: several tunes selected and carried, the sound first when the computer is busy, glides in the notes, the Dancer's clothes. 2.9: repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
 fireworks and Christmas sleigh. 2.6: the user's copy of
 HVSC keeps itself up to date (`HvscKeeper.cs`,
 `HvscPlaceWindow.cs`: asked once where it is to be kept, copied there, then updated; playlists follow

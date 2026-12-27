@@ -18,7 +18,7 @@ public static class Transcriber
 
     /// <summary>What the music makes of the tune, and what the raw layer holds.</summary>
     /// <param name="Changes">Registers in a call that end it on another value - the tune's, the
-    /// music's, or both.</param>
+    /// music's, or both - but for those of a voice never heard.</param>
     /// <param name="MusicChanges">Of those, the ones the music ends on the tune's value.</param>
     /// <param name="Detail">Registers in a call the music ends right but the tune also writes other
     /// values to on the way - a player's two writes of a frequency in one call - written raw.</param>
@@ -54,6 +54,9 @@ public static class Transcriber
         var made = new RegisterValues(score.Chips);
         int changes = 0, musicChanges = 0, detail = 0;
         var missed = new int[0x20 * score.Chips];
+        // A voice whose control byte is never anything but 0 is not heard, whatever its other registers are set to.
+        var heard = recording.CallWrites.SelectMany(writes => writes).Where(w => w.Value != 0).Select(w => w.Register).ToHashSet();
+        bool Counts(int register) => (register & 0x1F) >= 21 || heard.Contains((register & ~0x1F) + (register & 0x1F) / 7 * 7 + 4);
         for (int call = 0; call < recording.Calls.Count; call++)
         {
             var tune = recording.CallWrites[call];
@@ -70,7 +73,7 @@ public static class Transcriber
                     if (wanted[register].Count == 0 && made[register].Count == 0)
                         continue;
                     int tuneTo = tuneState[register], scoreTo = scoreAfter[register];
-                    if (tuneTo != tuneBefore[register] || scoreTo != scoreState[register])
+                    if (Counts(register) && (tuneTo != tuneBefore[register] || scoreTo != scoreState[register]))
                     {
                         changes++;
                         if (tuneTo == scoreTo)
