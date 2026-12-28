@@ -7,8 +7,10 @@ agent's own memory stays on the computer it was written on, so anything every co
 
 ## 1. Moving between computers
 
-- **Paths differ per computer** (`C:\Users\magna\GitHub\MagPlaySID` on one, `C:\Users\Magnar\GitHub\...`
-  on another). Use repo-relative paths; never write a user folder into code, scripts or docs.
+- **Paths differ per computer**: the repositories are in `%USERPROFILE%\GitHub\` on every computer
+  (`$env:USERPROFILE` in PowerShell). Write repo-relative or `%USERPROFILE%` paths, never a user folder.
+- **VICE**: when a C64 program must be run, use Magnar's latest one, 3.11:
+  `%USERPROFILE%\iCloudDrive\_C64 Programming\GTK3VICE-3.11-win64` (the C64 is `bin\x64sc.exe`).
 - **Start with** `git status` and `git pull` (`main` only, no branches). Work left uncommitted on
   another computer is not here: if something you expect is missing, ask before redoing it.
 - **Git identity** may not be set on a computer. Don't set a global one; commit with the identity of the
