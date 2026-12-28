@@ -1652,11 +1652,15 @@ internal sealed partial class FaceView : ShaderMeterView
     private const int Nodes = 15;
     // Each hair drawn as a smooth curve through its points, Fine points to each piece of it.
     private const int Fine = 2, Drawn = ((Nodes - 1) * Fine) + 1;
-    private Vector3[] _guide = [], _guideSpeed = [], _guidePred = [], _guideFix = [];
+    private Vector3[] _guide = [], _guideSpeed = [], _guidePred = [], _guideFix = [], _guidePush = [];
     private bool _hairFresh = true;
     private Vector3 _lastRoot;
     /// <summary>What her hair bumps off: egg shapes, each with the square of how far from its middle it reaches.</summary>
-    private readonly (Vector3 Centre, Quaternion Back, Vector3 Radii, float Reach2)[] _colliders = new (Vector3, Quaternion, Vector3, float)[7];
+    private readonly (Vector3 Centre, Quaternion Back, Vector3 Radii, float Reach2)[] _colliders = new (Vector3, Quaternion, Vector3, float)[6];
+    /// <summary>The quiver on her back, which her hair bumps off too: its two ends, and how far from the line between them
+    /// the hair is kept.</summary>
+    private Vector3 _quiverFoot, _quiverMouth;
+    private const float QuiverWide = 0.052f;
     private int _hairCount;
 
     private void Colliders(Dancer d)
@@ -1681,11 +1685,7 @@ internal sealed partial class FaceView : ShaderMeterView
             float reach = Math.Max(radii.X, Math.Max(radii.Y, radii.Z));
             _colliders[i] = (Vector3.Transform(centre, _skin[bone]), Quaternion.Conjugate(_rot[bone]), radii, reach * reach);
         }
-        // And the quiver on her back.
-        var foot = d.Bow.QuiverFoot;
-        var mouth = d.Bow.QuiverMouth;
-        _colliders[rest.Length] = (Vector3.Transform((foot + mouth) / 2, _skin[Chest]), Quaternion.Conjugate(_rot[Chest] * Arc(Vector3.UnitZ, Vector3.Normalize(mouth - foot))),
-            new Vector3(0.052f, 0.052f, 0.31f), 0.31f * 0.31f);
+        (_quiverFoot, _quiverMouth) = (Vector3.Transform(d.Bow.QuiverFoot, _skin[Chest]), Vector3.Transform(d.Bow.QuiverMouth, _skin[Chest]));
         _faceFrom = _colliders[0].Centre;
         var turned = Quaternion.Conjugate(_colliders[0].Back);
         (_faceX, _faceY, _faceZ) = (Vector3.Transform(Vector3.UnitX, turned), Vector3.Transform(Vector3.UnitY, turned), Vector3.Transform(Vector3.UnitZ, turned));
@@ -1704,6 +1704,13 @@ internal sealed partial class FaceView : ShaderMeterView
             if (l < 1 && l > 1e-5f)
                 p = centre + Vector3.Transform(local / l * radii, Quaternion.Conjugate(back));
         }
+        // Off the quiver straight out from its length. Pushed from its middle, as off the egg shapes, a hair was thrown
+        // along so long and thin a thing, back and forth without end.
+        var along = _quiverMouth - _quiverFoot;
+        var on = _quiverFoot + (along * Math.Clamp(Vector3.Dot(p - _quiverFoot, along) / along.LengthSquared(), 0, 1));
+        float off = Vector3.Distance(p, on);
+        if (off is < QuiverWide and > 1e-5f)
+            p = on + ((p - on) / off * QuiverWide);
         if (p.Z < 0.005f)
             p.Z = 0.005f;
         return p;
@@ -1723,6 +1730,7 @@ internal sealed partial class FaceView : ShaderMeterView
             _guideSpeed = new Vector3[guides * Nodes];
             _guidePred = new Vector3[guides * Nodes];
             _guideFix = new Vector3[guides * Nodes];
+            _guidePush = new Vector3[guides * Nodes];
             _hairFresh = true;
         }
         _hairCount = !gpu ? 1500 : _height is > 0 and < 400 ? 1800 : 3000;
@@ -1802,15 +1810,26 @@ internal sealed partial class FaceView : ShaderMeterView
                     {
                         var want = _guidePred[o + k] - _guidePred[o + k - 1];
                         float l = want.Length();
-                        var placed = _guidePred[o + k - 1] + (l > 1e-6f ? want / l * seg : -Vector3.UnitZ * seg);
-                        placed = Collide(placed, side);
-                        _guideFix[o + k] = placed - _guidePred[o + k];
+                        var loose = _guidePred[o + k - 1] + (l > 1e-6f ? want / l * seg : -Vector3.UnitZ * seg);
+                        var placed = Collide(loose, side);
+                        _guideFix[o + k] = loose - _guidePred[o + k];
+                        _guidePush[o + k] = placed - loose;
                         _guidePred[o + k] = placed;
                     }
                     for (int k = 2; k < Nodes; k++)
                     {
                         var fix = k + 1 < Nodes ? _guideFix[o + k + 1] : Vector3.Zero;
-                        _guideSpeed[o + k] = ((_guidePred[o + k] - _guide[o + k]) / h) - (0.9f * fix / h);
+                        var v = ((_guidePred[o + k] - _guide[o + k]) / h) - (0.9f * fix / h);
+                        // What pushes a hair out of her stops it, but does not throw it.
+                        var push = _guidePush[o + k];
+                        float far = push.Length();
+                        if (far > 1e-6f)
+                        {
+                            push /= far;
+                            float outward = Vector3.Dot(v, push), unpushed = outward - (far / h);
+                            v -= push * Math.Max(0, outward - Math.Max(0, unpushed));
+                        }
+                        _guideSpeed[o + k] = v;
                         _guide[o + k] = _guidePred[o + k];
                     }
                 }
