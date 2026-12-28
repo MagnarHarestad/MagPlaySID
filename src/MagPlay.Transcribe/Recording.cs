@@ -89,7 +89,7 @@ public sealed class Recording
         var tune = SidTune.Load(file, song);
         var mixer = new DigiMixer(tune.Computer);
         var tracker = new GoatTracker(tune.Computer);
-        var trace = new PitchTrace(tune.Computer, tracker);
+        var trace = file.SongFile?.Player is null ? new PitchTrace(tune.Computer, tracker) : null;
         tune.RunUnlessHalted((long)(seconds * Machines.ClockHz(tune.Computer.Machine)));
         return Of(tune.Computer, frames: file.IsBasic, mixer: mixer, tracker: tracker, trace: trace);
     }
@@ -117,8 +117,9 @@ public sealed class Recording
         tune.Places = places;
         var mixer = new DigiMixer(tune.Computer);
         var tracker = new GoatTracker(tune.Computer);
-        // Only a player that is called is followed, of a tune on one chip.
-        var trace = player == WriteContext.Call && first.Chips == 1 ? new PitchTrace(tune.Computer, tracker) : null;
+        // Only a player that is called is followed, of a tune on one chip - and only one the C64 has: a song
+        // file's may be played from outside it.
+        var trace = player == WriteContext.Call && first.Chips == 1 && file.SongFile?.Player is null ? new PitchTrace(tune.Computer, tracker) : null;
         // Init's writes too, before the first call: the volume, envelopes and waveforms the player's
         // notes are played with.
         tune.Computer.Keep = (write, context) =>

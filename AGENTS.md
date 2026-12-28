@@ -114,6 +114,15 @@ push or a tag, and none builds Windows or Linux.
 - **Jumping in a .sid** (`C64Places.cs`): while a tune is measured, the C64's whole state is kept every 4 s
   (`C64.Snapshot`), and a jump goes on from the nearest one. Anything new that has a state in the C64 (a chip's
   field, a CPU flag) must be in its `CopyFrom`, or a jump sounds different from playing there.
+- **Songs as their editor saves them** (`src/MagSid.Playback/Songs/`, `SidFile.SongFile`): `SongFile.Read` tells them by what is in
+  them, as sound fonts are `.sf2` too and a `.prg` can be anything. A `.sf2` has its driver in it (`Sf2File.cs`; its other songs are chosen by
+  a routine put in after the file). SID Duzz' It's and SIDSys's files are the song alone: a `SongPlayer` works out each call here, and four
+  pages in the C64 hold the routine that writes it to the SID and all that is remembered between calls - keep it all there, or
+  jumps and the song's length go wrong. Read a song with `At`, which goes round at the memory's end: a damaged file can point anywhere.
+  A SIDSys file does not say which of three players it is for: 1.0 has 16 columns of sounds and the older ones 9 (`SidSysSong.Read`), and
+  18.6 is told from 18.4 by vibratos and gate times that only it has (`SidSysSong.Older`). `PitchTrace` does not follow them, there being no
+  player to follow. SID Duzz' It and SID Factory II have no licence: their players are read to understand, no code of theirs is copied and
+  no song of theirs is kept here.
 - **The time bar before the length is known**: `PlayerWindow.BarLength` is the length measured, or until then the
   likely one of HVSC's list (`_likelyLength`), which never ends a song.
 - **The CPU reads and writes plain RAM straight** by two page tables that `C64.Bank()` sets. Whatever watches or
@@ -241,7 +250,13 @@ push or a tag, and none builds Windows or Linux.
     by reflection, set its camera fields, call `DrawSelf` on an `SKSurface` and save PNGs. That is how
     her shape has been checked; such tools belong in a scratch folder, not the repo.
 
-## 6. State (2026-12-27)
+## 6. State (2026-12-28)
+
+Not released yet: songs as SID Factory II, SID Duzz' It 2.0/2.1 and SIDSys 1.0, 18.4 and 18.6 save them. Checked call by call against the players
+themselves (3,000 calls a song, SID Factory II 1,500): SID Factory II 71 songs of 71 alike, SID Duzz' It 137 of 147 from CSDb and 137 of 140 from
+Magnar's own disks, SIDSys 1.0 50 of 52, 18.4 and 18.6 226 of 226. The others are apart only in notes past the end of the note table, where the players
+read whatever follows it. A SIDSys 18 song with none of 18.6's marks is played as 18.4's; four copies of one song on his disks (GROGS DANCE) are such
+and were probably made with 18.6. Not read: SID Duzz' It before 2.0 and the previews of 3.0. Nobody has listened to these songs in the program yet.
 
 Released 2.19 (`v2.19`): tunes whose note table has silent places (frequency 0, a rest) are followed too, and a dip just before a glide is written once. 2.18: slides, glides and vibrato in the notes instead of in the instruments, GoatTracker tunes read from their own player, the player of other tunes followed. 2.17: the search by what a tune is, one window, media keys, the notes of digis mixed in software, a piano with depth and light, sets of colours, balloons and golden chimneys in the Christmas game, the Dancer's bow. 2.16: a game for joystick and gamepad in the Christmas meter, the buttons on the title's line and a whole piano in low windows, no duplicates in playlists. 2.15: an instrument panel where nothing flashes. 2.14: the piano right again on scaled screens, a layout for low windows; the first built on Magnar's PC. 2.13: seven meters, the scopes, the piano, the SID chip, the start and the opening of tunes made quicker. 2.12: the Christmas meter is lighter and keeps up with slower graphics cards. 2.11: heavy digi tunes open and jump at once, song lengths take in filter sweeps, a clearer instrument panel. 2.10: several tunes selected and carried, the sound first when the computer is busy, glides in the notes, the Dancer's clothes. 2.9: repeats without a gap, the wheel over the meter. 2.8: the Dancer's hair and shape, and song lengths put right. 2.7: two meters, New Year
 fireworks and Christmas sleigh. 2.6: the user's copy of

@@ -25,6 +25,8 @@ dotnet run --project src/MagPlaySID -c Release -- tune.sid
   streamed from an NMI - with the notes of those mixed from several channels, as in LMan's tunes. Compute!'s Sidplayer music too: `.mus`, with the `.str` beside it for stereo and the `.wds` words of a
   Singalong song shown line by line as the music flags them.
   The tune's own code runs on a C64 emulated cycle by cycle; 6581 or 8580, switched as it plays.
+- **Songs as their editor saves them**, without exporting a `.sid`: SID Factory II's `.sf2`, all the songs in it, and the
+  `.prg` song files of SID Duzz' It 2.0 and 2.1 and of Geir Tjelta's SIDSys 1.0, 18.4 and 18.6.
 - **Tracker modules:** Amiga `.mod` as an Amiga 500 plays it, and `.s3m`, `.xm`, `.it` and `.mptm`.
 - **Recordings:** WAV, FLAC, MP3, OGG and AAC (`.m4a`), their notes heard and shown as a piano roll.
 - **Films:** MP4, M4V, MOV, MKV, WebM, AVI, WMV, MPG, TS and more, in the meter's place or full screen

@@ -113,6 +113,11 @@ internal sealed class InfoSheet
             ReadSidplayer(file);
             return;
         }
+        if (file.SongFile is { } song)
+        {
+            ReadSongFile(file, song, bytes);
+            return;
+        }
         Title = string.IsNullOrWhiteSpace(file.Name) ? Title : file.Name.Trim();
         Subtitle = file.Author?.Trim() ?? "";
         Songs = Math.Max(1, file.Songs);
@@ -170,8 +175,13 @@ internal sealed class InfoSheet
         if (Songs > 1)
             Tags.Add($"{Songs} songs");
 
-        // The music player it was made with, as SIDId finds it, and what HVSC's crew say of it.
-        var (player, variant) = SidPlayers.Identify(bytes);
+        AddPlayer(file, bytes);
+    }
+
+    /// <summary>The music player it was made with, as SIDId finds it, and what HVSC's crew say of it.</summary>
+    private void AddPlayer(SidFile file, byte[] bytes)
+    {
+        var (player, variant) = SidPlayers.Identify(file, bytes);
         if (player is not null)
         {
             Tags.Add(player.Shown);
@@ -184,6 +194,37 @@ internal sealed class InfoSheet
             Add(rows, "Note", player.Comment);
             Sections.Add(new InfoSection("Music player", rows));
         }
+    }
+
+    /// <summary>A song as its editor saved it: what the file says of it, and how it is played.</summary>
+    private void ReadSongFile(SidFile file, SongFile song, byte[] bytes)
+    {
+        Songs = Math.Max(1, file.Songs);
+        Tags.Add(song.Format);
+        if (file.IsNtsc)
+            Tags.Add("NTSC");
+        if (Songs > 1)
+            Tags.Add($"{Songs} songs");
+
+        var tune = new List<InfoRow> { new("Songs", $"{Songs}") };
+        for (int i = 0; i < song.SongNames.Count; i++)
+            Add(tune, $"Song {i + 1}", song.SongNames[i]);
+        Sections.Add(new InfoSection("Tune", tune));
+
+        // SID Factory II's files say what they are for; the older editors' do not.
+        bool carriesPlayer = song.Player is null;
+        int load = bytes[0] | (bytes[1] << 8), calls = song.Player?.CallsPerFrame ?? 1;
+        var c64 = new List<InfoRow>
+        {
+            new("Format", $"{song.Format}'s own song file, not exported as a .sid"),
+            new("Machine", !carriesPlayer ? "Not said - played as PAL" : file.IsNtsc ? "NTSC" : "PAL"),
+            new("SID", !carriesPlayer ? "Not said" : file.Is8580 ? "MOS 8580" : "MOS 6581"),
+            new("Memory", $"${load:X4}-${load + bytes.Length - 3:X4}, {(bytes.Length - 2).ToString("N0", CultureInfo.InvariantCulture)} bytes"),
+            new("Player", carriesPlayer ? "The song's own driver, in the file" : "Not in the file - MagPlaySID plays it as the editor does"),
+            new("Called by", calls == 1 ? "The raster, once a frame" : $"CIA 1's timer, {calls} times a frame"),
+        };
+        Sections.Add(new InfoSection("On the C64", c64));
+        AddPlayer(file, bytes);
     }
 
     /// <summary>Compute!'s Sidplayer music: its words, and how it is played.</summary>

@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
+using MagSid.Playback;
 
 namespace MagPlaySid;
 
@@ -31,6 +32,26 @@ internal static class SidPlayers
 
     private static readonly Lazy<List<Entry>> Entries = new(() => ReadSignatures(Resource("sidid.cfg")));
     private static readonly Lazy<Dictionary<string, SidPlayer>> About = new(() => ReadAbout(Resource("sidid.nfo")));
+
+    /// <summary>The player of a song as its editor saves it, which has none to find: the editor's.</summary>
+    private static readonly Dictionary<string, string> Editors = new()
+    {
+        ["SID Factory II"] = "SidFactory_II/Laxity",
+        ["SID Duzz' It"] = "Geir_Tjelta/SIDDuzz'It",
+        ["SIDSys 1.0"] = "Geir_Tjelta/SIDSys_1.0",
+        ["SIDSys 18.4"] = "Geir_Tjelta/SIDSys18.4",
+        ["SIDSys 18.6"] = "Geir_Tjelta/SIDSys18.6",
+    };
+
+    /// <summary>The player of <paramref name="file"/>, read from <paramref name="bytes"/>, as the other
+    /// <see cref="Identify(byte[])"/> tells it - of any tune that is played on a SID.</summary>
+    public static (SidPlayer? Player, SidPlayer? Variant) Identify(SidFile file, byte[] bytes)
+    {
+        if (file.SongFile is { } song)
+            return (Editors.TryGetValue(song.Format, out var id) ? Describe(id) : null, null);
+        // Sidplayer music is found by its player, which is put in with it, not in its file.
+        return Identify(file.IsSidplayer ? file.Data : bytes);
+    }
 
     /// <summary>The player <paramref name="file"/> - a whole .sid, its header too - was made with, and
     /// its variant when one is found after it; nulls when no signature is found.</summary>

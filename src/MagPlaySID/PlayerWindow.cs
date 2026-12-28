@@ -1351,15 +1351,16 @@ internal sealed class PlayerWindow : Window
     }
 
     /// <summary>What is known of a tune of a list, to introduce it by: its title and composer as the
-    /// list has them, and - a .sid on this computer - the year it came out and its music player.</summary>
+    /// list has them, and - a .sid or a song file on this computer - the year it came out and its music player.</summary>
     private static TuneFacts FactsOf(PlaylistTune tune)
     {
         string? released = null, player = null;
-        if (tune.Path.EndsWith(".sid", StringComparison.OrdinalIgnoreCase) && File.Exists(tune.Path))
+        if ((tune.Path.EndsWith(".sid", StringComparison.OrdinalIgnoreCase) || SongFile.IsName(tune.Path)) && File.Exists(tune.Path))
         {
             var bytes = File.ReadAllBytes(tune.Path);
-            released = SidFile.Parse(bytes).Released;
-            player = SidPlayers.Identify(bytes).Player?.Shown;
+            var file = SidFile.Parse(bytes);
+            released = file.Released;
+            player = SidPlayers.Identify(file, bytes).Player?.Shown;
         }
         return new TuneFacts(tune.Title, tune.Author, released, player);
     }
@@ -2009,7 +2010,7 @@ internal sealed class PlayerWindow : Window
         {
             Title = "Open a tune",
             AllowMultiple = false,
-            FileTypeFilter = [new FilePickerFileType("SID tunes, tracker modules, recordings and films") { Patterns = ["*.sid", "*.mus", "*.str", "*.mod", "mod.*", "*.s3m", "*.xm", "*.it", "*.mptm", "*.wav", "*.flac", "*.mp3", "*.ogg", "*.oga", "*.m4a", "*.aac", .. Video.Films.Patterns] }, new FilePickerFileType("Films") { Patterns = [.. Video.Films.Patterns] }, new FilePickerFileType("M3U playlists") { Patterns = ["*.m3u", "*.m3u8"] }, FilePickerFileTypes.All],
+            FileTypeFilter = [new FilePickerFileType("SID tunes, tracker modules, recordings and films") { Patterns = ["*.sid", "*.mus", "*.str", "*.sf2", "*.prg", "*.mod", "mod.*", "*.s3m", "*.xm", "*.it", "*.mptm", "*.wav", "*.flac", "*.mp3", "*.ogg", "*.oga", "*.m4a", "*.aac", .. Video.Films.Patterns] }, new FilePickerFileType("Films") { Patterns = [.. Video.Films.Patterns] }, new FilePickerFileType("M3U playlists") { Patterns = ["*.m3u", "*.m3u8"] }, FilePickerFileTypes.All],
         });
 
         if (files.Count > 0 && files[0].TryGetLocalPath() is { } path)
@@ -2604,7 +2605,9 @@ internal sealed class PlayerWindow : Window
         catch (Exception ex) when (ex is SidPlaybackException or IOException or UnauthorizedAccessException)
         {
             if (!quiet)
-                _ = MessageWindow.ShowAsync(this, "Cannot play this .sid", ex.Message);
+                _ = SongFile.IsName(path) && ex is SidPlaybackException
+                    ? MessageWindow.ShowAsync(this, "Cannot play this file", "No song is found in it that was saved by SID Factory II, SID Duzz' It 2 or SIDSys.")
+                    : MessageWindow.ShowAsync(this, "Cannot play this .sid", ex.Message);
             return false;
         }
 
@@ -2835,6 +2838,8 @@ internal sealed class PlayerWindow : Window
             parts.Add(player.Shown);
         if (file.Songs > 1)
             parts.Add($"{file.Songs} songs");
+        if (file.SongFile?.SongNames.ElementAtOrDefault(_song - 1) is { } songName)
+            parts.Add(songName);
         // Where the chip is in the line, for a click on it to swap it.
         int start = parts.Take(chipPart).Sum(p => p.Length + Separator.Length);
         _chipText = (start, parts[chipPart].Length);
@@ -3334,8 +3339,7 @@ internal sealed class PlayerWindow : Window
     {
         _ = Task.Run(() =>
         {
-            // Sidplayer music is found by its player, which is put in with it, not in its file.
-            var (player, _) = SidPlayers.Identify(file.IsSidplayer ? file.Data : bytes);
+            var (player, _) = SidPlayers.Identify(file, bytes);
             if (player is null)
                 return;
             Dispatcher.UIThread.Post(() =>
@@ -3549,6 +3553,8 @@ internal sealed class PlayerWindow : Window
         {
             var pill = new SongPill(song, scale);
             pill.Click += PlaySong;
+            if (file.SongFile?.SongNames.ElementAtOrDefault(song - 1) is { } name)
+                ToolTip.SetTip(pill, name);
             pill.ContextRequested += (_, e) =>
             {
                 e.Handled = true;

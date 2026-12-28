@@ -97,9 +97,15 @@ public sealed class SidFile
     /// and the like; empty for a .sid.</summary>
     public IReadOnlyList<string> Words { get; private init; } = [];
 
-    /// <summary>Whether <paramref name="bytes"/> are a tune this reads: a PSID or RSID, or Sidplayer music.</summary>
-    public static bool Looks(byte[] bytes) =>
-        bytes.Length >= 4 && bytes[1] == 'S' && bytes[2] == 'I' && bytes[3] == 'D' || SidplayerMus.Looks(bytes);
+    /// <summary>The editor's own file this was read from (see <see cref="Playback.SongFile"/>); null for a
+    /// .sid, and for Sidplayer music.</summary>
+    public SongFile? SongFile { get; private init; }
+
+    /// <summary>Whether <paramref name="bytes"/> are a tune this reads: a PSID or RSID, Sidplayer music, or
+    /// a song as its editor saves it.</summary>
+    public static bool Looks(byte[] bytes) => IsSid(bytes) || SidplayerMus.Looks(bytes) || Playback.SongFile.Read(bytes) is not null;
+
+    private static bool IsSid(byte[] bytes) => bytes.Length >= 4 && bytes[1] == 'S' && bytes[2] == 'I' && bytes[3] == 'D';
 
     /// <summary>The tune at <paramref name="path"/> as <see cref="Parse"/> takes it: a .mus with its
     /// .str beside it - or a .str with its .mus - as one.</summary>
@@ -113,6 +119,8 @@ public sealed class SidFile
         // its title, and its words are told as they are.
         if (SidplayerMus.Looks(bytes))
             return Sidplayer(SidplayerMus.Build(bytes), "", "", "", flags: 2 << 2);
+        if (!IsSid(bytes) && Playback.SongFile.Read(bytes) is { } own)
+            return Song(own);
         if (bytes.Length < 0x76 + 2)
             throw new SidPlaybackException("Too short to be a .sid file - the header alone is 118 bytes.");
 
@@ -229,6 +237,23 @@ public sealed class SidFile
         Panning = tune.Stereo ? [SidPan.Left, SidPan.Right] : [SidPan.Center],
         IsSidplayer = true,
         Words = tune.Words,
+    };
+
+    /// <summary>A song file as a PSID. It has no name or author of its own to tell: it is known by its
+    /// file's name.</summary>
+    private static SidFile Song(SongFile song) => new()
+    {
+        Version = 2,
+        LoadAddress = song.LoadAddress,
+        InitAddress = song.InitAddress,
+        PlayAddress = song.PlayAddress,
+        Songs = song.Songs,
+        StartSong = 1,
+        Speed = song.Timed ? uint.MaxValue : 0,
+        Data = song.Data,
+        Is8580 = song.Is8580,
+        VideoStandard = song.IsNtsc ? 2 : 1,
+        SongFile = song,
     };
 
     /// <summary>

@@ -341,14 +341,16 @@ internal sealed class Playlist : Observable
 
     /// <summary>Whether a file is a tune by its name: a .sid, Compute!'s Sidplayer music - a .mus, or
     /// a .str with no .mus beside it to play with - an Amiga module - name.mod, or mod.name as the
-    /// Amiga named them - or a recording: .wav, .flac, .mp3, .ogg, .m4a or .aac.</summary>
+    /// Amiga named them - or a recording: .wav, .flac, .mp3, .ogg, .m4a or .aac. A .sf2 or .prg is one
+    /// when a song is found in it: other files have those names too.</summary>
     public static bool IsTuneName(string path)
     {
         string name = Path.GetFileName(path);
         if (name.EndsWith(".str", StringComparison.OrdinalIgnoreCase))
             return SidplayerMus.Partner(path, ".mus") is null;
         return name.EndsWith(".sid", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".mus", StringComparison.OrdinalIgnoreCase)
-            || MagPlay.Amiga.TrackerModules.IsModuleName(path) || MagPlaySid.Video.Films.IsRecordingName(path);
+            || MagPlay.Amiga.TrackerModules.IsModuleName(path) || MagPlaySid.Video.Films.IsRecordingName(path)
+            || SongFile.IsAt(path);
     }
 
     /// <summary>What a recording is known by: its first megabyte and its length in bytes - the same

@@ -69,6 +69,13 @@ public sealed class SidTune
         // tempo by - 1 for PAL. Before the tune's own bytes, should it load over it.
         machine.Ram[PalFlag] = machine.Machine == Machine.Pal ? (byte)1 : (byte)0;
         file.Data.CopyTo(machine.Ram, file.LoadAddress);
+        // A song without a player of its own: what it plays is worked out here, each time the routine that
+        // stands in for the player comes to its trap.
+        if (file.SongFile?.Player is { } player)
+        {
+            machine.Watch = player.Trap;
+            machine.Reached += () => player.Call(machine.Ram);
+        }
 
         int driver = DriverAddress(file);
         var (code, ramEntry) = DriverCode(file, song, driver, machine.Machine);
