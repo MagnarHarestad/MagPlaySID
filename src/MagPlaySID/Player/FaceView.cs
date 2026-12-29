@@ -1655,6 +1655,10 @@ internal sealed partial class FaceView : ShaderMeterView
     private Vector3[] _guide = [], _guideSpeed = [], _guidePred = [], _guideFix = [], _guidePush = [];
     private bool _hairFresh = true;
     private Vector3 _lastRoot;
+    /// <summary>How her head was when her hair last moved.</summary>
+    private Matrix4x4 _headWas;
+    /// <summary>The most a piece of a hair turns from the piece before it: 60 degrees, as its cosine and sine.</summary>
+    private const float BendCos = 0.5f, BendSin = 0.8660254f;
     /// <summary>What her hair bumps off: egg shapes, each with the square of how far from its middle it reaches.</summary>
     private readonly (Vector3 Centre, Quaternion Back, Vector3 Radii, float Reach2)[] _colliders = new (Vector3, Quaternion, Vector3, float)[6];
     /// <summary>The quiver on her back, which her hair bumps off too: its two ends, and how far from the line between them
@@ -1743,6 +1747,7 @@ internal sealed partial class FaceView : ShaderMeterView
 
         int steps;
         float h;
+        bool settling = _hairFresh;
         if (_hairFresh)
         {
             // As combed, then let settle.
@@ -1776,6 +1781,15 @@ internal sealed partial class FaceView : ShaderMeterView
             hold[k] = 0.45f * free * free;
         }
         var holds = hold.ToArray();
+        // Her head moves a little at each step. With all of a picture's movement in the first, the hair was jerked
+        // along and let go again at every picture.
+        var heads = new Matrix4x4[steps];
+        for (int step = 0; step < steps; step++)
+            heads[step] = settling ? headSkin : Matrix4x4.Lerp(_headWas, headSkin, (step + 1f) / steps);
+        var headBefore = settling ? headSkin : _headWas;
+        _headWas = headSkin;
+        // How much of its own speed a point takes from those beside it in a step.
+        float rub = 1 - MathF.Exp(-12 * h);
         Parallel.For(0, 8, part =>
         {
             int from = guides * part / 8, to = guides * (part + 1) / 8;
@@ -1784,13 +1798,15 @@ internal sealed partial class FaceView : ShaderMeterView
                 int r = d.Guides[g];
                 int o = g * Nodes;
                 float seg = d.Lengths[r] / (Nodes - 1);
-                var root = Vector3.Transform(d.Roots[r], headSkin);
-                var first = Vector3.Transform(d.Groom[o + 1], headSkin);
-                float side = SideOfFace(root);
+                var first = Vector3.Transform(d.Groom[o + 1], headBefore);
+                float side = SideOfFace(Vector3.Transform(d.Roots[r], headSkin));
                 for (int step = 0; step < steps; step++)
                 {
                     float st = time + (step * h);
-                    _guide[o] = _guidePred[o] = root;
+                    var head = heads[step];
+                    var firstWas = first;
+                    first = Vector3.Transform(d.Groom[o + 1], head);
+                    _guide[o] = _guidePred[o] = Vector3.Transform(d.Roots[r], head);
                     _guide[o + 1] = _guidePred[o + 1] = first;
                     for (int k = 2; k < Nodes; k++)
                     {
@@ -1802,15 +1818,26 @@ internal sealed partial class FaceView : ShaderMeterView
                         var next = p + (v * h);
                         // Held to how it is combed, turning with her head.
                         if (holds[k] > 0)
-                            next = Vector3.Lerp(next, Vector3.Transform(d.Groom[o + k], headSkin), holds[k]);
+                            next = Vector3.Lerp(next, Vector3.Transform(d.Groom[o + k], head), holds[k]);
                         _guidePred[o + k] = next;
                     }
-                    // Each piece its length again, from the root out; pushed out of her.
+                    // Each piece its length again, from the root out; pushed out of her. A hair bends, but does not
+                    // fold: in quick moves it was laid in zigzag, seen as frizz where it passes her shoulder.
                     for (int k = 2; k < Nodes; k++)
                     {
                         var want = _guidePred[o + k] - _guidePred[o + k - 1];
                         float l = want.Length();
-                        var loose = _guidePred[o + k - 1] + (l > 1e-6f ? want / l * seg : -Vector3.UnitZ * seg);
+                        want = l > 1e-6f ? want / l : -Vector3.UnitZ;
+                        if (k > 2)
+                        {
+                            var before = Vector3.Normalize(_guidePred[o + k - 1] - _guidePred[o + k - 2]);
+                            float bend = Vector3.Dot(want, before);
+                            var across = want - (before * bend);
+                            float wide = across.Length();
+                            if (bend < BendCos && wide > 1e-5f)
+                                want = (before * BendCos) + (across / wide * BendSin);
+                        }
+                        var loose = _guidePred[o + k - 1] + (want * seg);
                         var placed = Collide(loose, side);
                         _guideFix[o + k] = loose - _guidePred[o + k];
                         _guidePush[o + k] = placed - loose;
@@ -1831,6 +1858,16 @@ internal sealed partial class FaceView : ShaderMeterView
                         }
                         _guideSpeed[o + k] = v;
                         _guide[o + k] = _guidePred[o + k];
+                    }
+                    // A hair rubs against itself and those it lies among: a point does not shake by itself, but
+                    // moves as the hair on both sides of it does.
+                    var last = (first - firstWas) / h;
+                    for (int k = 2; k < Nodes; k++)
+                    {
+                        var own = _guideSpeed[o + k];
+                        var beside = k + 1 < Nodes ? (last + _guideSpeed[o + k + 1]) / 2 : last;
+                        _guideSpeed[o + k] = Vector3.Lerp(own, beside, rub);
+                        last = own;
                     }
                 }
             }
