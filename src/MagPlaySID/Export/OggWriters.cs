@@ -32,9 +32,11 @@ internal static class OggWriters
     {
         var info = VorbisInfo.InitVariableBitRate(channels, rate, channels == 1 ? VorbisMonoQuality : VorbisQuality);
         var ogg = new OggStream(Random.Shared.Next());
+        // OggVorbisEncoder writes each character as one byte, but the format's texts are UTF-8: so it is
+        // given the bytes of the UTF-8, a character for each.
         var comments = new Comments();
         foreach (var (key, value) in tags)
-            comments.AddTag(key, value);
+            comments.AddTag(key, System.Text.Encoding.Latin1.GetString(System.Text.Encoding.UTF8.GetBytes(value)));
         ogg.PacketIn(HeaderPacketBuilder.BuildInfoPacket(info));
         ogg.PacketIn(HeaderPacketBuilder.BuildCommentsPacket(comments));
         ogg.PacketIn(HeaderPacketBuilder.BuildBooksPacket(info));
