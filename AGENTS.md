@@ -221,8 +221,10 @@ push or a tag, and none builds Windows or Linux.
   Classic, the first, is the one everybody had before, and stays the default (Magnar's choice). `AccentBrush` hands out brushes
   that change colour themselves when another set is chosen, so a control given one needs no telling; what keeps a colour in a
   picture or a shape of its own has to ask again (`VoiceScopeView.Recolour`, `PianoPainter`). The meters keep their own colours.
-- **The piano** (`Player/PianoPainter.cs`): the keys, their shadows and three slow lamps, painted by Skia. The lamps move only while a
-  tune plays, and the keys unlit are kept as a picture.
+- **The piano** (`Player/PianoPainter.cs`): the keys, their shadows and three slow lamps, painted by Skia. The lamps move all the
+  time, paused and without a tune too (`PianoView.MoveLamps`; Magnar asked for it), and the keys unlit are kept as pictures. There is one
+  shadow, laid between the white keys and the black ones, so it falls the same way from every key. Shadows thrown away from each lamp made
+  some fall to the left and some to the right, and the white between two black keys grey: Magnar had them taken out after 2.20.
 - **Digis mixed in software** (`MagPlay.Transcribe/DigiMixer.cs`, shown by `ScoreView.Digi.cs`): ThcMOD's tunes, as LMan's, play up to
   four channels of a module through the third voice, and never tell the chip a note. The notes are read from the mixer itself, in
   the zero page, once a frame: how far it steps through a sample is the pitch, and a place it would not have come to by itself a new
@@ -239,6 +241,9 @@ push or a tag, and none builds Windows or Linux.
     full-body camera aims from it.
   - Her hair is drawn in two parts, behind her and before her. Which part a point goes in is told by
     `MapSkin`, a small depth picture of her skin made for each frame, so `LayBody` must come before `LayHair`.
+  - What keeps her hair from going frizzy (`Hair`): her head's movement is shared out over the steps of a picture, no piece of a hair turns
+    more than 60 degrees from the one before it, and a point takes some of its speed from those beside it. Judge a change there over a whole
+    lively dance, by how many points shake and how many pieces are folded back, and by pictures of leaps.
   - Her clothes (`FaceView.Clothes.cs`, made by `Dancer.Dress` after `Reshape`): what is worn close is cut out of
     her own skin's triangles and moves as the skin does; the skirt and the strips are cloth, simulated in
     `Clothes` and drawn finer than simulated. Their points and triangles come after her skin's in the same
@@ -254,7 +259,9 @@ push or a tag, and none builds Windows or Linux.
 
 ## 6. State (2026-12-29)
 
-Released 2.20 (`v2.20`): songs as SID Factory II, SID Duzz' It 2.0/2.1 and SIDSys 1.0, 18.4 and 18.6 save them, and the Dancer's hair no longer thrown about by her quiver. The songs were checked call by call against the players
+Released 2.21 (`v2.21`): the piano's shadows short, soft and the same for every key, its light moving without music too, and the Dancer's hair smooth in leaps and quick turns.
+
+2.20: songs as SID Factory II, SID Duzz' It 2.0/2.1 and SIDSys 1.0, 18.4 and 18.6 save them, and the Dancer's hair no longer thrown about by her quiver. The songs were checked call by call against the players
 themselves (3,000 calls a song, SID Factory II 1,500): SID Factory II 71 songs of 71 alike, SID Duzz' It 137 of 147 from CSDb and 137 of 140 from
 Magnar's own disks, SIDSys 1.0 50 of 52, 18.4 and 18.6 226 of 226. The others are apart only in notes past the end of the note table, where the players
 read whatever follows it. A SIDSys 18 song with none of 18.6's marks is played as 18.4's; four copies of one song on his disks (GROGS DANCE) are such
