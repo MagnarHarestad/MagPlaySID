@@ -5,8 +5,9 @@ namespace MagPlaySid.Player;
 
 /// <summary>
 /// Paints the piano's keys: ivory and ebony with a shape of their own - a front, bevelled edges, a gloss - in the light of
-/// three soft coloured lamps that drift slowly along them. The lamps light the keys they are near, the black keys throw
-/// their shadows away from them, and an edge shines on the side a lamp is on: so the light is seen to pass.
+/// three soft coloured lamps that drift slowly along them. The lamps light the keys they are near, and an edge shines on the
+/// side a lamp is on: so the light is seen to pass. The black keys' shadows on the white are short and soft, and fall the
+/// same way from every key: a little to the right, all of them more so when the lamps are to the left.
 ///
 /// All that stands still is drawn once into pictures for the piano's size. The light itself changes so gently from one
 /// place to the next that a picture of a few dots, stretched over the keys, holds it: a frame is a handful of pictures laid
@@ -92,10 +93,14 @@ internal sealed class PianoPainter : IDisposable
 
     private readonly byte[] _dots = new byte[Across * Rows * 4];
 
-    /// <summary>The light on the keys; and what comes from the left and from the right, as the gloss shows it and as the
-    /// shadows do.</summary>
-    private SKImage? _light, _shineLeft, _shineRight, _shadeLeft, _shadeRight;
+    /// <summary>The light on the keys; and what comes from the left and from the right, as the gloss shows it.</summary>
+    private SKImage? _light, _shineLeft, _shineRight;
     private long _lampsAt = -1;
+
+    /// <summary>How far to the right the shadows fall now: so far as from a light in the room, up to the left, and up to so
+    /// much more or less as the lamps pass. And how far down.</summary>
+    private float _lean;
+    private const float Lean = 1.6f, Sway = 1.6f, Fall = 2.2f;
 
     /// <summary>The light at the time <paramref name="step"/> stands for.</summary>
     private void Shine(long step, double seconds)
@@ -105,15 +110,17 @@ internal sealed class PianoPainter : IDisposable
         _lampsAt = step;
         LetGoOfLaid();
         Span<float> at = stackalloc float[Lamps.Length], over = stackalloc float[Lamps.Length];
+        float middle = 0;
         for (int l = 0; l < Lamps.Length; l++)
         {
             double turn = 2 * Math.PI * (seconds / Lamps[l].Seconds + Lamps[l].Start);
             at[l] = (float)(0.5 + 0.52 * Math.Sin(turn));
             over[l] = (float)(0.6 + 0.35 * Math.Sin(turn * 1.7 + l));
+            middle += at[l] / Lamps.Length;
         }
+        _lean = Lean + (0.5f - middle) / 0.52f * Sway;
 
-        Span<byte> light = stackalloc byte[Across * Rows * 4], shineLeft = stackalloc byte[Across * Rows * 4], shineRight = stackalloc byte[Across * Rows * 4],
-                   shadeLeft = stackalloc byte[Across * Rows * 4], shadeRight = stackalloc byte[Across * Rows * 4];
+        Span<byte> light = stackalloc byte[Across * Rows * 4], shineLeft = stackalloc byte[Across * Rows * 4], shineRight = stackalloc byte[Across * Rows * 4];
         for (int row = 0; row < Rows; row++)
         {
             float y = (row + 0.5f) / Rows;
@@ -122,7 +129,6 @@ internal sealed class PianoPainter : IDisposable
                 float x = (column + 0.5f) / Across;
                 float red = Everywhere, green = Everywhere, blue = Everywhere + 0.02f;
                 // Some light comes from both sides always.
-                float left = 0.5f, right = 0.5f;
                 Span<float> fromLeft = [0.10f, 0.10f, 0.12f], fromRight = [0.10f, 0.10f, 0.12f];
                 for (int l = 0; l < Lamps.Length; l++)
                 {
@@ -132,7 +138,6 @@ internal sealed class PianoPainter : IDisposable
                     (red, green, blue) = (red + lamp.Red * strength, green + lamp.Green * strength, blue + lamp.Blue * strength);
                     // Seen from here, a lamp is to the left or to the right, or as it passes above, in between.
                     float isLeft = 0.5f + 0.5f * MathF.Tanh((x - at[l]) / 0.035f), wide = MathF.Exp(-away * away * 0.45f);
-                    (left, right) = (left + 2.2f * wide * isLeft, right + 2.2f * wide * (1 - isLeft));
                     for (int c = 0; c < 3; c++)
                     {
                         float shine = wide * (0.36f + 1.7f * (c == 0 ? lamp.Red : c == 1 ? lamp.Green : lamp.Blue));
@@ -144,24 +149,17 @@ internal sealed class PianoPainter : IDisposable
                 Put(light, dot, red, green, blue, 1);
                 Put(shineLeft, dot, fromLeft[0], fromLeft[1], fromLeft[2], 1);
                 Put(shineRight, dot, fromRight[0], fromRight[1], fromRight[2], 1);
-                float all = left + right;
-                Put(shadeLeft, dot, 0, 0, 0, left / all);
-                Put(shadeRight, dot, 0, 0, 0, right / all);
             }
         }
         Keep(ref _light, light);
         Keep(ref _shineLeft, shineLeft);
         Keep(ref _shineRight, shineRight);
-        Keep(ref _shadeLeft, shadeLeft);
-        Keep(ref _shadeRight, shadeRight);
-        _laid[0] = Laid(_shadowRight!, _shadeLeft!);
-        _laid[1] = Laid(_shadowLeft!, _shadeRight!);
-        _laid[2] = Laid(_glossLeft!, _shineLeft!);
-        _laid[3] = Laid(_glossRight!, _shineRight!);
+        _laid[0] = Laid(_glossLeft!, _shineLeft!);
+        _laid[1] = Laid(_glossRight!, _shineRight!);
     }
 
-    /// <summary>The shadows and the gloss, each as strong everywhere as the light is there; kept until the lamps move on.</summary>
-    private readonly SKShader?[] _laid = new SKShader?[4];
+    /// <summary>The gloss of each side, as strong everywhere as the light is there; kept until the lamps move on.</summary>
+    private readonly SKShader?[] _laid = new SKShader?[2];
 
     private SKShader Laid(SKImage picture, SKImage light)
     {
@@ -208,11 +206,11 @@ internal sealed class PianoPainter : IDisposable
     // ------------------------------------------------------------------ what stands still
 
     /// <summary>
-    /// The keys with no key played; the shape alone of keys up and of keys down, as light and dark to lay over a key of any
-    /// colour; the shadows the black keys throw to the right and to the left; and what shines on the sides to the left and
-    /// to the right.
+    /// The white keys and the black ones, with no key played; the shape alone of keys down, as light and dark to lay over a
+    /// key of any colour; the shadow the black keys throw on the white; and what shines on the sides to the left and to
+    /// the right.
     /// </summary>
-    private SKImage? _keys, _up, _pressed, _shadowRight, _shadowLeft, _glossLeft, _glossRight;
+    private SKImage? _whites, _blacks, _pressed, _shadow, _glossLeft, _glossRight;
     private (float Width, float Height, float Scale) _madeFor;
 
     /// <summary>The white keys' outlines, where no black key is over them.</summary>
@@ -225,7 +223,7 @@ internal sealed class PianoPainter : IDisposable
 
     private void Make(float width, float height, float scale)
     {
-        if (_keys is not null && _madeFor == (width, height, scale))
+        if (_whites is not null && _madeFor == (width, height, scale))
             return;
         LetGo();
         _madeFor = (width, height, scale);
@@ -243,26 +241,35 @@ internal sealed class PianoPainter : IDisposable
             return surface.Snapshot();
         }
 
-        _up = Picture(canvas => Shapes(canvas, width, height, down: false));
-        _pressed = Picture(canvas => Shapes(canvas, width, height, down: true));
-        _keys = Picture(canvas =>
+        void Bodies(SKCanvas canvas, bool black)
+        {
+            using var paint = new SKPaint { IsAntialias = true, Color = black ? Ebony : Ivory };
+            for (int key = 0; key < Keys; key++)
+                if (IsBlack(key) == black)
+                    using (var shape = Body(key, width, height))
+                        canvas.DrawPath(shape, paint);
+        }
+
+        _pressed = Picture(canvas =>
+        {
+            WhiteShapes(canvas, width, height, down: true);
+            BlackShapes(canvas, width, height, down: true);
+        });
+        _whites = Picture(canvas =>
         {
             using var paint = new SKPaint { IsAntialias = true, Color = Bed };
             canvas.DrawRect(0, 0, width, height, paint);
             paint.Color = Felt;
             canvas.DrawRect(Side, 2, width - 2 * Side, Above - 1, paint);
-            for (int pass = 0; pass < 2; pass++)
-                for (int key = 0; key < Keys; key++)
-                    if (IsBlack(key) == (pass == 1))
-                    {
-                        paint.Color = IsBlack(key) ? Ebony : Ivory;
-                        using var shape = Body(key, width, height);
-                        canvas.DrawPath(shape, paint);
-                    }
-            canvas.DrawImage(_up, new SKRect(0, 0, width, height));
+            Bodies(canvas, black: false);
+            WhiteShapes(canvas, width, height, down: false);
         });
-        _shadowRight = Picture(canvas => Shadows(canvas, width, height, 1));
-        _shadowLeft = Picture(canvas => Shadows(canvas, width, height, -1));
+        _blacks = Picture(canvas =>
+        {
+            Bodies(canvas, black: true);
+            BlackShapes(canvas, width, height, down: false);
+        });
+        _shadow = Picture(canvas => Shadow(canvas, width, height));
         _glossLeft = Picture(canvas => Gloss(canvas, width, height, left: true));
         _glossRight = Picture(canvas => Gloss(canvas, width, height, left: false));
 
@@ -310,18 +317,18 @@ internal sealed class PianoPainter : IDisposable
 
     private static SKColor Bright(float alpha) => new(0xFF, 0xFF, 0xFF, Byte(alpha));
 
-    /// <summary>The keys' own shape, as the light everywhere shows it: dark and light to be laid over them.</summary>
-    private void Shapes(SKCanvas canvas, float width, float height, bool down)
+    private static void Fill(SKCanvas canvas, SKPaint paint, SKRect rect, SKShader shader)
+    {
+        using (shader)
+            paint.Shader = shader;
+        canvas.DrawRect(rect, paint);
+        paint.Shader = null;
+    }
+
+    /// <summary>The white keys' own shape, as the light everywhere shows it: dark and light to be laid over them.</summary>
+    private void WhiteShapes(SKCanvas canvas, float width, float height, bool down)
     {
         using var paint = new SKPaint { IsAntialias = true };
-        void Fill(SKRect rect, SKShader shader)
-        {
-            using (shader)
-                paint.Shader = shader;
-            canvas.DrawRect(rect, paint);
-            paint.Shader = null;
-        }
-
         for (int key = 0; key < Keys; key++)
         {
             if (IsBlack(key))
@@ -331,11 +338,13 @@ internal sealed class PianoPainter : IDisposable
             canvas.Save();
             canvas.ClipPath(_open[key]!, antialias: true);
             // Darker towards the back, under the felt; deeper so for a key that is down.
-            Fill(new SKRect(rect.Left, rect.Top, rect.Right, edge), DownShader(rect.Top, edge, (0, Dark(down ? 0.62f : 0.42f)), (0.13f, Dark(down ? 0.34f : 0.20f)), (0.6f, Dark(0.07f)), (1, Dark(0))));
+            Fill(canvas, paint, new SKRect(rect.Left, rect.Top, rect.Right, edge), down
+                ? DownShader(rect.Top, edge, (0, Dark(0.62f)), (0.13f, Dark(0.34f)), (0.6f, Dark(0.07f)), (1, Dark(0)))
+                : DownShader(rect.Top, edge, (0, Dark(0.36f)), (0.10f, Dark(0.10f)), (0.5f, Dark(0.03f)), (1, Dark(0))));
             // The front, in its own shade.
-            Fill(new SKRect(rect.Left, edge, rect.Right, rect.Bottom), DownShader(edge, rect.Bottom, (0, Dark(0.30f)), (1, Dark(0.62f))));
+            Fill(canvas, paint, new SKRect(rect.Left, edge, rect.Right, rect.Bottom), DownShader(edge, rect.Bottom, (0, Dark(0.30f)), (1, Dark(0.62f))));
             // The edge a hair lighter, and the sides falling away.
-            Fill(new SKRect(rect.Left, edge - 1, rect.Right, edge), DownShader(edge - 1, edge, (0, Bright(0.55f)), (1, Bright(0.55f))));
+            Fill(canvas, paint, new SKRect(rect.Left, edge - 1, rect.Right, edge), DownShader(edge - 1, edge, (0, Bright(0.55f)), (1, Bright(0.55f))));
             float side = down ? 3.5f : 1.2f, dark = down ? 0.42f : 0.20f;
             using (var shader = SKShader.CreateLinearGradient(new SKPoint(rect.Left, 0), new SKPoint(rect.Left + side, 0), [Dark(dark), Dark(0)], SKShaderTileMode.Clamp))
                 paint.Shader = shader;
@@ -347,22 +356,12 @@ internal sealed class PianoPainter : IDisposable
             canvas.Restore();
         }
 
-        // The foot of each black key darkens the ivory round it, wherever the light is.
-        if (!down)
-        {
-            using var near = new SKPaint { IsAntialias = true, Color = Dark(0.45f), MaskFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 1.4f) };
-            canvas.Save();
-            for (int key = 0; key < Keys; key++)
-                if (IsBlack(key))
-                    using (var body = Body(key, width, height))
-                        canvas.ClipPath(body, SKClipOperation.Difference, antialias: true);
-            for (int key = 0; key < Keys; key++)
-                if (IsBlack(key))
-                    using (var body = Body(key, width, height))
-                        canvas.DrawPath(body, near);
-            canvas.Restore();
-        }
+    }
 
+    /// <summary>The black keys' own shape.</summary>
+    private static void BlackShapes(SKCanvas canvas, float width, float height, bool down)
+    {
+        using var paint = new SKPaint { IsAntialias = true };
         for (int key = 0; key < Keys; key++)
         {
             if (!IsBlack(key))
@@ -372,8 +371,8 @@ internal sealed class PianoPainter : IDisposable
             using var body = Body(key, width, height);
             canvas.Save();
             canvas.ClipPath(body, antialias: true);
-            Fill(new SKRect(rect.Left, rect.Top, rect.Right, edge), DownShader(rect.Top, edge, (0, Dark(0.55f)), (0.25f, Dark(0.15f)), (1, Bright(0.05f))));
-            Fill(new SKRect(rect.Left, edge, rect.Right, rect.Bottom), DownShader(edge, rect.Bottom, (0, Bright(0.17f)), (0.35f, Bright(0.07f)), (1, Dark(0.45f))));
+            Fill(canvas, paint, new SKRect(rect.Left, rect.Top, rect.Right, edge), DownShader(rect.Top, edge, (0, Dark(0.55f)), (0.25f, Dark(0.15f)), (1, Bright(0.05f))));
+            Fill(canvas, paint, new SKRect(rect.Left, edge, rect.Right, rect.Bottom), DownShader(edge, rect.Bottom, (0, Bright(0.17f)), (0.35f, Bright(0.07f)), (1, Dark(0.45f))));
             // The top is narrower than the foot: its sides slope away, darker.
             paint.Color = Dark(0.40f);
             canvas.DrawRect(new SKRect(rect.Left, rect.Top, rect.Left + 1.2f, rect.Bottom), paint);
@@ -383,30 +382,15 @@ internal sealed class PianoPainter : IDisposable
         }
     }
 
-    /// <summary>The black keys' shadows on the white, thrown to the right (1) or to the left (-1) of them.</summary>
-    private static void Shadows(SKCanvas canvas, float width, float height, int side)
+    /// <summary>The black keys' shadow on the white, straight under them: it is laid a little to the side and down, and the
+    /// black keys over it. Its edge is soft, and it is short, so the ivory stays white between two black keys.</summary>
+    private static void Shadow(SKCanvas canvas, float width, float height)
     {
-        float white = (width - 2 * Side) / WhiteKeys;
-        using var near = new SKPaint { IsAntialias = true, Color = Dark(0.52f), MaskFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 1.9f) };
-        canvas.Save();
-        canvas.ClipRect(new SKRect(Side, Above, width - Side, height - Below - Front), SKClipOperation.Intersect, antialias: true);
+        using var paint = new SKPaint { IsAntialias = true, Color = Dark(0.46f), MaskFilter = SKMaskFilter.CreateBlur(SKBlurStyle.Normal, 2.2f) };
         for (int key = 0; key < Keys; key++)
             if (IsBlack(key))
                 using (var body = Body(key, width, height))
-                    canvas.ClipPath(body, SKClipOperation.Difference, antialias: true);
-        for (int key = 0; key < Keys; key++)
-        {
-            if (!IsBlack(key))
-                continue;
-            // From the key's foot out to where the light comes past its top.
-            var rect = KeyRect(key, width, height);
-            float out_ = side * white * 0.32f, along = 3.5f;
-            using var shadow = new SKPath();
-            float back = side > 0 ? rect.Left : rect.Right, front = side > 0 ? rect.Right : rect.Left;
-            shadow.AddPoly([new(back, rect.Top), new(front, rect.Top), new(front + out_, rect.Top + along), new(front + out_, rect.Bottom + along), new(back + out_, rect.Bottom + along), new(back, rect.Bottom)]);
-            canvas.DrawPath(shadow, near);
-        }
-        canvas.Restore();
+                    canvas.DrawPath(body, paint);
     }
 
     /// <summary>What shines in the light from one side: the edges that face it, and the gloss of the black keys, nearer to
@@ -493,13 +477,16 @@ internal sealed class PianoPainter : IDisposable
     private void InLight(SKCanvas canvas, float width, float height)
     {
         var all = new SKRect(0, 0, width, height);
-        canvas.DrawImage(_keys, all, _paint);
-        Lay(canvas, all, _laid[0]!, SKBlendMode.SrcOver);
-        Lay(canvas, all, _laid[1]!, SKBlendMode.SrcOver);
+        canvas.DrawImage(_whites, all, _paint);
+        canvas.Save();
+        canvas.ClipRect(new SKRect(Side, Above, width - Side, height - Below - Front));
+        canvas.DrawImage(_shadow, SKRect.Create(_lean, Fall, width, height), _paint);
+        canvas.Restore();
+        canvas.DrawImage(_blacks, all, _paint);
         _paint.BlendMode = SKBlendMode.Multiply;
         canvas.DrawImage(_light, all, _paint);
-        Lay(canvas, all, _laid[2]!, SKBlendMode.Plus);
-        Lay(canvas, all, _laid[3]!, SKBlendMode.Plus);
+        Lay(canvas, all, _laid[0]!, SKBlendMode.Plus);
+        Lay(canvas, all, _laid[1]!, SKBlendMode.Plus);
         _paint.BlendMode = SKBlendMode.SrcOver;
     }
 
@@ -593,9 +580,9 @@ internal sealed class PianoPainter : IDisposable
     private void LetGo()
     {
         LetGoOfLaid();
-        foreach (var image in new[] { _keys, _up, _pressed, _shadowRight, _shadowLeft, _glossLeft, _glossRight, _spot, _together })
+        foreach (var image in new[] { _whites, _blacks, _pressed, _shadow, _glossLeft, _glossRight, _spot, _together })
             image?.Dispose();
-        (_keys, _up, _pressed, _shadowRight, _shadowLeft, _glossLeft, _glossRight, _spot, _together) = (null, null, null, null, null, null, null, null, null);
+        (_whites, _blacks, _pressed, _shadow, _glossLeft, _glossRight, _spot, _together) = (null, null, null, null, null, null, null, null);
         for (int key = 0; key < Keys; key++)
         {
             _open[key]?.Dispose();
@@ -606,7 +593,7 @@ internal sealed class PianoPainter : IDisposable
     public void Dispose()
     {
         LetGo();
-        foreach (var image in new[] { _light, _shineLeft, _shineRight, _shadeLeft, _shadeRight })
+        foreach (var image in new[] { _light, _shineLeft, _shineRight })
             image?.Dispose();
         _paint.Dispose();
     }

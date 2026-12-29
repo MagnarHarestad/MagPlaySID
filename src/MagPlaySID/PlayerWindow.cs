@@ -3661,6 +3661,9 @@ internal sealed class PlayerWindow : Window
         // Told from here, as so much changes what plays: it is passed on only when it is news.
         _mediaKeys?.Tell(_engine is null || !HasTune ? null
             : new NowPlaying(_title.Text ?? "", Artist(), _engine.Paused, _next.IsEnabled));
+        // The light passes over the piano whether a tune plays or not.
+        if (WindowState != WindowState.Minimized && _shortage.Meters)
+            _piano.MoveLamps();
         if (_engine is not { } engine || _output is not { } output)
             return;
 

@@ -21,7 +21,7 @@ namespace MagPlaySid;
 /// an arpeggio, a slide, a drum - in any tune, whatever the transcription makes of it. A 2SID or
 /// 3SID tune's other chips light keys too, each voice in its own colour. The
 /// keys can be struck, too - and slid across - for the window to do with as it will. How they look is
-/// <see cref="PianoPainter"/>'s; the lamps over them move while a tune plays.
+/// <see cref="PianoPainter"/>'s; the lamps over them move all the time, whether a tune plays or not.
 /// </summary>
 internal sealed class PianoView : Control, ICustomHitTest
 {
@@ -190,13 +190,8 @@ internal sealed class PianoView : Control, ICustomHitTest
                 _next[key, voice % PianoPainter.Colours] = Math.Max(_next[key, voice % PianoPainter.Colours], Math.Sqrt(envelope / 255.0));
         }
 
-        // The lamps move on by the time that has passed, but not by that of a pause.
-        double passed = _lampClock.IsRunning ? _lampClock.Elapsed.TotalSeconds : 0;
-        _lampClock.Restart();
-        _lamps += Math.Min(passed, 0.1);
-
-        // Drawn again only when a light has changed, or the lamps have come a little further.
-        bool changed = _lamps - _lampsDrawn >= _painter.LampStep;
+        // Drawn again only when a light has changed: for the lamps, see MoveLamps.
+        bool changed = false;
         for (int key = 0; key < Keys && !changed; key++)
             for (int voice = 0; voice < PianoPainter.Colours; voice++)
                 if (Math.Abs(_next[key, voice] - _lit[key, voice]) > 0.004)
@@ -208,6 +203,17 @@ internal sealed class PianoView : Control, ICustomHitTest
             return;
         (_lit, _next) = (_next, _lit);
         InvalidateVisual();
+    }
+
+    /// <summary>The lamps moved on by the time that has passed, but not by all of a long one, as while the window was
+    /// minimised: they would jump. The piano is drawn again when they have come a little further.</summary>
+    public void MoveLamps()
+    {
+        double passed = _lampClock.IsRunning ? _lampClock.Elapsed.TotalSeconds : 0;
+        _lampClock.Restart();
+        _lamps += Math.Min(passed, 0.1);
+        if (_lamps - _lampsDrawn >= _painter.LampStep)
+            InvalidateVisual();
     }
 
     public void Clear()
